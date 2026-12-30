@@ -39,18 +39,6 @@ fn pixel_buffer_must_match_its_dimensions() {
 }
 
 #[test]
-fn planar_tiff_is_never_half_decoded() {
-    let file = Tiff {
-        planar: true,
-        ..Tiff::rgb(9, 7, 8)
-    };
-    match decode_bytes("tif", &file.build()) {
-        Ok(img) => assert_eq!(common::samples_of(&img).len(), 9 * 7 * 3),
-        Err(e) => assert!(e.to_string().contains("in.tif")),
-    }
-}
-
-#[test]
 fn png_claiming_a_huge_size_is_refused_before_decoding() {
     let reason = refusal("png", &common::png(100_000, 100_000, &[0; 64]));
     assert!(reason.contains("100000x100000 is too large"), "{reason}");

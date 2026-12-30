@@ -34,7 +34,12 @@ fn supported_layouts_decode_exactly() {
     ];
     let mut wrong = Vec::new();
     for (colour, base) in &colours {
-        for (shape, tile) in [("strips", None), ("tiles", Some((16, 16)))] {
+        for (shape, planar, tile, rows_per_strip) in [
+            ("strips", false, None, 4),
+            ("tiles", false, Some((16, 16)), 4),
+            ("planar strips", true, None, 4),
+            ("planar single strip", true, None, 21),
+        ] {
             for bits in [8, 16] {
                 for (compression, predictor) in [
                     (NONE, false),
@@ -50,7 +55,9 @@ fn supported_layouts_decode_exactly() {
                             bits,
                             compression,
                             predictor,
+                            planar,
                             tile,
+                            rows_per_strip,
                             big_endian,
                             big_tiff,
                             ..base.clone()
@@ -82,11 +89,14 @@ fn supported_layouts_decode_exactly() {
 #[test]
 fn one_endless_strip_decodes() {
     // RowsPerStrip = 2^32 - 1 is how libtiff says "everything in one strip".
-    let mut file = Tiff::rgb(9, 7, 16);
-    file.rows_per_strip = 7;
-    file.tags = vec![(278, vec![u32::MAX.into()])];
-    let img = decode_bytes("tif", &file.build()).unwrap();
-    assert_eq!(samples_of(&img), expected(&file));
+    for planar in [false, true] {
+        let mut file = Tiff::rgb(9, 7, 16);
+        file.planar = planar;
+        file.rows_per_strip = 7;
+        file.tags = vec![(278, vec![u32::MAX.into()])];
+        let img = decode_bytes("tif", &file.build()).unwrap();
+        assert_eq!(samples_of(&img), expected(&file), "planar {planar}");
+    }
 }
 
 #[test]
@@ -145,7 +155,7 @@ fn unsupported_layouts_are_refused_by_name() {
                 planar: true,
                 ..tiled((16, 16))
             },
-            "separate colour planes",
+            "tiles with separate colour planes",
         ),
         (huge_tile, "4211081232x32 tiles"),
         (with(&[(258, 12)]), "12-bit samples"),

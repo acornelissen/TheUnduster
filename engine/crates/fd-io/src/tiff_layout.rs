@@ -136,8 +136,9 @@ impl Layout {
         if self.fill_order != 1 {
             return Err("reversed bit order".into());
         }
-        if self.planar && samples > 1 {
-            return Err("separate colour planes".into());
+        // The tiff crate panics on these.
+        if self.planar && samples > 1 && self.tile.is_some() {
+            return Err("tiles with separate colour planes".into());
         }
         Ok(())
     }
