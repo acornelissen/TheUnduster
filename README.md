@@ -53,11 +53,11 @@ See [docs/user-manual.md](docs/user-manual.md) for how to use the app.
 
 ## Toolchain
 
-Mise manages runtimes. Each part of the repo pins its own tools:
+Mise manages runtimes. Each part of the repo pins its own tools to exact versions:
 
-- `app/mise.toml` — Node 22, Rust stable
-- `engine/mise.toml` — Rust stable
-- `training/mise.toml` — Python 3.12, uv
+- `app/mise.toml` — Node (LTS), Rust
+- `engine/mise.toml` — Rust, the same version as `app/`
+- `training/mise.toml` — Python 3.12, uv (`.python-version` repeats the Python version for uv)
 
 Rust builds run through `cargo`, the frontend through `npm`, training through `uv`.
 

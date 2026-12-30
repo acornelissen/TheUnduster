@@ -32,7 +32,7 @@ No P1 open. Everything doable without Albert's input or the trained model has be
   - Frontend (from `app/`): `npm run test` (vitest) and `npm run check` (svelte-check: 0 errors; baseline is exactly 4 warnings — Viewer.svelte x3, Filmstrip.svelte x1 — never grow it)
   - Training (from `training/`): `uv run pytest`
 - **beads (`bd`) is the issue tracker** — not TODO files, not TodoWrite. `bd ready` / `bd show <id>` / `bd close <id>`. Note: `bd update -d` REPLACES the whole description; append with `--notes` or resend old text + addendum.
-- **Runtimes via mise** (`mise.toml` per subtree): Node 22 + Rust for `app/`, Rust for `engine/`, Python 3.12 + uv for `training/`. Don't suggest nvm/pyenv/etc.
+- **Runtimes via mise** (`mise.toml` per subtree): Node LTS + Rust for `app/`, the same Rust for `engine/`, Python 3.12 + uv for `training/`, all pinned to exact versions. Don't suggest nvm/pyenv/etc.
 - **Development rhythm for non-trivial work** (this repo was built with the superpowers subagent-driven-development skill): write a plan under `docs/superpowers/plans/YYYY-MM-DD-*.md` with complete code and TDD steps, then implement task-by-task with a reviewer pass after each. Even solo, the norms hold: TDD (failing test first), review diffs against the plan, verify fixer claims rather than trusting them. Session artifacts live in `.superpowers/sdd/` (gitignored) — plans, briefs, per-task reports.
 
 ## Architecture orientation

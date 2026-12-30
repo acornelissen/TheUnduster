@@ -1,3 +1,3 @@
 [tools]
-node = "22"
-rust = "stable"
+node = "26.15.1"
+rust = "1.101.0"

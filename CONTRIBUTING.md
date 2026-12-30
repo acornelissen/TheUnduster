@@ -30,7 +30,7 @@ Python training pipeline. [Mise](https://mise.jdx.dev/) manages the toolchains;
 each part of the repo pins its own versions.
 
 ```bash
-# App (Node 22, Rust stable)
+# App (Node and Rust, versions in app/mise.toml)
 cd app && npm install && mise exec -- npm run tauri dev
 ```
 
