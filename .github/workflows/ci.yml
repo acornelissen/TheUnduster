@@ -36,24 +36,22 @@ jobs:
         with:
           working_directory: engine
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      # tauri's generate_context! checks that frontendDist exists at compile
-      # time but does not read it, so an empty folder is enough here. The
-      # frontend job builds the real one.
-      - name: Create empty frontend dist
-        run: mkdir -p app/dist
+      # app/dist is not needed here: without tauri's custom-protocol feature,
+      # generate_context! uses devUrl and never looks at frontendDist.
       - name: Format
         run: mise exec -C engine -- cargo fmt --all --check
       - name: Clippy
         run: mise exec -C engine -- cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
         run: mise exec -C engine -- cargo test --workspace --locked
-      # The parity test returns early when CoreML cannot load, which looks like
-      # a pass. Run it again with output shown and raise a warning if it skipped.
+      # The parity test returns early when CoreML is unavailable, which looks
+      # like a pass. Run it again with output shown and warn unless it printed
+      # the comparison, so a renamed or filtered-out test is noticed too.
       - name: CoreML parity (report skips)
         run: |
           mise exec -C engine -- cargo test --locked -p fd-infer --test parity coreml_matches_the_cpu_ep -- --nocapture 2>&1 | tee parity.log
-          if grep -q "skipping parity check" parity.log; then
-            echo "::warning title=CoreML parity skipped::CoreML EP unavailable on this runner; CPU parity only"
+          if ! grep -q "CoreML-vs-CPU max prob diff" parity.log; then
+            echo "::warning title=CoreML parity skipped::CoreML was not compared with the CPU on this runner; the reason is in this step's log"
           fi
           rm parity.log
 
@@ -61,6 +59,10 @@ jobs:
     name: Frontend
     runs-on: ubuntu-26.04
     timeout-minutes: 15
+    env:
+      # Without this, every mise exec below would install the Rust toolchain
+      # that app/mise.toml also lists and this job does not use.
+      MISE_EXEC_AUTO_INSTALL: "false"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -68,7 +70,6 @@ jobs:
       - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
         with:
           working_directory: app
-          # Node only: the app's mise.toml also lists Rust, which this job does not use.
           install_args: node
       - name: Install
         run: mise exec -- npm ci --ignore-scripts
