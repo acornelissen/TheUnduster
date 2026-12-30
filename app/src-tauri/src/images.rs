@@ -7,6 +7,9 @@ use serde::Serialize;
 
 use crate::detect::Film;
 
+use crate::heal_pipeline::HEAL_DILATE_RADIUS;
+use crate::masks;
+
 /// Which detected pixels count as marks, on screen and for healing alike.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MarkFilter {
@@ -264,8 +267,33 @@ pub fn components_from_probs(
     height: u32,
     filter: MarkFilter,
 ) -> MarkList {
+    mark_list(probs, width, height, filter, None)
+}
+
+/// The marks that would still heal with these strokes; see
+/// [`masks::not_erased`].
+pub fn components_left(
+    probs: &[u8],
+    width: u32,
+    height: u32,
+    filter: MarkFilter,
+    strokes: &[masks::Stroke],
+) -> Result<MarkList, String> {
+    let left = masks::not_erased(width, height, HEAL_DILATE_RADIUS, strokes)?;
+    Ok(mark_list(probs, width, height, filter, left.as_deref()))
+}
+
+fn mark_list(
+    probs: &[u8],
+    width: u32,
+    height: u32,
+    filter: MarkFilter,
+    not_erased: Option<&[bool]>,
+) -> MarkList {
     let (threshold, min_area) = filter.key();
-    let found = fd_heal::find_marks(probs, width, height, threshold, min_area, MAX_COMPONENTS);
+    let limit = MAX_COMPONENTS;
+    let found =
+        fd_heal::find_marks_left(probs, width, height, threshold, min_area, limit, not_erased);
     MarkList {
         total: found.total,
         marks: found
@@ -976,6 +1004,35 @@ mod tests {
     }
 
     #[test]
+    fn erased_marks_are_not_counted_and_the_next_ones_are_listed() {
+        // 60 x 50 specks, more than the list holds, on a 10 px grid.
+        let (w, h) = (600u32, 500u32);
+        let speck = |i: u32| i % w % 10 == 5 && i / w % 10 == 5;
+        let probs: Vec<u8> = (0..w * h).map(|i| speck(i) as u8 * 200).collect();
+        let erase = |points: &[[f32; 2]], radii: &[f32]| masks::Stroke {
+            erase: true,
+            radius: 1.0,
+            points: points.to_vec(),
+            boxes: true,
+            radii: radii.to_vec(),
+        };
+        let left = |strokes: &[masks::Stroke]| {
+            let list = components_left(&probs, w, h, at(0.5), strokes).unwrap();
+            (list.total, list.marks.len())
+        };
+        assert_eq!(left(&[]), (3000, 2000));
+        // The upper two fifths, 1,200 specks.
+        let upper = erase(&[[0.0, 0.0], [600.0, 200.0]], &[]);
+        assert_eq!(left(std::slice::from_ref(&upper)), (1800, 1800));
+        // A thin line over the 50 specks on the diagonal, 20 of them gone
+        // already. As a box it would have taken 1,500.
+        let line = erase(&[[5.5, 5.5], [495.5, 495.5]], &[4.0]);
+        assert_eq!(left(&[upper, line]), (1770, 1770));
+        // Without the rim that heals around it, a speck stays.
+        assert_eq!(left(&[erase(&[[5.0, 5.0], [6.0, 6.0]], &[])]), (3000, 2000));
+    }
+
+    #[test]
     fn components_memoizes_same_threshold_and_recomputes_on_change() {
         let dir = tempfile::tempdir().unwrap();
         let path = temp_png(&dir, 600, 400);
@@ -1299,6 +1356,7 @@ mod tests {
             radius: 5.0,
             points: vec![[1.0, 2.0]],
             boxes: false,
+            radii: vec![],
         }]);
         let heal = |images: &mut Images, provenance| {
             let image = images.image(info.id).unwrap();

@@ -8,6 +8,9 @@ export interface StrokeData {
   points: [number, number][];
   /** `points` are opposite corners of boxes, two by two, not a line. */
   boxes?: boolean;
+  /** One for each box, if any of them is a line instead: 0 for a box, or half
+   * the thickness of a line between the two points. */
+  radii?: number[];
 }
 
 export const MIN_RADIUS = 2;

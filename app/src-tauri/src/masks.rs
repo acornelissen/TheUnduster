@@ -29,6 +29,12 @@ pub struct Stroke {
     /// boxes keep the provenance of their heals.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub boxes: bool,
+    /// For a stroke of boxes, one number for each: 0, or else it is not a box
+    /// but a line from corner to corner, this many pixels thick either side.
+    /// A long slanted mark is removed with one, because its box is mostly
+    /// picture. Empty when all are boxes, for the same reason as above.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub radii: Vec<f32>,
 }
 
 /// Boundary validation for stroke lists arriving over IPC or loaded from a
@@ -54,6 +60,12 @@ pub fn validate_strokes(strokes: &[Stroke]) -> Result<(), String> {
         }
         if s.boxes && s.points.len() % 2 != 0 {
             return Err("a box is missing a corner".to_string());
+        }
+        if !s.radii.is_empty() && !(s.boxes && s.radii.len() * 2 == s.points.len()) {
+            return Err("line widths do not match the boxes".to_string());
+        }
+        if !s.radii.iter().all(|r| (0.0..=MAX_RADIUS).contains(r)) {
+            return Err("line width out of range".to_string());
         }
         for p in &s.points {
             if !p[0].is_finite()
@@ -103,12 +115,13 @@ fn apply_strokes(
     // Before touching a pixel, so refusing costs next to nothing.
     let mut work: u64 = 0;
     for s in strokes {
-        for (a, b) in parts(s) {
-            work = work.saturating_add(if s.boxes {
-                let (columns, rows) = box_pixels(a, b, width, height);
-                (rows.len() * (8 + columns.len() / 64)) as u64
-            } else {
-                segment_work(a, b, s.radius, width, height)
+        for part in parts(s) {
+            work = work.saturating_add(match part {
+                Part::Box(a, b) => {
+                    let (columns, rows) = box_pixels(a, b, width, height);
+                    (rows.len() * (8 + columns.len() / 64)) as u64
+                }
+                Part::Line(a, b, radius) => segment_work(a, b, radius, width, height),
             });
             if work > MAX_RASTER_WORK {
                 return Err("too many large brush strokes to apply".to_string());
@@ -117,30 +130,65 @@ fn apply_strokes(
     }
 
     for s in strokes {
-        for (a, b) in parts(s) {
-            if s.boxes {
-                let (columns, rows) = box_pixels(a, b, width, height);
-                for y in rows {
-                    mask[y * width as usize..][columns.clone()].fill(!s.erase);
+        for part in parts(s) {
+            match part {
+                Part::Box(a, b) => {
+                    let (columns, rows) = box_pixels(a, b, width, height);
+                    for y in rows {
+                        mask[y * width as usize..][columns.clone()].fill(!s.erase);
+                    }
                 }
-            } else {
-                stamp_capsule(mask, width, height, a, b, s.radius, !s.erase);
+                Part::Line(a, b, radius) => {
+                    stamp_capsule(mask, width, height, a, b, radius, !s.erase);
+                }
             }
         }
     }
     Ok(())
 }
 
-/// The corners of the stroke's boxes, or the ends of its line segments; a
-/// single-point dab is a segment from the point to itself.
-fn parts(s: &Stroke) -> impl Iterator<Item = ([f32; 2], [f32; 2])> + '_ {
+/// Where something of a detected mark still heals: the pixels that no erase
+/// stroke covers, and those within `reach` of one, which is how far healing
+/// goes beyond a mark. Painted strokes do not count: what they add is not a
+/// detected mark. None when nothing is erased.
+pub fn not_erased(
+    width: u32,
+    height: u32,
+    reach: u32,
+    strokes: &[Stroke],
+) -> Result<Option<Vec<bool>>, String> {
+    let erases: Vec<Stroke> = strokes.iter().filter(|s| s.erase).cloned().collect();
+    if erases.is_empty() {
+        return Ok(None);
+    }
+    let mut left = vec![true; width as usize * height as usize];
+    apply_strokes(&mut left, width, height, &erases)?;
+    Ok(Some(fd_heal::dilate(&left, width, height, reach)))
+}
+
+/// One shape of a stroke.
+enum Part {
+    /// Opposite corners.
+    Box([f32; 2], [f32; 2]),
+    /// Both ends, and half the thickness.
+    Line([f32; 2], [f32; 2], f32),
+}
+
+/// The stroke's boxes, or its line segments; a single-point dab is a segment
+/// from the point to itself.
+fn parts(s: &Stroke) -> impl Iterator<Item = Part> + '_ {
     let ends = if s.points.len() == 1 { 0 } else { 1 };
     let step = if s.boxes { 2 } else { 1 };
     s.points
         .iter()
         .zip(&s.points[ends..])
         .step_by(step)
-        .map(|(&a, &b)| (a, b))
+        .enumerate()
+        .map(|(i, (&a, &b))| match s.radii.get(i) {
+            Some(&radius) if radius > 0.0 => Part::Line(a, b, radius),
+            _ if s.boxes => Part::Box(a, b),
+            _ => Part::Line(a, b, s.radius),
+        })
 }
 
 /// The columns and rows whose pixel centres lie in the box with corners `a`
@@ -301,6 +349,7 @@ mod tests {
             radius,
             points: vec![[x, y]],
             boxes: false,
+            radii: vec![],
         }
     }
 
@@ -315,12 +364,14 @@ mod tests {
                 radius: 2.0,
                 points: vec![[25.0, 25.0]],
                 boxes: false,
+                radii: vec![],
             },
             Stroke {
                 erase: true,
                 radius: 4.0,
                 points: vec![[10.0, 10.0]],
                 boxes: false,
+                radii: vec![],
             },
         ];
         let mask = compose_heal_mask(probs_mask, w, h, 2, &strokes).unwrap();
@@ -349,6 +400,7 @@ mod tests {
             radius: 3.0,
             points: vec![[10.0, 8.0], [50.0, 8.0]],
             boxes: false,
+            radii: vec![],
         };
         apply_strokes(&mut mask, 64, 16, &[stroke]).unwrap();
         // midpoint between the two points must be covered
@@ -364,6 +416,7 @@ mod tests {
             radius: 3.0,
             points: vec![[16.0, 16.0]],
             boxes: false,
+            radii: vec![],
         };
         apply_strokes(&mut mask, 32, 32, &[paint.clone(), erase.clone()]).unwrap();
         assert!(!mask[16 * 32 + 16]); // center erased
@@ -392,6 +445,7 @@ mod tests {
             radius: 4.0,
             points: vec![[-3.0, -3.0], [12.0, 12.0]],
             boxes: false,
+            radii: vec![],
         };
         apply_strokes(&mut mask, 8, 8, &[stroke]).unwrap();
         assert!(mask[0]); // corner covered by the capsule passing through
@@ -408,6 +462,7 @@ mod tests {
             radius: 5.0,
             points: vec![],
             boxes: false,
+            radii: vec![],
         }])
         .is_err()); // empty stroke
         let too_many: Vec<Stroke> = (0..MAX_STROKES + 1)
@@ -422,6 +477,7 @@ mod tests {
             radius: 1.0,
             points: corners.to_vec(),
             boxes: true,
+            radii: vec![],
         }
     }
 
@@ -434,6 +490,69 @@ mod tests {
         let cleared: Vec<_> = (0..16 * 8).filter(|&i| !mask[i]).collect();
         let expected = [18, 19, 20, 34, 35, 36, 110, 111, 126, 127];
         assert_eq!(cleared, expected);
+    }
+
+    #[test]
+    fn a_long_mark_is_erased_along_a_line_and_not_as_a_box() {
+        let along = Stroke {
+            radii: vec![2.0, 0.0],
+            ..boxes(&[[4.0, 4.0], [60.0, 60.0], [40.0, 2.0], [50.0, 8.0]], true)
+        };
+        validate_strokes(std::slice::from_ref(&along)).unwrap();
+        let mut mask = vec![true; 64 * 64];
+        apply_strokes(&mut mask, 64, 64, &[along]).unwrap();
+        let on = |x: usize, y: usize| mask[y * 64 + x];
+        assert!(!on(5, 5) && !on(32, 32) && !on(59, 59));
+        assert!(!on(41, 3) && !on(49, 7), "the box beside it");
+        assert!(on(32, 40) && on(10, 50), "inside the line's box");
+    }
+
+    #[test]
+    fn what_is_left_of_a_mark_includes_the_rim_that_heals() {
+        assert_eq!(not_erased(8, 8, 2, &[dab(4.0, 4.0, 3.0, false)]), Ok(None));
+        // Columns 0 to 5 are erased; 6 is not, and heals 2 px further.
+        let left = not_erased(8, 1, 2, &[boxes(&[[0.0, 0.0], [6.0, 1.0]], true)]);
+        let expected = [false, false, false, false, true, true, true, true];
+        assert_eq!(left.unwrap().unwrap(), expected);
+        // Painting over an erased mark does not bring its outline back.
+        let strokes = [dab(4.0, 4.0, 30.0, true), dab(4.0, 4.0, 30.0, false)];
+        assert_eq!(not_erased(8, 8, 2, &strokes), Ok(Some(vec![false; 64])));
+    }
+
+    #[test]
+    fn line_widths_are_checked() {
+        let with = |radii: &[f32]| Stroke {
+            radii: radii.to_vec(),
+            ..boxes(&[[1.0, 1.0], [2.0, 2.0], [3.0, 3.0], [4.0, 4.0]], true)
+        };
+        assert!(validate_strokes(&[with(&[0.0, MAX_RADIUS])]).is_ok());
+        for bad in [
+            &[1.0][..],
+            &[1.0; 3],
+            &[1.0, -1.0],
+            &[1.0, f32::NAN],
+            &[1.0, MAX_RADIUS + 1.0],
+        ] {
+            assert!(validate_strokes(&[with(bad)]).is_err(), "{bad:?}");
+        }
+        let line = Stroke {
+            radii: vec![1.0],
+            points: vec![[1.0, 1.0], [2.0, 2.0]],
+            ..dab(0.0, 0.0, 5.0, true)
+        };
+        assert!(validate_strokes(&[line]).is_err(), "not a stroke of boxes");
+    }
+
+    #[test]
+    fn a_bomb_of_lines_is_refused() {
+        let corners = [[0.0, 0.0], [4096.0, 1024.0]].repeat(MAX_POINTS_PER_STROKE / 2);
+        let lines = Stroke {
+            radii: vec![MAX_RADIUS; MAX_POINTS_PER_STROKE / 2],
+            ..boxes(&corners, true)
+        };
+        let bomb = vec![lines; MAX_STROKES];
+        validate_strokes(&bomb).unwrap();
+        assert!(not_erased(4096, 1024, 2, &bomb).is_err());
     }
 
     #[test]
@@ -494,6 +613,7 @@ mod tests {
             radius: MAX_RADIUS,
             points,
             boxes: false,
+            radii: vec![],
         };
         let strokes = vec![bomb; MAX_STROKES];
         validate_strokes(&strokes).unwrap();
@@ -515,6 +635,7 @@ mod tests {
             radius: MAX_RADIUS,
             points,
             boxes: false,
+            radii: vec![],
         };
         let empty = vec![false; (w * h) as usize];
         let mask = compose_heal_mask(empty, w, h, 0, &[stroke]).unwrap();
@@ -603,6 +724,7 @@ mod tests {
                         },
                         points,
                         boxes: false,
+                        radii: vec![],
                     }
                 })
                 .collect();
@@ -611,9 +733,12 @@ mod tests {
             let before: Vec<bool> = (0..w * h).map(|i| i % 11 == 0).collect();
             let mut expected = before.clone();
             for s in &strokes {
-                for (a, b) in parts(s) {
-                    let bbox = clamped_bbox(a, b, s.radius, w, h);
-                    stamp_every_pixel(&mut expected, w, bbox, a, b, s.radius, !s.erase);
+                for part in parts(s) {
+                    let Part::Line(a, b, radius) = part else {
+                        unreachable!("no boxes here");
+                    };
+                    let bbox = clamped_bbox(a, b, radius, w, h);
+                    stamp_every_pixel(&mut expected, w, bbox, a, b, radius, !s.erase);
                 }
             }
             let mut mask = before;
@@ -634,6 +759,7 @@ mod tests {
                 radius: 24.0,
                 points: vec![[(i % 16) as f32 * 16.0, (i / 16) as f32 * 16.0]],
                 boxes: false,
+                radii: vec![],
             })
             .collect();
         apply_strokes(&mut mask, 256, 256, &strokes).unwrap();

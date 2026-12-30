@@ -370,18 +370,35 @@ pub(crate) async fn compute_components(
     Ok(Some(marks))
 }
 
+/// The marks that would heal: those of the detection without the ones the
+/// strokes erase. Counted here because the UI only knows the listed ones, and
+/// not which pixels are theirs.
 #[tauri::command]
 pub(crate) async fn components(
     images: State<'_, Mutex<Images>>,
     id: u64,
     threshold: f32,
     min_area: u32,
+    strokes: Vec<masks::Stroke>,
 ) -> Result<MarkList, String> {
     let filter = MarkFilter {
         threshold,
         min_area,
     };
-    compute_components(&images, id, filter)
-        .await?
-        .ok_or_else(|| format!("no detection for image {id}"))
+    let undetected = || format!("no detection for image {id}");
+    if !strokes.iter().any(|s| s.erase) {
+        let marks = compute_components(&images, id, filter).await?;
+        return marks.ok_or_else(undetected);
+    }
+    masks::validate_strokes(&strokes)?;
+    let snapshot = {
+        let images = images.lock().map_err(|e| e.to_string())?;
+        images.probs_snapshot(id)
+    };
+    let (probs, width, height) = snapshot.ok_or_else(undetected)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        images::components_left(&probs, width, height, filter, &strokes)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }

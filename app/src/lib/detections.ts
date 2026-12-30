@@ -4,7 +4,8 @@
  * worked out from the strokes and never stored beside them. */
 
 import type { StrokeData } from "./brush";
-import type { Bbox } from "./ipc";
+import { boxOf, type Point } from "./viewport";
+import type { Bbox, MarkPlace, Outline } from "./ipc";
 
 /** Healing reaches this many px beyond a detected mark; mirrors
  * HEAL_DILATE_RADIUS in app/src-tauri/src/heal_pipeline.rs. A mark is only
@@ -17,17 +18,39 @@ const ERASE_PAD = 4;
 /** Bounds the work on strokes from a sidecar someone else wrote. */
 const MAX_TESTS = 20_000_000;
 
-/** One erase stroke over all of `boxes`, so that one undo brings them back. */
-export function eraseBoxes(boxes: Bbox[]): StrokeData {
-  return {
+/** Mirrors MAX_RADIUS in app/src-tauri/src/masks.rs. */
+const MAX_LINE_RADIUS = 512;
+
+/** What to erase for a long mark, if it leaves more of the picture alone than
+ * the box around the mark does. */
+function lineOver({ bbox: [x0, y0, x1, y1], outline }: MarkPlace): Outline | null {
+  if (!outline) return null;
+  const { from, to } = outline;
+  const radius = outline.radius + ERASE_PAD;
+  const length = Math.hypot(to[0] - from[0], to[1] - from[1]);
+  const box = (x1 - x0 + 2 * ERASE_PAD) * (y1 - y0 + 2 * ERASE_PAD);
+  const smaller = 2 * radius * length + Math.PI * radius ** 2 < box;
+  return smaller && radius <= MAX_LINE_RADIUS ? { from, to, radius } : null;
+}
+
+/** One erase stroke over all of `marks`, so that one undo brings them back. */
+export function eraseMarks(marks: MarkPlace[]): StrokeData {
+  const lines = marks.map(lineOver);
+  const stroke: StrokeData = {
     erase: true,
     radius: 1, // means nothing for boxes, but the backend checks it
-    points: boxes.flatMap(([x0, y0, x1, y1]): [number, number][] => [
-      [x0 - ERASE_PAD, y0 - ERASE_PAD],
-      [x1 + ERASE_PAD, y1 + ERASE_PAD],
-    ]),
+    points: marks.flatMap(({ bbox: [x0, y0, x1, y1] }, i): [number, number][] => {
+      const line = lines[i];
+      if (line) return [line.from, line.to];
+      return [
+        [x0 - ERASE_PAD, y0 - ERASE_PAD],
+        [x1 + ERASE_PAD, y1 + ERASE_PAD],
+      ];
+    }),
     boxes: true,
   };
+  if (lines.some((line) => line)) stroke.radii = lines.map((line) => line?.radius ?? 0);
+  return stroke;
 }
 
 interface Shape {
@@ -36,53 +59,85 @@ interface Shape {
   line?: { ax: number; ay: number; bx: number; by: number; radius: number };
 }
 
-function shapesOf({ points, radius, boxes }: StrokeData): Shape[] {
+function lineShape([ax, ay]: Point, [bx, by]: Point, radius: number): Shape {
+  const [x0, y0, x1, y1] = boxOf([ax, ay], [bx, by]);
+  const bounds: Bbox = [x0 - radius, y0 - radius, x1 + radius, y1 + radius];
+  return { bounds, line: { ax, ay, bx, by, radius } };
+}
+
+function shapesOf({ points, radius, boxes, radii }: StrokeData): Shape[] {
   if (boxes) {
-    return points.flatMap(([ax, ay], i) => {
+    return points.flatMap((a, i) => {
       if (i % 2 !== 0 || i + 1 >= points.length) return [];
-      const [bx, by] = points[i + 1];
-      const bounds: Bbox = [Math.min(ax, bx), Math.min(ay, by), Math.max(ax, bx), Math.max(ay, by)];
-      return [{ bounds }];
+      const thick = radii?.[i / 2] ?? 0;
+      const b = points[i + 1];
+      return [thick > 0 ? lineShape(a, b, thick) : { bounds: boxOf(a, b) }];
     });
   }
   const starts = points.length === 1 ? points : points.slice(0, -1);
-  return starts.map(([ax, ay], i) => {
-    const [bx, by] = points[i + 1] ?? points[i];
-    const bounds: Bbox = [
-      Math.min(ax, bx) - radius,
-      Math.min(ay, by) - radius,
-      Math.max(ax, bx) + radius,
-      Math.max(ay, by) + radius,
-    ];
-    return { bounds, line: { ax, ay, bx, by, radius } };
-  });
+  return starts.map((a, i) => lineShape(a, points[i + 1] ?? a, radius));
 }
 
-function covers({ bounds, line }: Shape, [x0, y0, x1, y1]: Bbox): boolean {
-  if (x0 < bounds[0] || y0 < bounds[1] || x1 > bounds[2] || y1 > bounds[3]) return false;
-  if (!line) return true;
-  // A thick line is convex: with its corners, the whole box is inside.
+/** Whether all points within `reach` of these four, and all between them, lie
+ * in the shape. */
+function covers({ bounds, line }: Shape, corners: Point[], reach: number): boolean {
+  if (!line) {
+    const [x0, y0, x1, y1] = bounds;
+    return corners.every(
+      ([x, y]) => x - reach >= x0 && y - reach >= y0 && x + reach <= x1 && y + reach <= y1,
+    );
+  }
+  // A thick line is convex: with the outermost points, the rest is inside.
   const { ax, ay, bx, by, radius } = line;
   const [dx, dy] = [bx - ax, by - ay];
   const lengthSq = dx * dx + dy * dy;
-  const inside = (x: number, y: number) => {
+  return corners.every(([x, y]) => {
     const along = lengthSq > 0 ? ((x - ax) * dx + (y - ay) * dy) / lengthSq : 0;
     const t = Math.min(Math.max(along, 0), 1);
-    return Math.hypot(x - ax - t * dx, y - ay - t * dy) <= radius;
-  };
-  return inside(x0, y0) && inside(x1, y0) && inside(x0, y1) && inside(x1, y1);
+    return Math.hypot(x - ax - t * dx, y - ay - t * dy) + reach <= radius;
+  });
+}
+
+/** What of a mark would heal, as points and how far around them: its box, and
+ * the outline of a long one. Each holds all of it. */
+function healedParts({ bbox: [x0, y0, x1, y1], outline }: MarkPlace): [Point[], number][] {
+  const [left, top, right, bottom] = [
+    x0 - HEAL_REACH,
+    y0 - HEAL_REACH,
+    x1 + HEAL_REACH,
+    y1 + HEAL_REACH,
+  ];
+  const box: Point[] = [
+    [left, top],
+    [right, top],
+    [left, bottom],
+    [right, bottom],
+  ];
+  if (!outline) return [[box, 0]];
+  // Healing reaches as far in x and y at once.
+  return [
+    [box, 0],
+    [[outline.from, outline.to], outline.radius + HEAL_REACH * Math.SQRT2],
+  ];
 }
 
 /** The marks no erase stroke covers completely. One that is partly erased
- * still heals in part, so it stays. */
-export function withoutErased<M extends { bbox: Bbox }>(marks: M[], strokes: StrokeData[]): M[] {
+ * still heals in part, so it stays. A quick answer, for one that disappears
+ * as it is removed: only the backend knows a mark's own pixels, and whether
+ * several strokes cover it together. */
+export function withoutErased<M extends MarkPlace>(marks: M[], strokes: StrokeData[]): M[] {
   const shapes = strokes.filter((s) => s.erase).flatMap(shapesOf);
   if (shapes.length === 0 || marks.length === 0) return marks;
   const tested = shapes.slice(-Math.floor(MAX_TESTS / marks.length));
-  return marks.filter(({ bbox: [x0, y0, x1, y1] }) => {
-    const healed: Bbox = [x0 - HEAL_REACH, y0 - HEAL_REACH, x1 + HEAL_REACH, y1 + HEAL_REACH];
-    return !tested.some((shape) => covers(shape, healed));
+  return marks.filter((mark) => {
+    const parts = healedParts(mark);
+    return !tested.some((shape) => parts.some(([corners, reach]) => covers(shape, corners, reach)));
   });
+}
+
+/** Whether `strokes` starts with the strokes in `start`. */
+export function startsWith(strokes: StrokeData[], start: StrokeData[]): boolean {
+  return start.every((stroke, i) => stroke === strokes[i]);
 }
 
 /** Whether a mark's middle is in `region`: a mark on the edge belongs to one

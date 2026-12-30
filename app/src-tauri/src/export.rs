@@ -935,6 +935,7 @@ mod tests {
             radius: 3.0,
             points: vec![[1.0, 1.0]],
             boxes: false,
+            radii: Vec::new(),
         };
         let mut fuller = candidate("a.tif", source_stamp(&file).ok());
         fuller.exported_with_detector = true;

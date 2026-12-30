@@ -1,4 +1,4 @@
-use fd_heal::{components, drop_small_marks, find_marks, Mark, Outline};
+use fd_heal::{components, drop_small_marks, find_marks, find_marks_left, Mark, Outline};
 
 const W: u32 = 12;
 const H: u32 = 6;
@@ -143,4 +143,17 @@ fn an_outline_is_of_its_own_mark_and_not_of_a_neighbour() {
     assert_eq!(marks.top[0].bbox, [0, 12, 90, 13]);
     assert_eq!(ends(0), Some(([0.0, 12.5], [90.0, 12.5])));
     assert_eq!(ends(1), Some(([0.0, 10.5], [30.0, 10.5])));
+}
+
+#[test]
+fn a_mark_goes_only_when_all_of_it_is_erased() {
+    // The scratch is columns 6 to 10 of row 4; only its last pixel is left.
+    let left: Vec<bool> = (0..W * H).map(|i| i == 4 * W + 10).collect();
+    let marks = find_marks_left(&probs(), W, H, 128, 0, 10, Some(&left));
+    assert_eq!(marks.total, 1);
+    assert_eq!((marks.top[0].bbox, marks.top[0].area), ([6, 4, 11, 5], 5));
+    // Below the limit the next one moves up, and the count is of what is left.
+    let left: Vec<bool> = (0..W * H).map(|i| i / W != 4).collect();
+    let marks = find_marks_left(&probs(), W, H, 128, 0, 1, Some(&left));
+    assert_eq!((marks.total, marks.top[0].bbox), (3, [4, 1, 6, 3]));
 }

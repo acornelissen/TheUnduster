@@ -18,7 +18,7 @@ use crate::{roll, stamp_or_skip};
 /// Dilation applied to the thresholded mask before healing: model masks
 /// cover a defect's confident core, and healing an under-covering mask
 /// leaves a visible rim (3b-1 field notes / issue TheUnduster-0s4).
-const HEAL_DILATE_RADIUS: u32 = 2;
+pub(crate) const HEAL_DILATE_RADIUS: u32 = 2;
 
 /// A frame's pixels together with the stamp of the source they came from.
 /// The two travel as one: a stamp taken at any other time could describe a
@@ -493,6 +493,7 @@ mod tests {
             radius: 4.0,
             points: vec![[x, y]],
             boxes: false,
+            radii: vec![],
         }
     }
 
@@ -771,6 +772,7 @@ mod tests {
             radius: masks::MAX_RADIUS,
             points: [[0.0, 0.0], [512.0, 512.0]].repeat(masks::MAX_POINTS_PER_STROKE / 2),
             boxes: false,
+            radii: vec![],
         };
         let result = ensure_healed(
             &setup.images,

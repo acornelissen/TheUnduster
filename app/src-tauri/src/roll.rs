@@ -2176,6 +2176,7 @@ mod state_tests {
             radius: 5.0,
             points: vec![[1.0, 2.0]],
             boxes: false,
+            radii: vec![],
         };
         state
             .set_strokes(state.generation(), 1, 1, vec![stroke.clone()], Vec::new())
@@ -2258,6 +2259,7 @@ mod state_tests {
             radius: 5.0,
             points: vec![[1.0, 2.0]],
             boxes: false,
+            radii: vec![],
         };
         state
             .set_strokes(state.generation(), 0, 1, vec![stroke], Vec::new())
@@ -2503,12 +2505,14 @@ mod state_tests {
             radius: 12.0,
             points: vec![[100.0, 200.0], [110.0, 210.0]],
             boxes: false,
+            radii: vec![],
         }];
         let redo = vec![crate::masks::Stroke {
             erase: true,
             radius: 8.0,
             points: vec![[5.0, 5.0]],
             boxes: false,
+            radii: vec![],
         }];
         state
             .set_strokes(state.generation(), 0, 1, strokes.clone(), redo.clone())
@@ -2530,6 +2534,7 @@ mod state_tests {
                 radius: 4.0,
                 points: vec![[1.0, 1.0]],
                 boxes: false,
+                radii: vec![],
             };
             vec![stroke; n]
         };
@@ -2554,6 +2559,7 @@ mod state_tests {
             radius: 4.0,
             points: vec![[1.0, 1.0]],
             boxes: false,
+            radii: vec![],
         };
         state.set_strokes(gone, 0, 9, vec![stroke], vec![]).unwrap();
         state.set_approved(gone, 0, true).unwrap();
@@ -2583,6 +2589,7 @@ mod state_tests {
             radius: 4.0,
             points: vec![[1.0, 1.0]],
             boxes: false,
+            radii: vec![],
         }];
         state
             .set_strokes(state.generation(), 0, 1, strokes.clone(), vec![])
@@ -2837,6 +2844,7 @@ mod tests {
                     radius: 5.0,
                     points: vec![[1.0, 1.0]],
                     boxes: false,
+                    radii: vec![],
                 }],
                 vec![],
             )

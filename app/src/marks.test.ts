@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { fireEvent, screen, waitFor } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Mark } from "./lib/ipc";
+import type { Mark, Outline } from "./lib/ipc";
 import { drawnRings } from "./lib/__mocks__/renderer";
 import { drag, drawn, openRoll, press, settled } from "./test/app";
 import { frame, GENERATION, startBackend, type FakeBackend } from "./test/backend";
@@ -192,6 +192,89 @@ describe("removing marks", () => {
     await press("Delete");
     expect(status()).toContain("1 defect at");
     expect(status()).toContain("mark 1 of 1");
+  });
+
+  it("leaves the marks beside a long slanted one alone", async () => {
+    const outline = { from: [100, 100], to: [3900, 2900], radius: 3 } as Outline;
+    const slanted: Mark = { bbox: [98, 98, 3902, 2902], area: 9000, confidence: 0.9, outline };
+    const marks = [slanted, mark(500, 2500, 100), mark(3000, 300, 10)];
+    backend.on("components", () => ({ total: marks.length, marks }));
+    await openDetectedRoll();
+    await press("z");
+    expect(removeButton()!.textContent).toBe("Remove mark");
+    await drawn();
+    const [plain, amber] = drawnRings();
+    expect([plain.rings.length, amber.rings.length]).toEqual([2, 1]);
+    expect(amber.rings[0].arm).toBeDefined();
+    await press("Delete");
+    expect(status()).toContain("2 defects at");
+    expect(sentStrokes()).toEqual([
+      { erase: true, radius: 1, boxes: true, points: [[100, 100], [3900, 2900]], radii: [7] },
+    ]);
+  });
+
+  describe("asks the backend what is left", () => {
+    /** Answers by the number of strokes it is asked with. */
+    const answering = (...totals: number[]) =>
+      backend.on("components", ({ strokes }) => {
+        const total = totals[strokes.length];
+        return { total, marks: strokes.length > 0 ? [mark(200, 300, 4)] : MARKS };
+      });
+
+    it("and counts the unlisted ones an area took too", async () => {
+      answering(2700, 900);
+      await openDetectedRoll();
+      await drag(...overTheFirstTwo, { shiftKey: true });
+      await press("Delete");
+      await waitFor(() => expect(status()).toContain("900 defects at"));
+      expect(backend.callsTo("components").at(-1)!.strokes).toEqual(sentStrokes());
+      const asked = backend.callsTo("components").length;
+      await press("z", { metaKey: true });
+      expect(status()).toContain("2,000+ defects at"); // at once, from before
+      await press("z", { metaKey: true, shiftKey: true });
+      expect(status()).toContain("900 defects at");
+      expect(backend.callsTo("components")).toHaveLength(asked);
+    });
+
+    it("and drops a mark that several strokes cover together", async () => {
+      answering(3, 3, 1);
+      await openDetectedRoll();
+      await press("e");
+      await drag([10, 10], [20, 10]);
+      await drag([10, 20], [20, 20]);
+      expect(status()).toContain("3 defects at");
+      await waitFor(() => expect(status()).toContain("1 defect at"));
+    });
+
+    it("and does not mix a new detection with the one before", async () => {
+      answering(3, 1);
+      await openDetectedRoll();
+      await press("z");
+      await press("Delete");
+      let answer = (_: unknown) => {};
+      backend.on("components", () => new Promise((resolve) => (answer = resolve)));
+      await backend.emit("job-queued", { kind: "detect", index: 0, generation: 7 });
+      await backend.emit("job-done", { kind: "detect", index: 0, generation: 7 });
+      expect(status()).toContain("2 defects at"); // until the answer is here
+      answer({ total: 7, marks: [mark(200, 300, 4)] });
+      await settled();
+      expect(status()).toContain("7 defects at");
+      await press("z", { metaKey: true });
+      expect(status()).toContain("7 defects at"); // not the 3 of before
+    });
+
+    it("and keeps the selected mark selected", async () => {
+      backend.on("components", ({ strokes }) => ({ total: 3 - strokes.length, marks: MARKS }));
+      await openDetectedRoll();
+      await press("z");
+      await press("Delete");
+      await press("z");
+      expect(status()).toContain("mark 2 of 2");
+      const asked = backend.callsTo("components").length;
+      await waitFor(() => expect(backend.callsTo("components").length).toBeGreaterThan(asked));
+      await settled();
+      expect(status()).toContain("mark 2 of 2");
+    });
   });
 
   it("keeps removed marks away when the marks are fetched again", async () => {

@@ -50,6 +50,20 @@ pub fn find_marks(
     min_area: u32,
     limit: usize,
 ) -> Marks {
+    find_marks_left(probs, width, height, threshold, min_area, limit, None)
+}
+
+/// Like `find_marks`, leaving out the marks with no pixel set in
+/// `not_erased`.
+pub fn find_marks_left(
+    probs: &[u8],
+    width: u32,
+    height: u32,
+    threshold: u8,
+    min_area: u32,
+    limit: usize,
+    not_erased: Option<&[bool]>,
+) -> Marks {
     let mut left: Vec<bool> = probs.iter().map(|&p| p > threshold).collect();
     let mut total = 0;
     // The least prominent of the best so far is on top, ready to be replaced.
@@ -65,16 +79,18 @@ pub fn find_marks(
             peak: 0,
         };
         let mut spread = Spread::default();
+        let mut stays = not_erased.is_none();
         let take = |i: usize| std::mem::take(&mut left[i]);
         walk_component(width, height, start, &mut stack, take, |i| {
             let (x, y) = (i as u32 % width, i as u32 / width);
             spread.add(x, y);
+            stays = stays || not_erased.is_some_and(|here| here[i]);
             let b = &mut mark.bbox;
             *b = [b[0].min(x), b[1].min(y), b[2].max(x + 1), b[3].max(y + 1)];
             mark.area += 1;
             mark.peak = mark.peak.max(probs[i]);
         });
-        if mark.area < min_area {
+        if mark.area < min_area || !stays {
             continue;
         }
         total += 1;

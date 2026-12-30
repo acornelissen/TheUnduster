@@ -1352,8 +1352,9 @@
       // mid-await slider move leaves it different from the live one,
       // so the effect refetches as it should.
       const filter = markFilter();
+      const strokes = currentStrokes();
       try {
-        const marks = await ipc.components(id, filter);
+        const marks = await ipc.components(id, filter, strokes);
         if (info?.id !== id) return true; // stale: a newer frame is active, but not a miss
         // Fill the Viewer's live detections BEFORE flipping `detected`:
         // markerBoxes switches sources on the flip, and the frame-switch
@@ -1361,7 +1362,7 @@
         // rings-less frame if anything redraws mid-refetch. Synchronous --
         // no invoke, so no stale-frame check needed between this and the
         // flip below.
-        viewer?.setDetections(marks, filter);
+        viewer?.setDetections(marks, filter, strokes);
         detected = true;
         return true;
       } catch {

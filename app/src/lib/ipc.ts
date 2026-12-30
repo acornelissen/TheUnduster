@@ -183,8 +183,9 @@ export const ipc = {
   detect: (id: number) => invoke<{ id: number; components_at_half: number }>("detect", { id }),
   /** Of a scan opened by itself. Lets go of what was found as another type. */
   setImageFilm: (id: number, film: Film) => invoke<void>("set_image_film", { id, film }),
-  components: (id: number, filter: MarkFilter) =>
-    invoke<MarkList>("components", { id, ...filter }),
+  /** The marks that are left with these strokes. */
+  components: (id: number, filter: MarkFilter, strokes: StrokeData[]) =>
+    invoke<MarkList>("components", { id, ...filter, strokes }),
   healFrame: (id: number, filter: MarkFilter, strokes: StrokeData[]) =>
     invoke<unknown>("heal_frame", { id, ...filter, strokes }),
   /** `seen` is the revision of the heal the operator last looked at or agreed

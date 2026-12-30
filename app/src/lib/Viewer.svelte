@@ -29,7 +29,13 @@
   } from "./brush";
   import { watchPixelRatio } from "./pixelratio";
   import type { DragMode, ViewerAction } from "./shortcuts";
-  import { eraseBoxes, isInside, nextCurrentAfterRemoval, withoutErased } from "./detections";
+  import {
+    eraseMarks,
+    isInside,
+    nextCurrentAfterRemoval,
+    startsWith,
+    withoutErased,
+  } from "./detections";
 
   interface Overlay extends MarkFilter {
     enabled: boolean;
@@ -85,9 +91,27 @@
   let running = true;
   let rafId = 0;
 
-  let detections: Mark[] = $state.raw([]);
+  /** What the backend said is left with the erase strokes it was asked with. */
+  interface Answer {
+    erases: StrokeData[];
+    list: MarkList;
+  }
+  // All for the filter in `lastFetched`, the newest last. Several, so that an
+  // undo brings marks back at once: they are in the answer from before.
+  let answers: Answer[] = $state.raw([]);
+  const KEPT_ANSWERS = 20;
+  const erases = $derived(strokes.filter((s) => s.erase));
+  /** The answer that knows most of the present strokes and no other ones.
+   * Failing that the newest has to do until the right one is here. */
+  const answer = $derived(
+    answers
+      .filter((a) => startsWith(erases, a.erases))
+      .sort((a, b) => a.erases.length - b.erases.length)
+      .at(-1) ?? answers.at(-1),
+  );
+  const detections: Mark[] = $derived(answer?.list.marks ?? []);
   // Of all marks, of which `detections` lists the most prominent.
-  let detectedTotal = $state(0);
+  const detectedTotal = $derived(answer?.list.total ?? 0);
   /** The marks with a ring: live detections once a detect has run (even when
    * empty -- raising the threshold to zero components must not resurrect
    * stale boxes), otherwise the bboxes the roll scan stored; either way
@@ -110,10 +134,10 @@
   const inRegion = $derived(region ? shown.filter((m) => isInside(m.bbox, region!)) : []);
   const chosen = $derived(region ? inRegion : selected ? [selected] : []);
   /** What delete would remove now: the chosen marks, and any other that lies
-   * in the box of one of them. A long slanted mark has a large box. */
+   * within what is erased for one of them. */
   const removable = $derived.by(() => {
     if (chosen.length === 0) return [];
-    const erase = eraseBoxes(chosen.map((m) => m.bbox));
+    const erase = eraseMarks(chosen);
     const isChosen = new Set(chosen);
     const others = shown.filter((m) => !isChosen.has(m));
     const kept = new Set(withoutErased(others, [erase]));
@@ -203,7 +227,7 @@
   $effect(() => {
     if (info.id === lastInfoId) return;
     lastInfoId = info.id;
-    detections = [];
+    answers = [];
     current = -1;
     lastFetched = null;
     showHealed = false;
@@ -258,18 +282,29 @@
   });
 
   export async function refreshDetections(filter: MarkFilter) {
+    await fetchMarks(filter, true);
+  }
+
+  let lastRequest = 0;
+
+  /** `anew` after a detection: what is known is of the one before. */
+  async function fetchMarks(filter: MarkFilter, anew = false) {
     const { id } = info;
+    const asked = strokes;
+    const request = ++lastRequest;
     let list: MarkList | null = null;
     try {
-      list = await ipc.components(id, filter);
+      list = await ipc.components(id, filter, asked);
     } catch {
       // no detection run yet; leave detections empty until `detect` succeeds
     }
-    if (info.id !== id) return; // another frame's marks
+    // Another frame's marks, or already asked again.
+    if (info.id !== id || request !== lastRequest) return;
     refreshPending = false;
-    if (list) setDetections(list, filter);
+    if (anew) lastFetched = null;
+    if (list) setDetections(list, filter, asked);
     else {
-      detections = [];
+      answers = [];
       current = -1;
       requestFrame();
     }
@@ -280,16 +315,20 @@
    * second `refreshDetections` call that would re-invoke `components` with
    * the identical arguments. Same net effect as `refreshDetections` on
    * success -- detections replace, cycling resets,
-   * a redraw is requested -- minus the invoke. `filter` records as
+   * a redraw is requested -- minus the invoke. `asked` are the strokes the
+   * question was asked with. `filter` records as
    * `lastFetched` so the slider $effect below recognizes these
    * detections are already current for that filter and, when the caller
    * flips `detected` right after this call, does not schedule a redundant
    * debounced refetch. */
-  export function setDetections(list: MarkList, filter: MarkFilter) {
-    detections = list.marks;
-    detectedTotal = list.total;
-    current = -1;
+  export function setDetections(list: MarkList, filter: MarkFilter, asked: StrokeData[]) {
+    const wasSelected = selected?.bbox.join();
+    const sameMarks = lastFetched !== null && sameFilter(filter, lastFetched);
+    const next = { erases: asked.filter((s) => s.erase), list };
+    answers = sameMarks ? [...answers.slice(1 - KEPT_ANSWERS), next] : [next];
     lastFetched = filter;
+    // The same marks after a stroke, so the one selected stays selected.
+    current = sameMarks ? shown.findIndex((m) => m.bbox.join() === wasSelected) : -1;
     requestFrame();
   }
 
@@ -352,10 +391,16 @@
     void overlay.enabled;
     requestFrame();
     clearTimeout(refreshTimer);
-    if (detected && !(lastFetched && sameFilter(filter, lastFetched))) {
-      refreshPending = true;
+    const filterMoved = !(lastFetched && sameFilter(filter, lastFetched));
+    // Strokes only ever take marks away, and `shown` does without those that
+    // plainly went. So the rings stay as they are until the exact answer.
+    const strokesMoved =
+      answer !== undefined &&
+      !(answer.erases.length === erases.length && startsWith(erases, answer.erases));
+    if (detected && (filterMoved || strokesMoved)) {
+      refreshPending = filterMoved;
       refreshTimer = setTimeout(() => {
-        refreshDetections(filter);
+        void fetchMarks(filter);
       }, 250);
     } else {
       // A slider wiggle back to the fetched value within the debounce
@@ -417,11 +462,11 @@
       onBrushLimit?.(STROKE_LIMIT);
       return;
     }
-    const boxes = chosen.map((mark) => mark.bbox);
+    const places: MarkPlace[] = [...chosen];
     // With more marks than the list holds, the area has some without a ring.
     const unlisted = detected ? detectedTotal > listed.length : listed.length >= MAX_LISTED;
-    if (region && unlisted) boxes.push(region);
-    const next = pushStroke(strokes, redoStrokes, eraseBoxes(boxes));
+    if (region && unlisted) places.push({ bbox: region });
+    const next = pushStroke(strokes, redoStrokes, eraseMarks(places));
     // Where the mark after the removed one ends up in the shorter list.
     const gone = new Set(removable);
     const removed = region ? -1 : shown.slice(0, current).filter((m) => !gone.has(m)).length;
@@ -461,6 +506,12 @@
         // The renderer draws lines with round ends; as thick as the box is
         // narrow, one covers it but for the corners.
         for (let i = 0; i + 1 < s.points.length; i += 2) {
+          const thick = s.radii?.[i / 2] ?? 0;
+          if (thick > 0) {
+            const [[ax, ay], [bx, by]] = [toScreen(s.points[i]), toScreen(s.points[i + 1])];
+            segs.push({ ax, ay, bx, by, r: thick * zoom });
+            continue;
+          }
           const [x0, y0, x1, y1] = boxOf(toScreen(s.points[i]), toScreen(s.points[i + 1]));
           const r = Math.min(x1 - x0, y1 - y0) / 2;
           segs.push({ ax: x0 + r, ay: y0 + r, bx: x1 - r, by: y1 - r, r });

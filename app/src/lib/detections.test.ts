@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { StrokeData } from "./brush";
-import { eraseBoxes, isInside, nextCurrentAfterRemoval, withoutErased } from "./detections";
-import type { Bbox } from "./ipc";
+import { eraseMarks, isInside, nextCurrentAfterRemoval, withoutErased } from "./detections";
+import type { Bbox, MarkPlace } from "./ipc";
 
 const mark = (...bbox: Bbox) => ({ bbox });
 const erase = (radius: number, ...points: [number, number][]): StrokeData => ({
@@ -16,7 +16,7 @@ describe("withoutErased", () => {
 
   it("removes what a deletion covers and nothing else", () => {
     const marks = [speck, scratch, mark(120, 100, 130, 110)];
-    expect(withoutErased(marks, [eraseBoxes([speck.bbox, scratch.bbox])])).toEqual([marks[2]]);
+    expect(withoutErased(marks, [eraseMarks([speck, scratch])])).toEqual([marks[2]]);
   });
 
   it("brings them back when the stroke is undone", () => {
@@ -29,6 +29,26 @@ describe("withoutErased", () => {
     expect(withoutErased([speck], [erase(9, [105, 105])])).toEqual([speck]);
     expect(withoutErased([scratch], [erase(30, [190, 120], [910, 120])])).toEqual([]);
     expect(withoutErased([scratch], [erase(30, [190, 120], [600, 120])])).toEqual([scratch]);
+  });
+
+  describe("with a long slanted mark", () => {
+    const slanted: MarkPlace = {
+      bbox: [100, 100, 900, 900],
+      outline: { from: [100, 100], to: [900, 900], radius: 3 },
+    };
+    const inItsBox = [mark(700, 200, 710, 210), mark(490, 540, 500, 550)];
+
+    it("removes it and not what lies in its box", () => {
+      expect(withoutErased([slanted, ...inItsBox], [eraseMarks([slanted])])).toEqual(inItsBox);
+      const both = eraseMarks([inItsBox[0], slanted]);
+      expect(withoutErased([slanted, ...inItsBox], [both])).toEqual([inItsBox[1]]);
+    });
+
+    it("goes when it is brushed over from end to end", () => {
+      expect(withoutErased([slanted], [erase(8, [98, 98], [902, 902])])).toEqual([]);
+      expect(withoutErased([slanted], [erase(8, [98, 98], [800, 800])])).toEqual([slanted]);
+      expect(withoutErased([slanted], [erase(5, [98, 98], [902, 902])])).toEqual([slanted]);
+    });
   });
 
   it("ignores painted strokes", () => {
@@ -46,12 +66,47 @@ describe("withoutErased", () => {
   });
 });
 
-describe("eraseBoxes", () => {
+describe("eraseMarks", () => {
   it("covers a mark with a little room, whichever way it lies", () => {
-    expect(eraseBoxes([[10, 20, 30, 24]]).points).toEqual([
+    expect(eraseMarks([mark(10, 20, 30, 24)]).points).toEqual([
       [6, 16],
       [34, 28],
     ]);
+  });
+});
+
+describe("what is erased for a long mark", () => {
+  it("is a line along it, next to the boxes of others", () => {
+    const slanted: MarkPlace = {
+      bbox: [100, 100, 300, 300],
+      outline: { from: [100, 100], to: [300, 300], radius: 3 },
+    };
+    expect(eraseMarks([mark(10, 20, 30, 24), slanted])).toMatchObject({
+      boxes: true,
+      points: [
+        [6, 16],
+        [34, 28],
+        [100, 100],
+        [300, 300],
+      ],
+      radii: [0, 7],
+    });
+  });
+
+  it("is still the box where that is smaller", () => {
+    const level: MarkPlace = {
+      bbox: [100, 100, 300, 104],
+      outline: { from: [100, 102], to: [300, 102], radius: 2 },
+    };
+    expect(eraseMarks([level])).toEqual({
+      erase: true,
+      radius: 1,
+      boxes: true,
+      points: [
+        [96, 96],
+        [304, 108],
+      ],
+    });
   });
 });
 

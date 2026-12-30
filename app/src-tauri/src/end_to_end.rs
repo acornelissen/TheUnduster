@@ -371,6 +371,7 @@ fn dab(at: [f32; 2], erase: bool) -> Stroke {
         radius: 9.0,
         points: vec![at],
         boxes: false,
+        radii: vec![],
     }
 }
 
@@ -1035,7 +1036,7 @@ fn many_marks_keep_the_app_usable() {
     let id = id.unwrap();
     let list = |threshold| {
         let images = session.app.state();
-        let marks = image_commands::components(images, id, threshold, 0);
+        let marks = image_commands::components(images, id, threshold, 0, Vec::new());
         tauri::async_runtime::block_on(marks).unwrap()
     };
     let mut total = 0;
