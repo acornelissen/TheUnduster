@@ -189,6 +189,11 @@ fn unsupported_layouts_are_refused_by_name() {
         (with(&[(339, 3), (258, 32)]), "floating-point samples"),
         (with(&[(339, 2)]), "signed samples"),
         (with(&[(317, 3)]), "predictor 3"),
+        (with(&[(317, 2)]), "a predictor without LZW or Deflate"),
+        (
+            with(&[(317, 2), (259, 32773)]),
+            "a predictor without LZW or Deflate",
+        ),
         (with(&[(266, 2)]), "reversed bit order"),
         (with(&[(259, 7)]), "JPEG compression"),
         (with(&[(259, 50000)]), "compression method 50000"),

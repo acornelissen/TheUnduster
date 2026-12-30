@@ -151,6 +151,11 @@ impl Layout {
         if !matches!(self.predictor, 1 | 2) {
             return Err(format!("predictor {}", self.predictor));
         }
+        // The tag belongs to LZW and Deflate. Other readers ignore it on other
+        // files, but the tiff crate undoes differences that were never taken.
+        if self.predictor == 2 && matches!(self.compression, 1 | 32773) {
+            return Err("a predictor without LZW or Deflate".into());
+        }
         // The tiff crate ignores this tag and would return mirrored bytes.
         if self.fill_order != 1 {
             return Err("reversed bit order".into());
