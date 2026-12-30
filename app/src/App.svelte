@@ -1134,8 +1134,17 @@
       }
       const dest = await save(saveOptions);
       if (!dest) return;
-      const result = await invoke<number>("export_frame", { id: info.id, dest });
-      pushInfo(`exported ${result} changed pixel${result === 1 ? "" : "s"}`);
+      const threshold = overlay.threshold;
+      const strokes = currentStrokes();
+      const key = strokeKey();
+      const { changed_pixels, rehealed } = await invoke<{
+        changed_pixels: number;
+        rehealed: boolean;
+      }>("export_frame", { id: info.id, dest, threshold, strokes });
+      // What is on disk, and now in the registry, was healed from these.
+      if (key) healInputs[key] = { threshold, strokeCount: strokes.length };
+      const reason = rehealed ? "; healed again first because the settings had changed" : "";
+      pushInfo(`exported ${changed_pixels} changed pixel${changed_pixels === 1 ? "" : "s"}${reason}`);
     } catch (e) {
       pushError(String(e));
     } finally {

@@ -60,10 +60,16 @@ pub struct HealedData {
     pub(crate) image: Arc<fd_io::ImageBuf>,
     pub(crate) pyramid: Pyramid,
     pub(crate) mask: Arc<Vec<bool>>,
+    /// Digest of the inputs these pixels were healed from (see
+    /// `cache::heal_provenance`). Threshold, strokes and models can all
+    /// change while a heal stays resident, so nothing may treat it as
+    /// current without comparing this. None when the source could not be
+    /// statted: such a heal can never be proven current.
+    provenance: Option<[u8; 32]>,
 }
 
 /// (original, healed, mask) returned by [`Images::healed_parts`].
-type HealedParts = (Arc<fd_io::ImageBuf>, Arc<fd_io::ImageBuf>, Arc<Vec<bool>>);
+pub type HealedParts = (Arc<fd_io::ImageBuf>, Arc<fd_io::ImageBuf>, Arc<Vec<bool>>);
 
 struct Entry {
     image: Arc<fd_io::ImageBuf>,
@@ -335,6 +341,7 @@ impl Images {
         image: Arc<fd_io::ImageBuf>,
         pyramid: Pyramid,
         mask: Arc<Vec<bool>>,
+        provenance: Option<[u8; 32]>,
     ) -> bool {
         let Some(entry) = self.entries.get_mut(&id) else {
             return false;
@@ -353,6 +360,7 @@ impl Images {
             image,
             pyramid,
             mask,
+            provenance,
         });
         true
     }
@@ -379,12 +387,17 @@ impl Images {
         self.entries.get(&id).is_some_and(|e| e.probs.is_some())
     }
 
-    /// (original, healed, mask) for export verification and encoding.
-    // Exercised by tests; the export path that consumes this wires up in a
-    // later task.
-    pub fn healed_parts(&self, id: u64) -> Option<HealedParts> {
+    /// (original, healed, mask) for export verification and encoding, but
+    /// only when the resident heal was made from the inputs `provenance`
+    /// describes. None means the caller must heal again: exporting whatever
+    /// happens to be resident would ship pixels from settings the operator
+    /// has since changed.
+    pub fn healed_parts(&self, id: u64, provenance: &[u8; 32]) -> Option<HealedParts> {
         let entry = self.entries.get(&id)?;
         let healed = entry.healed.as_ref()?;
+        if healed.provenance.as_ref() != Some(provenance) {
+            return None;
+        }
         Some((
             entry.image.clone(),
             healed.image.clone(),
@@ -903,12 +916,13 @@ mod tests {
         let pyramid = fd_tiles::Pyramid::build(&healed);
         let mask = std::sync::Arc::new(vec![false; 600 * 400]);
         let base_bytes = images.retained_bytes(info.id).unwrap();
-        assert!(images.set_healed(info.id, healed.clone(), pyramid, mask.clone()));
+        let digest = [1u8; 32];
+        assert!(images.set_healed(info.id, healed.clone(), pyramid, mask.clone(), Some(digest)));
 
         assert!(images.has_healed(info.id));
         let t = images.healed_tile(info.id, 0, 0, 0).unwrap();
         assert_eq!(t.rgba[0], 255); // healed pixels, not original
-        let (orig, heal, m) = images.healed_parts(info.id).unwrap();
+        let (orig, heal, m) = images.healed_parts(info.id, &digest).unwrap();
         assert_eq!(orig.width, heal.width);
         assert_eq!(m.len(), 600 * 400);
 
@@ -918,6 +932,39 @@ mod tests {
         images.close(info.id);
         assert!(images.healed_tile(info.id, 0, 0, 0).is_none());
         assert!(!images.has_healed(info.id));
+    }
+
+    #[test]
+    fn a_resident_heal_is_only_handed_out_for_the_inputs_it_was_made_from() {
+        // Heal, then add a stroke: the export must not get the old pixels.
+        let dir = tempfile::tempdir().unwrap();
+        let path = temp_png(&dir, 64, 48);
+        let mut images = Images::default();
+        let info = images.open(&path).unwrap();
+        let stamp = images.source_stamp(info.id).unwrap();
+        let digest = |strokes: &[crate::masks::Stroke]| {
+            crate::cache::heal_provenance(0.5, 2, strokes, &[1; 32], &[2; 32], &stamp)
+        };
+        let healed_from = digest(&[]);
+        let with_stroke = digest(&[crate::masks::Stroke {
+            erase: false,
+            radius: 5.0,
+            points: vec![[1.0, 2.0]],
+        }]);
+        let heal = |images: &mut Images, provenance| {
+            let image = images.image(info.id).unwrap();
+            let pyramid = fd_tiles::Pyramid::build(&image);
+            let mask = Arc::new(vec![false; 64 * 48]);
+            assert!(images.set_healed(info.id, image, pyramid, mask, provenance));
+        };
+
+        heal(&mut images, Some(healed_from));
+        assert!(images.healed_parts(info.id, &healed_from).is_some());
+        assert!(images.healed_parts(info.id, &with_stroke).is_none());
+
+        // Unknown inputs are never current.
+        heal(&mut images, None);
+        assert!(images.healed_parts(info.id, &healed_from).is_none());
     }
 
     #[test]
@@ -936,9 +983,9 @@ mod tests {
         });
         let pyr = fd_tiles::Pyramid::build(&wrong);
         let mask = std::sync::Arc::new(vec![false; 100 * 100]);
-        assert!(!images.set_healed(info.id, wrong.clone(), pyr, mask.clone()));
+        assert!(!images.set_healed(info.id, wrong.clone(), pyr, mask.clone(), None));
         let pyr2 = fd_tiles::Pyramid::build(&wrong);
-        assert!(!images.set_healed(999, wrong, pyr2, mask));
+        assert!(!images.set_healed(999, wrong, pyr2, mask, None));
     }
 
     #[test]
@@ -958,7 +1005,7 @@ mod tests {
         });
         let pyr = fd_tiles::Pyramid::build(&wrong_depth);
         let mask = std::sync::Arc::new(vec![false; 600 * 400]);
-        assert!(!images.set_healed(info.id, wrong_depth, pyr, mask));
+        assert!(!images.set_healed(info.id, wrong_depth, pyr, mask, None));
     }
 
     #[test]

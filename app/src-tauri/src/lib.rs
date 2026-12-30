@@ -265,7 +265,8 @@ struct HealSummary {
 
 /// Runs the fallible body of `heal_frame`. Split out so `heal_frame` can
 /// guarantee a terminal "ready" emit on every exit path, mirroring
-/// `run_detect`/`detect`.
+/// `run_detect`/`detect`. Also returns the healed pixels themselves, so
+/// `export_frame` writes exactly what it just healed.
 // Params mirror the Tauri states/args heal_frame receives, plus the roll and
 // detector handles the cache read/write needs; splitting them into a struct
 // would obscure rather than clarify this thin a function.
@@ -279,7 +280,7 @@ async fn run_heal(
     id: u64,
     threshold: f32,
     strokes: Vec<masks::Stroke>,
-) -> Result<HealSummary, String> {
+) -> Result<(HealSummary, images::HealedParts), String> {
     if !threshold.is_finite() || !(0.0..=1.0).contains(&threshold) {
         return Err(format!("threshold {threshold} out of range"));
     }
@@ -297,15 +298,10 @@ async fn run_heal(
     };
     // Resolved before spawn_blocking (owned values into the closure), mirroring
     // run_detect's cache_path resolution. `None` when the frame doesn't map to
-    // a roll (single-image mode): the heal cache is roll-only. A missing
-    // activation stamp (stat failed at decode) also collapses to `None` --
-    // skip the cache interaction entirely rather than fail the heal.
-    let cache_path = roll.frame_for_image(id)?.and_then(|(roll_dir, file_name)| {
-        Some((
-            roll::heal_cache_path(&roll_dir, &file_name),
-            activation_stamp?,
-        ))
-    });
+    // a roll (single-image mode): the heal cache is roll-only.
+    let cache_path = roll
+        .frame_for_image(id)?
+        .map(|(roll_dir, file_name)| roll::heal_cache_path(&roll_dir, &file_name));
     // The CURRENT detector's hash: the thresholded probs in the registry came
     // from it. Zeros when none loaded -- that race (detector swapped between
     // detect and heal) is bead-tracked separately as unreachable in practice.
@@ -314,7 +310,8 @@ async fn run_heal(
     let detector_hash = detector.hash().unwrap_or([0u8; 32]);
     let inpainter = inpainter.inner().clone();
     let app_for_progress = app.clone();
-    let (healed, pyramid, mask, report, restored) =
+    let original = image.clone();
+    let (healed, pyramid, mask, report, restored, provenance) =
         tauri::async_runtime::spawn_blocking(move || {
             // Everything provenance-dependent -- including the inpainter's
             // hash -- happens inside this closure, under with_inpainter_hashed's
@@ -324,22 +321,22 @@ async fn run_heal(
             // while provenance says model A.
             inpainter.with_inpainter_hashed(|pair| {
                 let inpainter_hash = pair.as_ref().map(|(_, h)| *h).unwrap_or([0u8; 32]);
-                // `path_and_provenance` is `None` whenever the frame isn't
-                // roll-backed or the source stat failed above -- in either
-                // case the cache interaction (read AND write) is skipped.
-                let path_and_provenance = cache_path.as_ref().map(|(path, stamp)| {
-                    let provenance = cache::heal_provenance(
+                let provenance = activation_stamp.as_ref().map(|stamp| {
+                    cache::heal_provenance(
                         threshold,
                         HEAL_DILATE_RADIUS,
                         &strokes,
                         &detector_hash,
                         &inpainter_hash,
                         stamp,
-                    );
-                    (path, provenance)
+                    )
                 });
+                // `None` whenever the frame isn't roll-backed or the source
+                // stat failed at decode -- in either case the cache
+                // interaction (read AND write) is skipped, never the heal.
+                let cache_entry = cache_path.as_ref().zip(provenance.as_ref());
 
-                if let Some((path, provenance)) = &path_and_provenance {
+                if let Some((path, provenance)) = cache_entry {
                     if let Some((healed, mask)) = cache::read_heal(path, &image, provenance) {
                         let healed = std::sync::Arc::new(healed);
                         let pyramid = fd_tiles::Pyramid::build(&healed);
@@ -349,6 +346,7 @@ async fn run_heal(
                             std::sync::Arc::new(mask),
                             fd_heal::HealReport::default(),
                             true,
+                            Some(*provenance),
                         ));
                     }
                 }
@@ -371,7 +369,7 @@ async fn run_heal(
                         std::ops::ControlFlow::Continue(())
                     })
                     .map_err(|e| e.to_string())?;
-                if let Some((path, provenance)) = &path_and_provenance {
+                if let Some((path, provenance)) = cache_entry {
                     if let Err(_e) = cache::write_heal(path, &image, &copy, &mask, provenance) {
                         #[cfg(debug_assertions)]
                         eprintln!("[cache] heal write failed for image {id}: {_e}");
@@ -379,22 +377,25 @@ async fn run_heal(
                 }
                 let healed = std::sync::Arc::new(copy);
                 let pyramid = fd_tiles::Pyramid::build(&healed);
-                Ok((healed, pyramid, std::sync::Arc::new(mask), report, false))
+                let mask = std::sync::Arc::new(mask);
+                Ok((healed, pyramid, mask, report, false, provenance))
             })?
         })
         .await
         .map_err(|e| e.to_string())??;
     let mut images = images.lock().map_err(|e| e.to_string())?;
-    if !images.set_healed(id, healed, pyramid, mask) {
+    let parts = (original, healed.clone(), mask.clone());
+    if !images.set_healed(id, healed, pyramid, mask, provenance) {
         return Err(format!("image {id} closed during healing"));
     }
-    Ok(HealSummary {
+    let summary = HealSummary {
         id,
         defects: report.defects,
         tiny: report.tiny,
         inpainted: report.inpainted,
         restored,
-    })
+    };
+    Ok((summary, parts))
 }
 
 #[tauri::command]
@@ -421,7 +422,7 @@ async fn heal_frame(
     )
     .await;
     let _ = app.emit("app-progress", Progress { id, stage: "ready" });
-    result
+    result.map(|(summary, _)| summary)
 }
 
 #[tauri::command]
@@ -1173,31 +1174,68 @@ fn set_frame_strokes(
     roll.set_strokes(index, strokes, redo_strokes)
 }
 
+#[derive(serde::Serialize)]
+struct SingleExport {
+    changed_pixels: usize,
+    /// True when the heal on screen no longer matched the settings, so the
+    /// frame was healed again before writing.
+    rehealed: bool,
+}
+
+/// Exports the single open image. `threshold` and `strokes` are its current
+/// inputs, which only the frontend holds in single-image mode; a resident
+/// heal made from anything else is replaced by a fresh one, the same rule
+/// the roll's Export job follows.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn export_frame(
+    app: tauri::AppHandle,
     images: State<'_, Mutex<Images>>,
+    roll: State<'_, roll::RollState>,
+    detector: State<'_, detect::DetectorState>,
+    inpainter: State<'_, detect::InpainterState>,
     id: u64,
     dest: String,
-) -> Result<usize, String> {
-    let ((original, healed, mask), source) = {
+    threshold: f32,
+    strokes: Vec<masks::Stroke>,
+) -> Result<SingleExport, String> {
+    let dest = std::path::PathBuf::from(dest);
+    let (source, resident) = {
         let images = images.lock().map_err(|e| e.to_string())?;
-        let parts = images
-            .healed_parts(id)
-            .ok_or_else(|| format!("image {id} has no healed data to export"))?;
         let source = images
             .source_path(id)
             .ok_or_else(|| format!("no image {id}"))?;
-        (parts, source)
+        let resident = images
+            .source_stamp(id)
+            .map(|stamp| current_heal_digest(&app, &stamp, threshold, &strokes))
+            .and_then(|digest| images.healed_parts(id, &digest));
+        (source, resident)
+    };
+    let sources = [source];
+    // Refuse before a heal that can take minutes, not only at the write.
+    export::SourceScans::identify(&sources).ensure_not_source(&dest)?;
+    let rehealed = resident.is_none();
+    let (original, healed, mask) = match resident {
+        Some(parts) => parts,
+        None => {
+            run_heal(
+                &app, &images, &roll, &detector, &inpainter, id, threshold, strokes,
+            )
+            .await?
+            .1
+        }
     };
     let report = tauri::async_runtime::spawn_blocking(move || {
-        let dest = std::path::Path::new(&dest);
         // The save dialog already asked about an existing file.
         let replace = export::Replace::Confirmed;
-        export::export_healed(&original, &healed, &mask, dest, &[source], replace)
+        export::export_healed(&original, &healed, &mask, &dest, &sources, replace)
     })
     .await
     .map_err(|e| e.to_string())??;
-    Ok(report.changed_pixels)
+    Ok(SingleExport {
+        changed_pixels: report.changed_pixels,
+        rehealed,
+    })
 }
 
 /// Fixed threshold for the background queue's stored bboxes/count. The
@@ -1935,7 +1973,7 @@ async fn run_job(app: &tauri::AppHandle, generation: u64, job: jobs::Job) -> Res
             let heal_cache_path = roll::heal_cache_path(&roll_dir, &file_name);
             let probs_cache_path = roll::probs_cache_path(&roll_dir, &file_name);
             let app_for_progress = app.clone();
-            let (healed, pyramid, mask) = tauri::async_runtime::spawn_blocking(move || {
+            let (healed, pyramid, mask, provenance) = tauri::async_runtime::spawn_blocking(move || {
                 // `stamp` was captured alongside the pixels above; a None
                 // (stat failed) skips every cache interaction below (heal
                 // read/write and probs read/write alike) -- never fails the
@@ -1946,16 +1984,21 @@ async fn run_job(app: &tauri::AppHandle, generation: u64, job: jobs::Job) -> Res
                 // export queue's transient path.
                 inpainter.with_inpainter_hashed(|pair| {
                     let inpainter_hash = pair.as_ref().map(|(_, h)| *h).unwrap_or([0u8; 32]);
-                    let provenance = stamp.as_ref().map(|stamp| {
-                        cache::heal_provenance(
-                            threshold,
-                            HEAL_DILATE_RADIUS,
-                            &strokes,
-                            &detector_hash,
-                            &inpainter_hash,
-                            stamp,
-                        )
-                    });
+                    let digest = |detector_hash: &[u8; 32]| {
+                        stamp.as_ref().map(|stamp| {
+                            cache::heal_provenance(
+                                threshold,
+                                HEAL_DILATE_RADIUS,
+                                &strokes,
+                                detector_hash,
+                                &inpainter_hash,
+                                stamp,
+                            )
+                        })
+                    };
+                    // The hash read at job start: right unless this job ends up
+                    // running a detector loaded since, which re-digests below.
+                    let mut provenance = digest(&detector_hash);
 
                     if let Some(provenance) = &provenance {
                         if let Some((healed, mask)) =
@@ -1972,6 +2015,7 @@ async fn run_job(app: &tauri::AppHandle, generation: u64, job: jobs::Job) -> Res
                                 healed,
                                 Some(pyramid),
                                 std::sync::Arc::new(mask),
+                                Some(*provenance),
                             ));
                         }
                     }
@@ -2002,6 +2046,7 @@ async fn run_job(app: &tauri::AppHandle, generation: u64, job: jobs::Job) -> Res
                                     // -- so the cache write below can never
                                     // record a different model's hash.
                                     let (probs, hash) = detector.detect_hashed(&image)?;
+                                    provenance = digest(&hash);
                                     // Quantize once at the fresh-detect
                                     // boundary (the cache-hit arm above is
                                     // already u8 from disk).
@@ -2069,7 +2114,12 @@ async fn run_job(app: &tauri::AppHandle, generation: u64, job: jobs::Job) -> Res
                     let healed = std::sync::Arc::new(copy);
                     // Always build; see the cache-hit branch above for why.
                     let pyramid = fd_tiles::Pyramid::build(&healed);
-                    Ok((healed, Some(pyramid), std::sync::Arc::new(mask)))
+                    Ok((
+                        healed,
+                        Some(pyramid),
+                        std::sync::Arc::new(mask),
+                        provenance,
+                    ))
                 })?
             })
             .await
@@ -2092,7 +2142,7 @@ async fn run_job(app: &tauri::AppHandle, generation: u64, job: jobs::Job) -> Res
                     let mut images = images_state.lock().map_err(|e| e.to_string())?;
                     // A frame closed mid-heal is benign here: the heal cache
                     // already holds the result for the next activation or export.
-                    images.set_healed(id, healed, pyramid, mask);
+                    images.set_healed(id, healed, pyramid, mask, provenance);
                 }
             }
             Ok(())
@@ -2109,13 +2159,12 @@ async fn run_job(app: &tauri::AppHandle, generation: u64, job: jobs::Job) -> Res
             } else {
                 export::Replace::OwnExport(app.state::<roll::RollState>().export_stamp(index)?)
             };
-            // Captured BEFORE the export runs: if a model swap lands
-            // mid-job, the recorded provenance no longer matches the new
-            // model, so the next "Export approved" re-exports -- the safe
-            // direction (see export_provenance_hex).
-            let provenance_hex = export_provenance_hex(app, &path, threshold, &strokes);
-
-            // Prefer already-healed registry data (the operator reviewed it).
+            // Prefer already-healed registry data (the operator reviewed it),
+            // but only when it was made from the frame's current inputs. The
+            // file's stamp is read fresh, so a source overwritten since
+            // activation re-heals too; if it cannot be read at all, the
+            // resident pixels are the only version there is.
+            let current_stamp = stamp_or_skip(&path);
             // Pin before reading the Arcs so eviction cannot pull the entry
             // out from under the export; the guard unpins on every exit.
             let mut _pin_guard = None;
@@ -2125,12 +2174,20 @@ async fn run_job(app: &tauri::AppHandle, generation: u64, job: jobs::Job) -> Res
                     _pin_guard = Some(PinGuard(app.clone()));
                     let images_state = app.state::<Mutex<Images>>();
                     let images = images_state.lock().map_err(|e| e.to_string())?;
-                    images.healed_parts(id)
+                    current_stamp
+                        .or_else(|| images.source_stamp(id))
+                        .map(|stamp| current_heal_digest(app, &stamp, threshold, &strokes))
+                        .and_then(|digest| Some((images.healed_parts(id, &digest)?, digest)))
                 }
                 None => None,
             };
 
-            let report = if let Some((original, healed, mask)) = registry_export {
+            // Each branch reports the digest of the pixels it wrote, never one
+            // recomputed from whatever the inputs are by then: a wrong record
+            // makes the next "Export approved" skip a stale file.
+            let (report, provenance) = if let Some(((original, healed, mask), digest)) =
+                registry_export
+            {
                 // Last check-in before the file write: a write in flight is
                 // never interrupted (no partial files), so cancellation for
                 // the already-healed fast path means not starting it.
@@ -2138,7 +2195,7 @@ async fn run_job(app: &tauri::AppHandle, generation: u64, job: jobs::Job) -> Res
                     return Err("export cancelled".to_string());
                 }
                 let dest_for_write = dest.clone();
-                tauri::async_runtime::spawn_blocking(move || {
+                let report = tauri::async_runtime::spawn_blocking(move || {
                     export::export_healed(
                         &original,
                         &healed,
@@ -2150,9 +2207,10 @@ async fn run_job(app: &tauri::AppHandle, generation: u64, job: jobs::Job) -> Res
                 })
                 .await
                 .map_err(|e| e.to_string())
-                .and_then(|r| r)?
+                .and_then(|r| r)?;
+                (report, Some(digest))
             } else {
-                // No registry entry: heal cache, then the transient detect/heal
+                // No current registry heal: heal cache, then the transient detect/heal
                 // pipeline. Identical to run_heal's discipline: detector hash
                 // resolved before the closure (read path, benign miss on race);
                 // everything provenance-dependent inside one with_inpainter_hashed.
@@ -2193,16 +2251,21 @@ async fn run_job(app: &tauri::AppHandle, generation: u64, job: jobs::Job) -> Res
 
                     inpainter.with_inpainter_hashed(|pair| {
                         let inpainter_hash = pair.as_ref().map(|(_, h)| *h).unwrap_or([0u8; 32]);
-                        let provenance = stamp.as_ref().map(|stamp| {
-                            cache::heal_provenance(
-                                threshold,
-                                HEAL_DILATE_RADIUS,
-                                &strokes,
-                                &detector_hash,
-                                &inpainter_hash,
-                                stamp,
-                            )
-                        });
+                        let digest = |detector_hash: &[u8; 32]| {
+                            stamp.as_ref().map(|stamp| {
+                                cache::heal_provenance(
+                                    threshold,
+                                    HEAL_DILATE_RADIUS,
+                                    &strokes,
+                                    detector_hash,
+                                    &inpainter_hash,
+                                    stamp,
+                                )
+                            })
+                        };
+                        // The hash read at job start: right unless this job ends up
+                        // running a detector loaded since, which re-digests below.
+                        let provenance = digest(&detector_hash);
 
                         if let Some(provenance) = &provenance {
                             if let Some((healed, mask)) =
@@ -2212,9 +2275,10 @@ async fn run_job(app: &tauri::AppHandle, generation: u64, job: jobs::Job) -> Res
                                     return Err("export cancelled".to_string());
                                 }
                                 stage("writing");
-                                return export::export_healed(
+                                let report = export::export_healed(
                                     &image, &healed, &mask, &dest, &sources, replace,
-                                );
+                                )?;
+                                return Ok((report, Some(*provenance)));
                             }
                         }
 
@@ -2222,8 +2286,8 @@ async fn run_job(app: &tauri::AppHandle, generation: u64, job: jobs::Job) -> Res
                         // Quantize the transient detect output too: an
                         // exported frame's fresh mask must match what an
                         // in-app heal (u8 registry probs) would produce.
-                        let probs: Vec<u8> = detector
-                            .detect_with_progress(&image, &mut |_, _| {
+                        let (probs, hash) =
+                            detector.detect_hashed_with_progress(&image, &mut |_, _| {
                                 // No narration for the transient detect (the
                                 // stage marker covers it); the callback is
                                 // here purely as the per-tile abort check-in.
@@ -2231,10 +2295,9 @@ async fn run_job(app: &tauri::AppHandle, generation: u64, job: jobs::Job) -> Res
                                     return std::ops::ControlFlow::Break(());
                                 }
                                 std::ops::ControlFlow::Continue(())
-                            })?
-                            .iter()
-                            .map(|&p| quantize_prob(p))
-                            .collect();
+                            })?;
+                        let provenance = digest(&hash);
+                        let probs: Vec<u8> = probs.iter().map(|&p| quantize_prob(p)).collect();
                         let raw = images::threshold_mask_from_probs(&probs, threshold);
                         let mask = masks::compose_heal_mask(
                             raw,
@@ -2279,7 +2342,10 @@ async fn run_job(app: &tauri::AppHandle, generation: u64, job: jobs::Job) -> Res
                             return Err("export cancelled".to_string());
                         }
                         stage("writing");
-                        export::export_healed(&image, &copy, &mask, &dest, &sources, replace)
+                        let report = export::export_healed(
+                            &image, &copy, &mask, &dest, &sources, replace,
+                        )?;
+                        Ok((report, provenance))
                     })?
                 })
                 .await
@@ -2308,7 +2374,7 @@ async fn run_job(app: &tauri::AppHandle, generation: u64, job: jobs::Job) -> Res
             if let Err(_e) = app.state::<roll::RollState>().set_exported(
                 generation,
                 index,
-                provenance_hex,
+                provenance.map(|digest| hex(&digest)),
                 report.stamp,
             ) {
                 #[cfg(debug_assertions)]
@@ -2440,12 +2506,37 @@ fn queue_snapshot(queue: State<'_, jobs::JobQueue>) -> Result<Vec<jobs::Job>, St
     queue.snapshot()
 }
 
+/// The digest a heal made right now from these inputs would carry: what a
+/// resident heal or a recorded export must match to count as current. Model
+/// hashes are read as two separate observations rather than under
+/// `with_inpainter_hashed`'s pairing lock: this digest keys a comparison,
+/// not cache contents, and a model swap racing it only ever produces a
+/// mismatch, i.e. a spare heal or re-export.
+fn current_heal_digest(
+    app: &tauri::AppHandle,
+    stamp: &cache::SourceStamp,
+    threshold: f32,
+    strokes: &[masks::Stroke],
+) -> [u8; 32] {
+    let detector_hash = app.state::<detect::DetectorState>().hash();
+    let inpainter_hash = app.state::<detect::InpainterState>().hash();
+    cache::heal_provenance(
+        threshold,
+        HEAL_DILATE_RADIUS,
+        strokes,
+        &detector_hash.unwrap_or([0u8; 32]),
+        &inpainter_hash.unwrap_or([0u8; 32]),
+        stamp,
+    )
+}
+
+fn hex(digest: &[u8; 32]) -> String {
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// The current heal provenance of one frame, hex-encoded for sidecar
 /// storage and comparison -- the "would exporting this frame today produce
-/// the same file as last time" key. Model hashes are read as two separate
-/// observations rather than under `with_inpainter_hashed`'s pairing lock:
-/// this hash keys a SKIP decision, not cache contents, and a model swap
-/// racing it only ever produces a mismatch, i.e. a harmless re-export.
+/// the same file as last time" key.
 /// None when the source cannot be statted -- no stamp means no proof of
 /// anything, so the caller must not skip.
 fn export_provenance_hex(
@@ -2455,23 +2546,7 @@ fn export_provenance_hex(
     strokes: &[masks::Stroke],
 ) -> Option<String> {
     let stamp = stamp_or_skip(path)?;
-    let detector_hash = app
-        .state::<detect::DetectorState>()
-        .hash()
-        .unwrap_or([0u8; 32]);
-    let inpainter_hash = app
-        .state::<detect::InpainterState>()
-        .hash()
-        .unwrap_or([0u8; 32]);
-    let digest = cache::heal_provenance(
-        threshold,
-        HEAL_DILATE_RADIUS,
-        strokes,
-        &detector_hash,
-        &inpainter_hash,
-        &stamp,
-    );
-    Some(digest.iter().map(|b| format!("{b:02x}")).collect())
+    Some(hex(&current_heal_digest(app, &stamp, threshold, strokes)))
 }
 
 /// The export skip decision, pure so every axis is directly testable:
