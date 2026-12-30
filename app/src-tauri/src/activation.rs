@@ -320,6 +320,67 @@ async fn decode_and_register(
     }
 }
 
+/// Brings back the cached probabilities of a frame that is in the registry
+/// without any: it was just decoded, or prefetched, or it let go of those of
+/// another detection. So a scanned frame is detection-ready without another
+/// (seconds-long) run of the detector. The cache stores u8 and the registry
+/// retains u8, so the read lands directly.
+///
+/// Fire-and-forget: the restore costs file IO plus a pyramid build, and
+/// awaiting it made every first frame visit seconds slower (field report) --
+/// activation must return at decode speed. A stale or closed id is harmless:
+/// set_probs_built validates and drops the result. Read path only (cache
+/// lookup, not a write): a race against a concurrent model swap is a benign
+/// cache miss.
+fn restore_probs<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    index: usize,
+    info: &ImageInfo,
+) -> Result<(), String> {
+    let id = info.id;
+    let stamp = {
+        let images = app.state::<Mutex<Images>>();
+        let images = images.lock().map_err(|e| e.to_string())?;
+        if images.probs_snapshot(id).is_some() {
+            return Ok(());
+        }
+        images.source_stamp(id) // of these pixels, not of the file by now
+    };
+    let Some(stamp) = stamp else {
+        return Ok(());
+    };
+    let Some((roll_dir, file_name)) = app.state::<roll::RollState>().frame_for_image(id)? else {
+        return Ok(());
+    };
+    let cache_path = roll::probs_cache_path(&roll_dir, &file_name);
+    let (width, height) = (info.width, info.height);
+    let level_dims: Vec<(u32, u32)> = info.levels.iter().map(|l| (l.width, l.height)).collect();
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let app_for_read = app.clone();
+        let hit = tauri::async_runtime::spawn_blocking(move || {
+            // Waits for the detector right after launch.
+            let film = app_for_read.state::<roll::RollState>().film_for_image(id);
+            let key = models(&app_for_read).detector.key(film.ok()?)?;
+            cache::read_probs(&cache_path, width, height, &key, &stamp)
+                .map(|probs| (build_prob_pyramid_u8(&probs, &level_dims), probs, key))
+        })
+        .await
+        .ok()
+        .flatten();
+        if let Some((pyramid, probs, key)) = hit {
+            if let Ok(mut guard) = app.state::<Mutex<Images>>().lock() {
+                let roll = app.state::<roll::RollState>();
+                if roll.takes_detection(index, &key).unwrap_or(false) {
+                    guard.set_probs_built(id, probs, pyramid, key);
+                }
+            }
+            emit_tiles_revised(&app, id);
+        }
+    });
+    Ok(())
+}
+
 /// Returns `Ok(None)` when the freshly-decoded image lost its registration
 /// to a roll swap (benign; the backend already closed it -- see
 /// `decode_and_register`). The frontend null-checks this instead of
@@ -359,6 +420,7 @@ pub(crate) async fn activate_frame<R: tauri::Runtime>(
             let _ = app.emit("app-progress", Progress { id, stage: "ready" });
             #[cfg(debug_assertions)]
             eprintln!("[activate] frame {index} reused id {id}");
+            restore_probs(&app, index, &info)?;
             return Ok(Some(info));
         }
     }
@@ -400,48 +462,7 @@ pub(crate) async fn activate_frame<R: tauri::Runtime>(
         return Ok(None);
     };
 
-    // Decode-path frames start with no probs; restore a cache hit so a
-    // scanned frame becomes detection-ready across relaunches without
-    // re-running the (seconds-long) detector. The cache stores u8 and the
-    // registry now retains u8, so the read lands directly -- no
-    // dequantize-to-f32 step. Fire-and-forget: the restore
-    // costs file IO plus a pyramid build, and
-    // awaiting it here made every first frame visit seconds slower (field
-    // report) -- activation must return at decode speed. A stale or closed
-    // id is harmless: set_probs_built validates and drops the result.
-    // Read path only (cache lookup, not a write): a race against a
-    // concurrent model swap is a benign cache miss.
-    if let Some((roll_dir, file_name)) = roll.frame_for_image(info.id)? {
-        let cache_path = roll::probs_cache_path(&roll_dir, &file_name);
-        let source_path = roll_dir.join(&file_name);
-        let (width, height) = (info.width, info.height);
-        let level_dims: Vec<(u32, u32)> = info.levels.iter().map(|l| (l.width, l.height)).collect();
-        let app_for_restore = app.clone();
-        let id = info.id;
-        tauri::async_runtime::spawn(async move {
-            let app = app_for_restore.clone();
-            let hit = tauri::async_runtime::spawn_blocking(move || {
-                // Waits for the detector right after launch.
-                let film = app.state::<roll::RollState>().film_for_image(id).ok()?;
-                let key = models(&app).detector.key(film)?;
-                let stamp = stamp_or_skip(&source_path)?;
-                cache::read_probs(&cache_path, width, height, &key, &stamp)
-                    .map(|probs| (build_prob_pyramid_u8(&probs, &level_dims), probs, key))
-            })
-            .await
-            .ok()
-            .flatten();
-            if let Some((pyramid, probs, key)) = hit {
-                if let Ok(mut guard) = app_for_restore.state::<Mutex<Images>>().lock() {
-                    let roll = app_for_restore.state::<roll::RollState>();
-                    if roll.takes_detection(index, &key).unwrap_or(false) {
-                        guard.set_probs_built(id, probs, pyramid, key);
-                    }
-                }
-                emit_tiles_revised(&app_for_restore, id);
-            }
-        });
-    }
+    restore_probs(&app, index, &info)?;
 
     make_room(&app);
 

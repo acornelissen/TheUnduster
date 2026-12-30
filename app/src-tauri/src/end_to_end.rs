@@ -827,6 +827,33 @@ fn another_film_type_starts_the_marks_over_for_the_frames_it_is_set_on() {
     assert!(info.frames.iter().all(|frame| frame.film.is_none()));
 }
 
+/// A frame can be in memory without its marks: it was prefetched, or let go
+/// of those of another film type. Stepping to it has to bring them back, or
+/// the circles stand still while the slider moves what heals.
+#[test]
+fn stepping_to_a_frame_in_memory_brings_its_marks() {
+    let session = Session::with_detector();
+    session.open();
+    session.scan();
+    let has_marks = |id: u64| {
+        let images = session.app.state::<Mutex<Images>>();
+        (0..100).any(|_| {
+            std::thread::sleep(Duration::from_millis(50));
+            images.lock().unwrap().probs_snapshot(id).is_some()
+        })
+    };
+    session.activate(0);
+    assert!(session.prefetch(1));
+    let id = session.activate(1);
+    assert!(has_marks(id), "after a prefetch");
+
+    session.activate(0);
+    session.set_film(None, Film::Slide);
+    session.scan();
+    assert_eq!(session.activate(1), id, "still in memory");
+    assert!(has_marks(id), "after another film type");
+}
+
 #[test]
 fn a_single_scan_forgets_what_was_found_as_another_film_type() {
     let session = Session::with_detector();
