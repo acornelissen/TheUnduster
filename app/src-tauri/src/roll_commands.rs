@@ -5,18 +5,19 @@ use std::sync::Mutex;
 
 use tauri::State;
 
-use crate::image_commands::{compute_components, HEAL_DILATE_RADIUS};
+use crate::heal_pipeline::{CachePaths, HealInputs, Models};
+use crate::image_commands::compute_components;
 use crate::images::Images;
-use crate::{cache, detect, jobs, masks, roll, stamp_or_skip};
+use crate::{cache, jobs, masks, models, roll, stamp_or_skip};
 
 /// Probes whether frame `index`'s on-disk heal cache matches its CURRENT
 /// persisted inputs (threshold, strokes) plus the live detector/inpainter
 /// hashes and source stamp -- i.e. whether reactivating this frame would
 /// replay an existing heal instantly, even if the frame was evicted or the
 /// app restarted since. This is the single-frame counterpart to
-/// `healed_cached_all`; both share the exact provenance recipe `run_heal`
-/// uses (see that function's `with_inpainter_hashed` comment) so a probe can
-/// never disagree with what a real heal would actually hit or miss.
+/// `healed_cached_all`; both compare against `Models::current_digest`, the
+/// recipe a real heal uses, so a probe can never disagree with what a heal
+/// would actually hit or miss.
 ///
 /// A plain sync command, not async: unlike `heal_frame`, there is no image
 /// decode or zstd payload decompression on this path -- just a roll-lock
@@ -29,38 +30,28 @@ use crate::{cache, detect, jobs, masks, roll, stamp_or_skip};
 /// Errors are reserved for a genuinely bad `index` or no roll open.
 #[tauri::command]
 pub(crate) fn heal_cached(
+    app: tauri::AppHandle,
     roll: State<'_, roll::RollState>,
-    detector: State<'_, detect::DetectorState>,
-    inpainter: State<'_, detect::InpainterState>,
     index: usize,
 ) -> Result<bool, String> {
     let (path, file_name, threshold, strokes) = roll.export_frame_meta(index)?;
-    let Some(stamp) = stamp_or_skip(&path) else {
-        return Ok(false);
+    let inputs = HealInputs { threshold, strokes };
+    Ok(path
+        .parent()
+        .is_some_and(|dir| is_heal_cached(&models(&app), dir, &file_name, &inputs)))
+}
+
+fn is_heal_cached(
+    models: &Models,
+    roll_dir: &std::path::Path,
+    file_name: &str,
+    inputs: &HealInputs,
+) -> bool {
+    let Some(stamp) = stamp_or_skip(&roll_dir.join(file_name)) else {
+        return false;
     };
-    let Some(dir) = path.parent() else {
-        return Ok(false);
-    };
-    let detector_hash = detector.hash().unwrap_or([0u8; 32]);
-    // Read the hash off the cheap mirror, NOT through `with_inpainter_hashed`.
-    // This is a main-thread sync command that fires on every frame
-    // activation; taking `inner` here froze the UI whenever a heal was
-    // running, since the heal holds it for its whole run (TheUnduster-2jv).
-    // The mirror is Some exactly when a model is loaded, so this is the same
-    // "loaded -> hash, else zeros" observation the provenance needs, and a
-    // model load racing this probe only misflags a badge until the next probe
-    // corrects it -- the same benign race documented on `hash()`.
-    let inpainter_hash = inpainter.hash().unwrap_or([0u8; 32]);
-    let cache_path = roll::heal_cache_path(dir, &file_name);
-    let provenance = cache::heal_provenance(
-        threshold,
-        HEAL_DILATE_RADIUS,
-        &strokes,
-        &detector_hash,
-        &inpainter_hash,
-        &stamp,
-    );
-    Ok(cache::heal_cache_matches(&cache_path, &provenance))
+    let digest = models.current_digest(inputs, &stamp);
+    cache::heal_cache_matches(&CachePaths::of(roll_dir, file_name).heal, &digest)
 }
 
 /// Batch counterpart to `heal_cached`: probes every frame in the currently
@@ -69,56 +60,34 @@ pub(crate) fn heal_cached(
 /// until the operator happens to revisit it (which re-probes on activation
 /// via `heal_cached`).
 ///
-/// The inpainter hash is read ONCE, under a single `with_inpainter_hashed`
-/// lock, for the whole batch -- not once per frame. This is a deliberate,
-/// documented race: a model load completing mid-batch could leave some
-/// frames probed against a hash that's already stale by the time the batch
-/// finishes, producing a badge that's wrong until the next probe (the next
-/// activation, or the next roll-open). Locking per-frame would close that
-/// window, but nothing in this app triggers a model load except an explicit
-/// operator action (`download_inpaint_model`/`load_inpainter`), so the
-/// window is narrow and self-correcting; paying for N mutex acquisitions on
-/// every roll-open to close a race that in practice never happens is not
-/// worth it. The per-frame stat and header read still run off the async
-/// runtime, in `spawn_blocking`, since a large roll means real (if cheap:
-/// header reads are ~100 bytes each) filesystem work.
+/// A model load completing mid-batch can leave some frames compared against
+/// a hash that is stale by the time the batch finishes. That badge is wrong
+/// until the next probe (the next activation, or the next roll-open), which
+/// is not worth guarding against. The per-frame stat and header read run in
+/// `spawn_blocking`, since a large roll means real (if cheap: header reads
+/// are ~100 bytes each) filesystem work.
 #[tauri::command]
 pub(crate) async fn healed_cached_all(
+    app: tauri::AppHandle,
     roll: State<'_, roll::RollState>,
-    detector: State<'_, detect::DetectorState>,
-    inpainter: State<'_, detect::InpainterState>,
 ) -> Result<Vec<bool>, String> {
     let (dir, frames) = roll.frames_meta_snapshot()?;
-    let detector_hash = detector.hash().unwrap_or([0u8; 32]);
-    // Cheap mirror, not `inner`: a running heal holds `inner` for its whole
-    // run, and waiting on it here would stall this probe (and its runtime
-    // thread) for minutes. Same benign load-race as `heal_cached`
-    // (TheUnduster-2jv).
-    let inpainter_hash = inpainter.hash().unwrap_or([0u8; 32]);
-    let results = tauri::async_runtime::spawn_blocking(move || {
+    let models = models(&app);
+    tauri::async_runtime::spawn_blocking(move || {
         frames
             .into_iter()
             .map(|(file_name, threshold, strokes)| {
-                let source_path = dir.join(&file_name);
-                let Some(stamp) = stamp_or_skip(&source_path) else {
-                    return false;
-                };
-                let cache_path = roll::heal_cache_path(&dir, &file_name);
-                let provenance = cache::heal_provenance(
-                    threshold,
-                    HEAL_DILATE_RADIUS,
-                    &strokes,
-                    &detector_hash,
-                    &inpainter_hash,
-                    &stamp,
-                );
-                cache::heal_cache_matches(&cache_path, &provenance)
+                is_heal_cached(
+                    &models,
+                    &dir,
+                    &file_name,
+                    &HealInputs { threshold, strokes },
+                )
             })
-            .collect::<Vec<bool>>()
+            .collect()
     })
     .await
-    .map_err(|e| e.to_string())?;
-    Ok(results)
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

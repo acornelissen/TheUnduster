@@ -2,9 +2,12 @@
 
 mod activation;
 mod cache;
+// `DetectorState::detect_hashed` has only test callers left.
+#[cfg_attr(not(test), allow(dead_code))]
 mod detect;
 mod export;
 mod export_commands;
+mod heal_pipeline;
 mod image_commands;
 mod images;
 mod job_worker;
@@ -67,6 +70,14 @@ fn stamp_or_skip(path: &std::path::Path) -> Option<cache::SourceStamp> {
             eprintln!("[cache] stamp failed for {}: {_e}", path.display());
             None
         }
+    }
+}
+
+/// Handles to the two loaded models, for work that outlives a command.
+fn models(app: &tauri::AppHandle) -> heal_pipeline::Models {
+    heal_pipeline::Models {
+        detector: app.state::<detect::DetectorState>().inner().clone(),
+        inpainter: app.state::<detect::InpainterState>().inner().clone(),
     }
 }
 

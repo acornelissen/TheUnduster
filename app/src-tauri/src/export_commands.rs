@@ -2,12 +2,13 @@
 
 use std::sync::Mutex;
 
-use tauri::{Emitter, Manager, State};
+use tauri::{Emitter, State};
 
-use crate::image_commands::{run_heal, HEAL_DILATE_RADIUS};
+use crate::heal_pipeline::{HealInputs, Models, Origin};
+use crate::image_commands::run_heal;
 use crate::images::Images;
 use crate::job_worker::{spawn_worker_if_idle, JobEvent};
-use crate::{cache, detect, export, jobs, masks, roll, stamp_or_skip};
+use crate::{export, jobs, masks, models, roll, stamp_or_skip};
 
 #[derive(serde::Serialize)]
 pub(crate) struct SingleExport {
@@ -22,48 +23,31 @@ pub(crate) struct SingleExport {
 /// heal made from anything else is replaced by a fresh one, the same rule
 /// the roll's Export job follows.
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn export_frame(
     app: tauri::AppHandle,
     images: State<'_, Mutex<Images>>,
-    roll: State<'_, roll::RollState>,
-    detector: State<'_, detect::DetectorState>,
-    inpainter: State<'_, detect::InpainterState>,
     id: u64,
     dest: String,
     threshold: f32,
     strokes: Vec<masks::Stroke>,
 ) -> Result<SingleExport, String> {
     let dest = std::path::PathBuf::from(dest);
-    let (source, resident) = {
+    let source = {
         let images = images.lock().map_err(|e| e.to_string())?;
-        let source = images
+        images
             .source_path(id)
-            .ok_or_else(|| format!("no image {id}"))?;
-        let resident = images
-            .source_stamp(id)
-            .map(|stamp| current_heal_digest(&app, &stamp, threshold, &strokes))
-            .and_then(|digest| images.healed_parts(id, &digest));
-        (source, resident)
+            .ok_or_else(|| format!("no image {id}"))?
     };
     let sources = [source];
     // Refuse before a heal that can take minutes, not only at the write.
     export::SourceScans::identify(&sources).ensure_not_source(&dest)?;
-    let rehealed = resident.is_none();
-    let (original, healed, mask) = match resident {
-        Some(parts) => parts,
-        None => {
-            run_heal(
-                &app, &images, &roll, &detector, &inpainter, id, threshold, strokes,
-            )
-            .await?
-            .1
-        }
-    };
+    let healed = run_heal(&app, id, HealInputs { threshold, strokes }).await?;
+    let rehealed = healed.origin != Origin::Registry;
     let report = tauri::async_runtime::spawn_blocking(move || {
+        let (original, healed, mask) = &healed.parts;
         // The save dialog already asked about an existing file.
         let replace = export::Replace::Confirmed;
-        export::export_healed(&original, &healed, &mask, &dest, &sources, replace)
+        export::export_healed(original, healed, mask, &dest, &sources, replace)
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -71,30 +55,6 @@ pub(crate) async fn export_frame(
         changed_pixels: report.changed_pixels,
         rehealed,
     })
-}
-
-/// The digest a heal made right now from these inputs would carry: what a
-/// resident heal or a recorded export must match to count as current. Model
-/// hashes are read as two separate observations rather than under
-/// `with_inpainter_hashed`'s pairing lock: this digest keys a comparison,
-/// not cache contents, and a model swap racing it only ever produces a
-/// mismatch, i.e. a spare heal or re-export.
-pub(crate) fn current_heal_digest(
-    app: &tauri::AppHandle,
-    stamp: &cache::SourceStamp,
-    threshold: f32,
-    strokes: &[masks::Stroke],
-) -> [u8; 32] {
-    let detector_hash = app.state::<detect::DetectorState>().hash();
-    let inpainter_hash = app.state::<detect::InpainterState>().hash();
-    cache::heal_provenance(
-        threshold,
-        HEAL_DILATE_RADIUS,
-        strokes,
-        &detector_hash.unwrap_or([0u8; 32]),
-        &inpainter_hash.unwrap_or([0u8; 32]),
-        stamp,
-    )
 }
 
 pub(crate) fn hex(digest: &[u8; 32]) -> String {
@@ -107,13 +67,12 @@ pub(crate) fn hex(digest: &[u8; 32]) -> String {
 /// None when the source cannot be statted -- no stamp means no proof of
 /// anything, so the caller must not skip.
 fn export_provenance_hex(
-    app: &tauri::AppHandle,
+    models: &Models,
     path: &std::path::Path,
-    threshold: f32,
-    strokes: &[masks::Stroke],
+    inputs: &HealInputs,
 ) -> Option<String> {
     let stamp = stamp_or_skip(path)?;
-    Some(hex(&current_heal_digest(app, &stamp, threshold, strokes)))
+    Some(hex(&models.current_digest(inputs, &stamp)))
 }
 
 /// The export skip decision, pure so every axis is directly testable:
@@ -184,12 +143,15 @@ pub(crate) fn enqueue_exports(
                 .into_owned(),
         });
     }
+    let models = models(&app);
     let (up_to_date, to_export): (Vec<_>, Vec<_>) = candidates.into_iter().partition(|candidate| {
         let current = export_provenance_hex(
-            &app,
+            &models,
             &roll_dir.join(&candidate.file_name),
-            candidate.threshold,
-            &candidate.strokes,
+            &HealInputs {
+                threshold: candidate.threshold,
+                strokes: candidate.strokes.clone(),
+            },
         );
         should_skip_export(
             force,

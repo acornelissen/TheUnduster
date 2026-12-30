@@ -3,10 +3,13 @@
 
 use std::sync::Mutex;
 
-use tauri::{Emitter, State};
+use tauri::{Emitter, Manager, State};
 
-use crate::images::{self, build_prob_pyramid_u8, quantize_prob, ImageInfo, Images, Prepared};
-use crate::{cache, detect, emit_tiles_revised, masks, roll, stamp_or_skip, Progress};
+use crate::heal_pipeline::{
+    detect_probs, ensure_healed, CachePaths, HealInputs, Healed, Origin, SourceFrame, Step,
+};
+use crate::images::{self, build_prob_pyramid_u8, ImageInfo, Images, Prepared};
+use crate::{detect, emit_tiles_revised, masks, models, roll, stamp_or_skip, Progress};
 
 #[tauri::command]
 pub(crate) async fn open_image(
@@ -96,15 +99,11 @@ async fn run_detect(
     detector: &State<'_, detect::DetectorState>,
     id: u64,
 ) -> Result<DetectReport, String> {
-    let (img, activation_stamp) = {
+    let (frame, level_dims) = {
         let images = images.lock().map_err(|e| e.to_string())?;
-        let img = images.image(id).ok_or_else(|| format!("no image {id}"))?;
-        // The stamp captured when these registry pixels were decoded -- the
-        // cache write below must pair the probs with the source THEY came
-        // from, not a fresh stat that could describe an overwritten file
-        // (TheUnduster-02y).
-        (img, images.source_stamp(id))
-    }; // lock released; inference runs on the Arc clone
+        SourceFrame::resident(&images, id).zip(images.level_dims(id))
+    }
+    .ok_or_else(|| format!("no image {id}"))?; // lock released; inference runs on the Arc clone
     let _ = app.emit(
         "app-progress",
         Progress {
@@ -112,53 +111,29 @@ async fn run_detect(
             stage: "detecting",
         },
     );
-    let level_dims = {
-        let images = images.lock().map_err(|e| e.to_string())?;
-        images
-            .level_dims(id)
-            .ok_or_else(|| format!("no image {id}"))?
-    };
-    // Resolved before spawn_blocking so the closure can write the probs
-    // cache from the borrowed slice, before handing the Vec's ownership to
-    // set_probs_built -- avoids cloning a 168MB vector for a 168MP frame.
-    // The write is stamped with the ACTIVATION-time stamp fetched above,
-    // never a fresh stat; a None stamp (stat failed at decode) skips the
-    // write, per stamp_or_skip's rule.
-    let cache_source = roll.frame_for_image(id)?.and_then(|(roll_dir, file_name)| {
-        Some((
-            roll::probs_cache_path(&roll_dir, &file_name),
-            activation_stamp?,
-        ))
-    });
+    let cache_path = roll
+        .frame_for_image(id)?
+        .map(|(roll_dir, file_name)| roll::probs_cache_path(&roll_dir, &file_name));
     let detector = detector.inner().clone(); // DetectorState is Clone over an Arc
     let app_for_progress = app.clone();
-    let (probs, pyramid) = tauri::async_runtime::spawn_blocking(move || {
-        // detect_hashed_with_progress pairs the output with the hash of the
-        // model that produced it under one lock -- see detect_hashed's doc
-        // comment -- so the cache write below can never record a different
-        // model's hash. Progress narrates tile by tile, mirroring
-        // run_heal's per-defect heal-progress emit.
-        let (probs, hash) = detector.detect_hashed_with_progress(&img, &mut |done, total| {
-            let _ = app_for_progress.emit("detect-progress", DetectProgress { id, done, total });
+    let (probs, detector_hash, pyramid) = tauri::async_runtime::spawn_blocking(move || {
+        // Progress narrates tile by tile, mirroring run_heal's per-defect
+        // heal-progress emit.
+        let (probs, hash) = detect_probs(&detector, &frame, cache_path.as_deref(), &mut |step| {
+            if let Step::Detected { done, total } = step {
+                let _ =
+                    app_for_progress.emit("detect-progress", DetectProgress { id, done, total });
+            }
             std::ops::ControlFlow::Continue(())
         })?;
-        // Quantize once at the fresh-detect boundary; the registry, the
-        // disk cache, and the display pyramid all share these u8 bytes.
-        let probs: Vec<u8> = probs.iter().map(|&p| quantize_prob(p)).collect();
-        if let Some((path, stamp)) = &cache_source {
-            if let Err(_e) = cache::write_probs(path, &probs, img.width, img.height, &hash, stamp) {
-                #[cfg(debug_assertions)]
-                eprintln!("[cache] probs write failed for image {id}: {_e}");
-            }
-        }
         let pyramid = build_prob_pyramid_u8(&probs, &level_dims);
-        Ok::<_, String>((probs, pyramid))
+        Ok::<_, String>((probs, hash, pyramid))
     })
     .await
     .map_err(|e| e.to_string())??;
     {
         let mut images = images.lock().map_err(|e| e.to_string())?;
-        if !images.set_probs_built(id, probs, pyramid) {
+        if !images.set_probs_built(id, probs, pyramid, detector_hash) {
             return Err(format!(
                 "image {id} closed during detection or detector output size mismatch"
             ));
@@ -192,11 +167,6 @@ pub(crate) async fn detect(
     result
 }
 
-/// Dilation applied to the thresholded mask before healing: model masks
-/// cover a defect's confident core, and healing an under-covering mask
-/// leaves a visible rim (3b-1 field notes / issue TheUnduster-0s4).
-pub(crate) const HEAL_DILATE_RADIUS: u32 = 2;
-
 #[derive(serde::Serialize, Clone)]
 pub(crate) struct HealProgress {
     pub(crate) id: u64,
@@ -221,158 +191,79 @@ pub(crate) struct HealSummary {
     defects: usize,
     tiny: usize,
     inpainted: usize,
-    /// True when this heal was restored from the on-disk delta cache
-    /// (provenance-matched) instead of freshly computed. Informational only
-    /// -- the frontend is free to ignore it.
+    /// True when a heal made earlier from the same inputs was reused instead
+    /// of computed. Informational only -- the frontend is free to ignore it.
     restored: bool,
 }
 
 /// Runs the fallible body of `heal_frame`. Split out so `heal_frame` can
 /// guarantee a terminal "ready" emit on every exit path, mirroring
-/// `run_detect`/`detect`. Also returns the healed pixels themselves, so
+/// `run_detect`/`detect`. Returns the healed pixels themselves, so
 /// `export_frame` writes exactly what it just healed.
-// Params mirror the Tauri states/args heal_frame receives, plus the roll and
-// detector handles the cache read/write needs; splitting them into a struct
-// would obscure rather than clarify this thin a function.
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_heal(
     app: &tauri::AppHandle,
-    images: &State<'_, Mutex<Images>>,
-    roll: &State<'_, roll::RollState>,
-    detector: &State<'_, detect::DetectorState>,
-    inpainter: &State<'_, detect::InpainterState>,
     id: u64,
-    threshold: f32,
-    strokes: Vec<masks::Stroke>,
-) -> Result<(HealSummary, images::HealedParts), String> {
-    if !threshold.is_finite() || !(0.0..=1.0).contains(&threshold) {
-        return Err(format!("threshold {threshold} out of range"));
-    }
-    masks::validate_strokes(&strokes)?;
-    let (image, mask, activation_stamp) = {
-        let images = images.lock().map_err(|e| e.to_string())?;
-        let image = images.image(id).ok_or_else(|| format!("no image {id}"))?;
-        let mask = images
-            .threshold_mask(id, threshold)
-            .ok_or_else(|| format!("no detection for image {id}"))?;
-        // Activation-time stamp, same rationale as run_detect: the heal
-        // cache write must be stamped against the source these registry
-        // pixels came from, not a fresh stat (TheUnduster-02y).
-        (image, mask, images.source_stamp(id))
-    };
-    // Resolved before spawn_blocking (owned values into the closure), mirroring
-    // run_detect's cache_path resolution. `None` when the frame doesn't map to
-    // a roll (single-image mode): the heal cache is roll-only.
-    let cache_path = roll
+    inputs: HealInputs,
+) -> Result<Healed, String> {
+    // `None` when the frame doesn't map to a roll (single-image mode): the
+    // caches are roll-only.
+    let cache = app
+        .state::<roll::RollState>()
         .frame_for_image(id)?
-        .map(|(roll_dir, file_name)| roll::heal_cache_path(&roll_dir, &file_name));
-    // The CURRENT detector's hash: the thresholded probs in the registry came
-    // from it. Zeros when none loaded -- that race (detector swapped between
-    // detect and heal) is bead-tracked separately as unreachable in practice.
-    // Read path only (feeds provenance, not a cache write): a race here is a
-    // benign cache miss.
-    let detector_hash = detector.hash().unwrap_or([0u8; 32]);
-    let inpainter = inpainter.inner().clone();
-    let app_for_progress = app.clone();
-    let original = image.clone();
-    let (healed, pyramid, mask, report, restored, provenance) =
-        tauri::async_runtime::spawn_blocking(move || {
-            // Everything provenance-dependent -- including the inpainter's
-            // hash -- happens inside this closure, under with_inpainter_hashed's
-            // single lock: the model that actually heals (on a miss) and the
-            // hash recorded in provenance must be the same observation, or a
-            // model download completing mid-flight could heal with model B
-            // while provenance says model A.
-            inpainter.with_inpainter_hashed(|pair| {
-                let inpainter_hash = pair.as_ref().map(|(_, h)| *h).unwrap_or([0u8; 32]);
-                let provenance = activation_stamp.as_ref().map(|stamp| {
-                    cache::heal_provenance(
-                        threshold,
-                        HEAL_DILATE_RADIUS,
-                        &strokes,
-                        &detector_hash,
-                        &inpainter_hash,
-                        stamp,
-                    )
-                });
-                // `None` whenever the frame isn't roll-backed or the source
-                // stat failed at decode -- in either case the cache
-                // interaction (read AND write) is skipped, never the heal.
-                let cache_entry = cache_path.as_ref().zip(provenance.as_ref());
-
-                if let Some((path, provenance)) = cache_entry {
-                    if let Some((healed, mask)) = cache::read_heal(path, &image, provenance) {
-                        let healed = std::sync::Arc::new(healed);
-                        let pyramid = fd_tiles::Pyramid::build(&healed);
-                        return Ok::<_, String>((
-                            healed,
-                            pyramid,
-                            std::sync::Arc::new(mask),
-                            fd_heal::HealReport::default(),
-                            true,
-                            Some(*provenance),
-                        ));
+        .map(|(roll_dir, file_name)| CachePaths::of(&roll_dir, &file_name));
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let images = app.state::<Mutex<Images>>();
+        let frame = {
+            let images = images.lock().map_err(|e| e.to_string())?;
+            SourceFrame::resident(&images, id).ok_or_else(|| format!("no image {id}"))?
+        };
+        let healed = ensure_healed(
+            &images,
+            &models(&app),
+            &frame,
+            &inputs,
+            cache.as_ref(),
+            // A real inpainting model costs seconds per defect window;
+            // per-defect progress keeps a long heal visibly alive in the
+            // status line.
+            &mut |step| {
+                match step {
+                    Step::Detected { done, total } => {
+                        let _ = app.emit("detect-progress", DetectProgress { id, done, total });
                     }
-                }
-
-                let mask = masks::compose_heal_mask(
-                    mask,
-                    image.width,
-                    image.height,
-                    HEAL_DILATE_RADIUS,
-                    &strokes,
-                );
-                let mut copy = (*image).clone(); // the original Arc stays pristine
-                                                 // A real inpainting model costs seconds per defect window; per-defect
-                                                 // progress keeps a long heal visibly alive in the status line.
-                let inp = pair.map(|(inp, _)| inp);
-                let report =
-                    fd_heal::heal_with_progress(&mut copy, &mask, inp, &mut |done, total| {
-                        let _ = app_for_progress
-                            .emit("heal-progress", HealProgress { id, done, total });
-                        std::ops::ControlFlow::Continue(())
-                    })
-                    .map_err(|e| e.to_string())?;
-                if let Some((path, provenance)) = cache_entry {
-                    if let Err(_e) = cache::write_heal(path, &image, &copy, &mask, provenance) {
-                        #[cfg(debug_assertions)]
-                        eprintln!("[cache] heal write failed for image {id}: {_e}");
+                    Step::Healed { done, total } => {
+                        let _ = app.emit("heal-progress", HealProgress { id, done, total });
                     }
+                    Step::DetectStarted | Step::HealStarted => {}
                 }
-                let healed = std::sync::Arc::new(copy);
-                let pyramid = fd_tiles::Pyramid::build(&healed);
-                let mask = std::sync::Arc::new(mask);
-                Ok((healed, pyramid, mask, report, false, provenance))
-            })?
-        })
-        .await
-        .map_err(|e| e.to_string())??;
-    let parts = (original, healed.clone(), mask.clone());
-    {
-        let mut images = images.lock().map_err(|e| e.to_string())?;
-        if !images.set_healed(id, healed, pyramid, mask, provenance) {
-            return Err(format!("image {id} closed during healing"));
+                std::ops::ControlFlow::Continue(())
+            },
+        )?;
+        if healed.origin != Origin::Registry {
+            let (_, image, mask) = healed.parts.clone();
+            let pyramid = fd_tiles::Pyramid::build(&image);
+            let landed = images.lock().map_err(|e| e.to_string())?.set_healed(
+                id,
+                image,
+                pyramid,
+                mask,
+                healed.provenance,
+            );
+            if !landed {
+                return Err(format!("image {id} closed during healing"));
+            }
+            emit_tiles_revised(&app, id);
         }
-    }
-    emit_tiles_revised(app, id);
-    let summary = HealSummary {
-        id,
-        defects: report.defects,
-        tiny: report.tiny,
-        inpainted: report.inpainted,
-        restored,
-    };
-    Ok((summary, parts))
+        Ok(healed)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn heal_frame(
     app: tauri::AppHandle,
-    images: State<'_, Mutex<Images>>,
-    roll: State<'_, roll::RollState>,
-    detector: State<'_, detect::DetectorState>,
-    inpainter: State<'_, detect::InpainterState>,
     id: u64,
     threshold: f32,
     strokes: Vec<masks::Stroke>,
@@ -384,12 +275,15 @@ pub(crate) async fn heal_frame(
             stage: "healing",
         },
     );
-    let result = run_heal(
-        &app, &images, &roll, &detector, &inpainter, id, threshold, strokes,
-    )
-    .await;
+    let result = run_heal(&app, id, HealInputs { threshold, strokes }).await;
     let _ = app.emit("app-progress", Progress { id, stage: "ready" });
-    result.map(|(summary, _)| summary)
+    result.map(|healed| HealSummary {
+        id,
+        defects: healed.report.defects,
+        tiny: healed.report.tiny,
+        inpainted: healed.report.inpainted,
+        restored: healed.origin != Origin::Fresh,
+    })
 }
 
 #[tauri::command]

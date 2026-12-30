@@ -1,16 +1,20 @@
 //! The single background worker that drains the job queue, and the commands
 //! that feed and cancel it.
 
+use std::ops::ControlFlow;
 use std::sync::Mutex;
 
 use tauri::{Emitter, Manager, State};
 
 use crate::activation::{decode_and_insert, evict_over_budget};
-use crate::export_commands::{current_heal_digest, hex};
-use crate::image_commands::{DetectProgress, HealProgress, HEAL_DILATE_RADIUS};
-use crate::images::{self, build_prob_pyramid_u8, quantize_prob, Images};
+use crate::export_commands::hex;
+use crate::heal_pipeline::{
+    detect_probs, ensure_healed, CachePaths, HealInputs, Origin, SourceFrame, Step,
+};
+use crate::image_commands::{DetectProgress, HealProgress};
+use crate::images::{self, build_prob_pyramid_u8, Images};
 use crate::scan::{RollProgress, SCAN_THRESHOLD};
-use crate::{cache, detect, emit_tiles_revised, export, jobs, masks, roll, stamp_or_skip};
+use crate::{detect, emit_tiles_revised, export, jobs, models, roll, stamp_or_skip};
 
 /// One background job's identity; the payload for the `job-queued`,
 /// `job-started`, and `job-done` events. `generation` is the roll generation
@@ -114,6 +118,30 @@ impl Drop for PinGuard {
     }
 }
 
+/// Cooperative abort check-in for the running job, passed on by every
+/// progress callback: once per detected tile and once per healed defect.
+fn cancel_check(app: &tauri::AppHandle) -> ControlFlow<()> {
+    if app.state::<jobs::JobQueue>().cancel_requested() {
+        return ControlFlow::Break(());
+    }
+    ControlFlow::Continue(())
+}
+
+/// Forwards a detect or heal job's progress for the frame that was resident
+/// as `id` when the job started, if any.
+fn narrate(app: &tauri::AppHandle, id: Option<u64>, step: Step) {
+    let Some(id) = id else { return };
+    match step {
+        Step::Detected { done, total } => {
+            let _ = app.emit("detect-progress", DetectProgress { id, done, total });
+        }
+        Step::Healed { done, total } => {
+            let _ = app.emit("heal-progress", HealProgress { id, done, total });
+        }
+        Step::DetectStarted | Step::HealStarted => {}
+    }
+}
+
 /// Runs the fallible body of one background job. Split out so the worker
 /// loop's done/error emission is a single match, mirroring the export
 /// queue's per-frame outcome shape.
@@ -130,146 +158,65 @@ async fn run_job(app: &tauri::AppHandle, generation: u64, job: jobs::Job) -> Res
             generation,
         },
     );
-    // Cache paths are keyed by the frame's own roll directory, mirroring
-    // run_heal's transient path.
-    let roll_dir = path
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new(""))
-        .to_path_buf();
+    let inputs = HealInputs { threshold, strokes };
+    let roll_dir = path.parent().unwrap_or_else(|| std::path::Path::new(""));
+    let cache_paths = CachePaths::of(roll_dir, &file_name);
 
     match job.kind {
         jobs::JobKind::Detect => {
             let images_state = app.state::<Mutex<Images>>();
+            let detector = models(app).detector;
             // Pin before reading registry Arcs so eviction cannot pull the
             // entry out from under the job; the guard unpins on every exit.
             let mut _pin_guard = None;
-            let resident = match image_id {
-                Some(id) => {
-                    app.state::<jobs::JobQueue>().pin(Some(id))?;
-                    _pin_guard = Some(PinGuard(app.clone()));
-                    let images = images_state.lock().map_err(|e| e.to_string())?;
-                    match images.image(id) {
-                        Some(img) => {
-                            if images.has_probs(id) {
-                                // Resident and already detected: nothing to do.
-                                return Ok(());
-                            }
-                            let level_dims = images
-                                .level_dims(id)
-                                .ok_or_else(|| format!("no image {id}"))?;
-                            Some((id, img, level_dims, images.source_stamp(id)))
-                        }
-                        None => None, // stale id: fall through to a fresh decode
-                    }
+            let mut resident = None;
+            let mut level_dims = None;
+            if let Some(id) = image_id {
+                app.state::<jobs::JobQueue>().pin(Some(id))?;
+                _pin_guard = Some(PinGuard(app.clone()));
+                let images = images_state.lock().map_err(|e| e.to_string())?;
+                if detector
+                    .hash()
+                    .is_some_and(|hash| images.probs_from(id, &hash).is_some())
+                {
+                    return Ok(()); // resident and already detected: nothing to do
                 }
-                None => None,
-            };
+                level_dims = images.level_dims(id);
+                resident = SourceFrame::resident(&images, id); // None: stale id
+            }
             // Captured before `resident` is consumed below: progress
             // narration keys off the id resident at job start, mirroring the
             // Heal arm's `resident_id` -- a frame that goes
             // non-resident-to-resident mid-job (late activation) simply gets
             // no detect-progress narration, the same trade-off heal makes.
-            let resident_id = resident.as_ref().map(|(id, _, _, _)| *id);
-            // The early resident id only gated the pin (already applied above
-            // via `image_id`) and the has-probs short-circuit; the write
-            // target below is resolved fresh after compute (see I3's comment
-            // at the write site), so it is not carried out of this match.
-            // The stamp travels WITH the image it describes: the resident
-            // branch reuses the activation-time stamp, the fresh branch
-            // stamps before its own decode -- never a stat at cache-write
-            // time paired with pixels from an earlier read (TheUnduster-02y).
-            let (image, level_dims, stamp) = match resident {
-                Some((_id, img, dims, stamp)) => (img, Some(dims), stamp),
-                None => {
-                    let path = path.clone();
-                    let (img, stamp) = tauri::async_runtime::spawn_blocking(move || {
-                        let stamp = stamp_or_skip(&path);
-                        Ok::<_, String>((Images::decode_stage(&path)?, stamp))
-                    })
-                    .await
-                    .map_err(|e| e.to_string())??;
-                    (img, None, stamp)
-                }
-            };
-            let detector_state = app.state::<detect::DetectorState>();
-            let detector = detector_state.inner().clone();
-            // Read-path lookup only: a race against a concurrent model swap
-            // means at worst a benign cache miss (falls through to a fresh,
-            // correctly-paired detect below via detect_hashed).
-            let detector_hash = detector_state.hash();
-            let cache_path = roll::probs_cache_path(&roll_dir, &file_name);
+            let resident_id = resident.as_ref().and_then(|frame| frame.resident);
+            let cache_path = cache_paths.probs;
             let app_for_progress = app.clone();
-            let (probs, pyramid, bboxes) = tauri::async_runtime::spawn_blocking(move || {
-                // `stamp` was captured alongside the pixels above (activation
-                // time for a resident frame, pre-decode for a fresh one); a
-                // None (stat failed) skips the cache interaction entirely,
-                // both the lookup below and the write on a miss.
-                // A valid cache entry for the current detector replaces the
-                // (seconds-long) model run: a detect job means detection is
-                // wanted, not necessarily recomputed.
-                let cached = match (&detector_hash, &stamp) {
-                    (Some(hash), Some(stamp)) => {
-                        cache::read_probs(&cache_path, image.width, image.height, hash, stamp)
-                    }
-                    _ => None,
-                };
-                let probs = match cached {
-                    Some(probs) => probs,
-                    None => {
-                        // detect_hashed_with_progress pairs the output with
-                        // the hash of the model that produced it under one
-                        // lock -- see detect_hashed's doc comment -- so the
-                        // cache write below can never record a different
-                        // model's hash. Progress narration only for a
-                        // resident frame, mirroring the Heal arm's identical
-                        // resident_id gate.
-                        let (probs, hash) =
-                            detector.detect_hashed_with_progress(&image, &mut |done, total| {
-                                if let Some(id) = resident_id {
-                                    let _ = app_for_progress.emit(
-                                        "detect-progress",
-                                        DetectProgress { id, done, total },
-                                    );
-                                }
-                                // Cooperative abort check-in, once per tile.
-                                if app_for_progress
-                                    .state::<jobs::JobQueue>()
-                                    .cancel_requested()
-                                {
-                                    return std::ops::ControlFlow::Break(());
-                                }
-                                std::ops::ControlFlow::Continue(())
-                            })?;
-                        // Quantize once at the fresh-detect boundary (the
-                        // cache-hit arm above is already u8 from disk).
-                        let probs: Vec<u8> = probs.iter().map(|&p| quantize_prob(p)).collect();
-                        if let Some(stamp) = &stamp {
-                            if let Err(_e) = cache::write_probs(
-                                &cache_path,
-                                &probs,
-                                image.width,
-                                image.height,
-                                &hash,
-                                stamp,
-                            ) {
-                                #[cfg(debug_assertions)]
-                                eprintln!("[jobs] frame {index} probs cache write failed: {_e}");
-                            }
-                        }
-                        probs
-                    }
-                };
-                let bboxes = images::components_from_probs(
-                    &probs,
-                    image.width,
-                    image.height,
-                    SCAN_THRESHOLD,
-                );
-                let pyramid = level_dims.map(|dims| build_prob_pyramid_u8(&probs, &dims));
-                Ok::<_, String>((probs, pyramid, bboxes))
-            })
-            .await
-            .map_err(|e| e.to_string())??;
+            let (probs, detector_hash, pyramid, bboxes) =
+                tauri::async_runtime::spawn_blocking(move || {
+                    let frame = match resident {
+                        Some(frame) => frame,
+                        None => SourceFrame::decode(&path)?,
+                    };
+                    // A valid cache entry for the current detector replaces the
+                    // (seconds-long) model run: a detect job means detection is
+                    // wanted, not necessarily recomputed.
+                    let (probs, hash) =
+                        detect_probs(&detector, &frame, Some(&cache_path), &mut |step| {
+                            narrate(&app_for_progress, resident_id, step);
+                            cancel_check(&app_for_progress)
+                        })?;
+                    let bboxes = images::components_from_probs(
+                        &probs,
+                        frame.image.width,
+                        frame.image.height,
+                        SCAN_THRESHOLD,
+                    );
+                    let pyramid = level_dims.map(|dims| build_prob_pyramid_u8(&probs, &dims));
+                    Ok::<_, String>((probs, hash, pyramid, bboxes))
+                })
+                .await
+                .map_err(|e| e.to_string())??;
             // Re-resolve the resident id AFTER compute, not before: the frame
             // may have gone from non-resident to resident (the operator
             // activated it mid-job) since `image_id` was read at job start.
@@ -310,7 +257,7 @@ async fn run_job(app: &tauri::AppHandle, generation: u64, job: jobs::Job) -> Res
                     images_state
                         .lock()
                         .map_err(|e| e.to_string())?
-                        .set_probs_built(id, probs, pyramid);
+                        .set_probs_built(id, probs, pyramid, detector_hash);
                     emit_tiles_revised(app, id);
                 }
             }
@@ -334,231 +281,75 @@ async fn run_job(app: &tauri::AppHandle, generation: u64, job: jobs::Job) -> Res
             Ok(())
         }
         jobs::JobKind::Heal => {
-            if !threshold.is_finite() || !(0.0..=1.0).contains(&threshold) {
-                return Err(format!("threshold {threshold} out of range"));
-            }
-            masks::validate_strokes(&strokes)?;
             let images_state = app.state::<Mutex<Images>>();
             // Pin before reading registry Arcs; see the detect arm.
             let mut _pin_guard = None;
-            let (resident_id, registry_image, registry_mask, registry_stamp) = match image_id {
-                Some(id) => {
-                    app.state::<jobs::JobQueue>().pin(Some(id))?;
-                    _pin_guard = Some(PinGuard(app.clone()));
-                    let images = images_state.lock().map_err(|e| e.to_string())?;
-                    match images.image(id) {
-                        Some(img) => {
-                            // None until a detection is resident; the closure
-                            // below then falls back to the probs cache or a
-                            // fresh model run.
-                            let mask = images.threshold_mask(id, threshold);
-                            (Some(id), Some(img), mask, images.source_stamp(id))
-                        }
-                        None => (None, None, None, None), // stale id: fresh decode
-                    }
+            let mut resident = None;
+            if let Some(id) = image_id {
+                app.state::<jobs::JobQueue>().pin(Some(id))?;
+                _pin_guard = Some(PinGuard(app.clone()));
+                let images = images_state.lock().map_err(|e| e.to_string())?;
+                resident = SourceFrame::resident(&images, id); // None: stale id
+            }
+            // Per-defect progress only for a resident frame: the display
+            // contract keys heal-progress off a live image id (the
+            // current-frame status line).
+            let resident_id = resident.as_ref().and_then(|frame| frame.resident);
+            let app_for_task = app.clone();
+            let healed = tauri::async_runtime::spawn_blocking(move || {
+                let app = app_for_task;
+                let frame = match resident {
+                    Some(frame) => frame,
+                    None => SourceFrame::decode(&path)?,
+                };
+                let healed = ensure_healed(
+                    &app.state::<Mutex<Images>>(),
+                    &models(&app),
+                    &frame,
+                    &inputs,
+                    Some(&cache_paths),
+                    &mut |step| {
+                        narrate(&app, resident_id, step);
+                        cancel_check(&app)
+                    },
+                )?;
+                if healed.origin == Origin::Registry {
+                    return Ok::<_, String>(None); // on screen already
                 }
-                None => (None, None, None, None),
-            };
-            // The stamp travels WITH the image it describes -- activation
-            // time for a resident frame, pre-decode for a fresh one -- same
-            // rationale as the Detect arm (TheUnduster-02y).
-            let (image, stamp) = match registry_image {
-                Some(img) => (img, registry_stamp),
-                None => {
-                    let path = path.clone();
-                    tauri::async_runtime::spawn_blocking(move || {
-                        let stamp = stamp_or_skip(&path);
-                        Ok::<_, String>((Images::decode_stage(&path)?, stamp))
-                    })
-                    .await
-                    .map_err(|e| e.to_string())??
-                }
-            };
-            let detector_state = app.state::<detect::DetectorState>();
-            let detector = detector_state.inner().clone();
-            // Read path only: this hash feeds provenance and the probs-cache
-            // lookup below, not a cache write, so a race against a concurrent
-            // model swap means at worst a benign cache/provenance miss. The
-            // Option distinguishes "no detector loaded" (no cache IO) from
-            // the zeros sentinel run_heal folds into provenance.
-            let detector_hash_opt = detector_state.hash();
-            let detector_hash = detector_hash_opt.unwrap_or([0u8; 32]);
-            let inpainter = app.state::<detect::InpainterState>().inner().clone();
-            let heal_cache_path = roll::heal_cache_path(&roll_dir, &file_name);
-            let probs_cache_path = roll::probs_cache_path(&roll_dir, &file_name);
-            let app_for_progress = app.clone();
-            let (healed, pyramid, mask, provenance) = tauri::async_runtime::spawn_blocking(move || {
-                // `stamp` was captured alongside the pixels above; a None
-                // (stat failed) skips every cache interaction below (heal
-                // read/write and probs read/write alike) -- never fails the
-                // job.
-
-                // Everything provenance-dependent happens inside the one
-                // with_inpainter_hashed lock, exactly as in run_heal and the
-                // export queue's transient path.
-                inpainter.with_inpainter_hashed(|pair| {
-                    let inpainter_hash = pair.as_ref().map(|(_, h)| *h).unwrap_or([0u8; 32]);
-                    let digest = |detector_hash: &[u8; 32]| {
-                        stamp.as_ref().map(|stamp| {
-                            cache::heal_provenance(
-                                threshold,
-                                HEAL_DILATE_RADIUS,
-                                &strokes,
-                                detector_hash,
-                                &inpainter_hash,
-                                stamp,
-                            )
-                        })
-                    };
-                    // The hash read at job start: right unless this job ends up
-                    // running a detector loaded since, which re-digests below.
-                    let mut provenance = digest(&detector_hash);
-
-                    if let Some(provenance) = &provenance {
-                        if let Some((healed, mask)) =
-                            cache::read_heal(&heal_cache_path, &image, provenance)
-                        {
-                            let healed = std::sync::Arc::new(healed);
-                            // Always build: the write-target id is resolved AFTER
-                            // this closure returns (the frame may have gone
-                            // non-resident-to-resident mid-job), so building only
-                            // when `resident_id` was already Some would silently
-                            // drop the registry write for a late-resident frame.
-                            let pyramid = fd_tiles::Pyramid::build(&healed);
-                            return Ok::<_, String>((
-                                healed,
-                                Some(pyramid),
-                                std::sync::Arc::new(mask),
-                                Some(*provenance),
-                            ));
-                        }
-                    }
-
-                    // Probs mask: the registry's live detection first, then
-                    // the probs cache, then a fresh model run (cached for
-                    // next time) -- only after the heal cache misses, so a
-                    // cached heal never pays for a detect.
-                    let raw: Vec<bool> = match registry_mask {
-                        Some(m) => m,
-                        None => {
-                            let cached = match (&detector_hash_opt, &stamp) {
-                                (Some(hash), Some(stamp)) => cache::read_probs(
-                                    &probs_cache_path,
-                                    image.width,
-                                    image.height,
-                                    hash,
-                                    stamp,
-                                ),
-                                _ => None,
-                            };
-                            let probs = match cached {
-                                Some(p) => p,
-                                None => {
-                                    // detect_hashed pairs the output with the
-                                    // hash of the model that produced it
-                                    // under one lock -- see its doc comment
-                                    // -- so the cache write below can never
-                                    // record a different model's hash.
-                                    let (probs, hash) = detector.detect_hashed(&image)?;
-                                    provenance = digest(&hash);
-                                    // Quantize once at the fresh-detect
-                                    // boundary (the cache-hit arm above is
-                                    // already u8 from disk).
-                                    let probs: Vec<u8> =
-                                        probs.iter().map(|&p| quantize_prob(p)).collect();
-                                    if let Some(stamp) = &stamp {
-                                        if let Err(_e) = cache::write_probs(
-                                            &probs_cache_path,
-                                            &probs,
-                                            image.width,
-                                            image.height,
-                                            &hash,
-                                            stamp,
-                                        ) {
-                                            #[cfg(debug_assertions)]
-                                            eprintln!(
-                                                "[jobs] frame {index} probs cache write failed: {_e}"
-                                            );
-                                        }
-                                    }
-                                    probs
-                                }
-                            };
-                            images::threshold_mask_from_probs(&probs, threshold)
-                        }
-                    };
-
-                    let mask = masks::compose_heal_mask(
-                        raw,
-                        image.width,
-                        image.height,
-                        HEAL_DILATE_RADIUS,
-                        &strokes,
-                    );
-                    let mut copy = (*image).clone(); // the original Arc stays pristine
-                    let inp = pair.map(|(inp, _)| inp);
-                    fd_heal::heal_with_progress(&mut copy, &mask, inp, &mut |done, total| {
-                        // Per-defect progress only for a resident frame: the
-                        // display contract keys heal-progress off a live
-                        // image id (the current-frame status line).
-                        if let Some(id) = resident_id {
-                            let _ = app_for_progress
-                                .emit("heal-progress", HealProgress { id, done, total });
-                        }
-                        // Cooperative abort check-in, once per defect.
-                        if app_for_progress
-                            .state::<jobs::JobQueue>()
-                            .cancel_requested()
-                        {
-                            return std::ops::ControlFlow::Break(());
-                        }
-                        std::ops::ControlFlow::Continue(())
-                    })
-                    .map_err(|e| e.to_string())?;
-                    if let Some(provenance) = &provenance {
-                        if let Err(_e) =
-                            cache::write_heal(&heal_cache_path, &image, &copy, &mask, provenance)
-                        {
-                            #[cfg(debug_assertions)]
-                            eprintln!(
-                                "[cache] heal write failed for frame {index} ({file_name}): {_e}"
-                            );
-                        }
-                    }
-                    let healed = std::sync::Arc::new(copy);
-                    // Always build; see the cache-hit branch above for why.
-                    let pyramid = fd_tiles::Pyramid::build(&healed);
-                    Ok((
-                        healed,
-                        Some(pyramid),
-                        std::sync::Arc::new(mask),
-                        provenance,
-                    ))
-                })?
+                // Built even when no entry was resident at the start: the
+                // write target is resolved after this returns, and the frame
+                // may have been activated mid-job.
+                let pyramid = fd_tiles::Pyramid::build(&healed.parts.1);
+                Ok(Some((healed, pyramid)))
             })
             .await
             .map_err(|e| e.to_string())??;
+            let Some((healed, pyramid)) = healed else {
+                return Ok(());
+            };
             // Re-resolve the resident id AFTER compute, not before: the frame
             // may have gone from non-resident to resident (the operator
             // activated it mid-job) since `image_id` was read at job start.
             // The file is the same either way, so the healed image's dims
             // still validate against whichever id is current;
-            // `set_healed` rejects it otherwise. The early `resident_id` was
-            // only needed for the pin and to reuse a resident decode/mask as
-            // compute input -- both already happened above.
+            // `set_healed` rejects it otherwise.
             let current_id = app.state::<roll::RollState>().image_id(index)?;
             // Land in the registry only when this job's generation is still
             // the live one -- see the Detect arm's identical check. The heal
             // cache write above stays unconditional: it is roll-dir-scoped
             // and content-validated, so it is safe regardless of generation.
             if job.generation == app.state::<roll::RollState>().generation() {
-                if let (Some(id), Some(pyramid)) = (current_id, pyramid) {
+                if let Some(id) = current_id {
+                    let (_, image, mask) = healed.parts;
                     // A frame closed mid-heal is benign here: the heal cache
                     // already holds the result for the next activation or export.
-                    images_state
-                        .lock()
-                        .map_err(|e| e.to_string())?
-                        .set_healed(id, healed, pyramid, mask, provenance);
+                    images_state.lock().map_err(|e| e.to_string())?.set_healed(
+                        id,
+                        image,
+                        pyramid,
+                        mask,
+                        healed.provenance,
+                    );
                     emit_tiles_revised(app, id);
                 }
             }
@@ -576,199 +367,84 @@ async fn run_job(app: &tauri::AppHandle, generation: u64, job: jobs::Job) -> Res
             } else {
                 export::Replace::OwnExport(app.state::<roll::RollState>().export_stamp(index)?)
             };
-            // Prefer already-healed registry data (the operator reviewed it),
-            // but only when it was made from the frame's current inputs. The
-            // file's stamp is read fresh, so a source overwritten since
-            // activation re-heals too; if it cannot be read at all, the
-            // resident pixels are the only version there is.
+            // Prefer the registry's pixels (the operator reviewed them), but
+            // only while they are the file's: its stamp is read fresh, so a
+            // source overwritten since activation is decoded and healed anew.
+            // If it cannot be read at all, the resident pixels are the only
+            // version there is.
             let current_stamp = stamp_or_skip(&path);
             // Pin before reading the Arcs so eviction cannot pull the entry
             // out from under the export; the guard unpins on every exit.
             let mut _pin_guard = None;
-            let registry_export = match image_id {
-                Some(id) => {
-                    app.state::<jobs::JobQueue>().pin(Some(id))?;
-                    _pin_guard = Some(PinGuard(app.clone()));
-                    let images_state = app.state::<Mutex<Images>>();
-                    let images = images_state.lock().map_err(|e| e.to_string())?;
-                    current_stamp
-                        .or_else(|| images.source_stamp(id))
-                        .map(|stamp| current_heal_digest(app, &stamp, threshold, &strokes))
-                        .and_then(|digest| Some((images.healed_parts(id, &digest)?, digest)))
-                }
-                None => None,
-            };
-
-            // Each branch reports the digest of the pixels it wrote, never one
-            // recomputed from whatever the inputs are by then: a wrong record
-            // makes the next "Export approved" skip a stale file.
-            let (report, provenance) = if let Some(((original, healed, mask), digest)) =
-                registry_export
-            {
-                // Last check-in before the file write: a write in flight is
-                // never interrupted (no partial files), so cancellation for
-                // the already-healed fast path means not starting it.
-                if app.state::<jobs::JobQueue>().cancel_requested() {
+            let mut resident = None;
+            if let Some(id) = image_id {
+                app.state::<jobs::JobQueue>().pin(Some(id))?;
+                _pin_guard = Some(PinGuard(app.clone()));
+                let images_state = app.state::<Mutex<Images>>();
+                let images = images_state.lock().map_err(|e| e.to_string())?;
+                resident = SourceFrame::resident(&images, id)
+                    .filter(|frame| current_stamp.is_none() || frame.stamp == current_stamp);
+            }
+            let app_for_task = app.clone();
+            let (report, provenance) = tauri::async_runtime::spawn_blocking(move || {
+                let app = app_for_task;
+                let stage = |stage: &'static str| {
+                    let _ = app.emit(
+                        "export-frame-stage",
+                        ExportFrameStage {
+                            index,
+                            stage,
+                            generation,
+                        },
+                    );
+                };
+                let frame = match resident {
+                    Some(frame) => frame,
+                    None => SourceFrame::decode(&path)?,
+                };
+                if cancel_check(&app).is_break() {
                     return Err("export cancelled".to_string());
                 }
-                let dest_for_write = dest.clone();
-                let report = tauri::async_runtime::spawn_blocking(move || {
-                    export::export_healed(
-                        &original,
-                        &healed,
-                        &mask,
-                        &dest_for_write,
-                        &sources,
-                        replace,
-                    )
-                })
-                .await
-                .map_err(|e| e.to_string())
-                .and_then(|r| r)?;
-                (report, Some(digest))
-            } else {
-                // No current registry heal: heal cache, then the transient detect/heal
-                // pipeline. Identical to run_heal's discipline: detector hash
-                // resolved before the closure (read path, benign miss on race);
-                // everything provenance-dependent inside one with_inpainter_hashed.
-                let detector = app.state::<detect::DetectorState>().inner().clone();
-                let inpainter = app.state::<detect::InpainterState>().inner().clone();
-                let detector_hash = detector.hash().unwrap_or([0u8; 32]);
-                let cache_path = roll::heal_cache_path(&roll_dir, &file_name);
-                let app_for_stages = app.clone();
-                let path_for_task = path.clone();
-                let file_name_for_log = file_name.clone();
-                tauri::async_runtime::spawn_blocking(move || {
-                    let stage = |s: &'static str| {
-                        let _ = app_for_stages.emit(
-                            "export-frame-stage",
-                            ExportFrameStage {
-                                index,
-                                stage: s,
-                                generation,
-                            },
-                        );
-                    };
-                    // Between-stage abort check-ins; the detect and heal
-                    // stages additionally check per tile / per defect via
-                    // their progress callbacks. The file write itself is
-                    // never interrupted, so a cancelled export leaves no
-                    // partial file -- it just never starts writing.
-                    let cancelled =
-                        || app_for_stages.state::<jobs::JobQueue>().cancel_requested();
-                    // Stamp BEFORE decoding -- see run_heal's identical comment.
-                    // A stat failure skips the heal-cache interaction (read AND
-                    // write); it must never fail the export.
-                    let stamp = stamp_or_skip(&path_for_task);
-                    let image = images::Images::decode_stage(&path_for_task)?;
-                    masks::validate_strokes(&strokes)?;
-                    if cancelled() {
-                        return Err("export cancelled".to_string());
-                    }
-
-                    inpainter.with_inpainter_hashed(|pair| {
-                        let inpainter_hash = pair.as_ref().map(|(_, h)| *h).unwrap_or([0u8; 32]);
-                        let digest = |detector_hash: &[u8; 32]| {
-                            stamp.as_ref().map(|stamp| {
-                                cache::heal_provenance(
-                                    threshold,
-                                    HEAL_DILATE_RADIUS,
-                                    &strokes,
-                                    detector_hash,
-                                    &inpainter_hash,
-                                    stamp,
-                                )
-                            })
-                        };
-                        // The hash read at job start: right unless this job ends up
-                        // running a detector loaded since, which re-digests below.
-                        let provenance = digest(&detector_hash);
-
-                        if let Some(provenance) = &provenance {
-                            if let Some((healed, mask)) =
-                                cache::read_heal(&cache_path, &image, provenance)
-                            {
-                                if cancelled() {
-                                    return Err("export cancelled".to_string());
-                                }
-                                stage("writing");
-                                let report = export::export_healed(
-                                    &image, &healed, &mask, &dest, &sources, replace,
-                                )?;
-                                return Ok((report, Some(*provenance)));
-                            }
-                        }
-
-                        stage("detecting");
-                        // Quantize the transient detect output too: an
-                        // exported frame's fresh mask must match what an
-                        // in-app heal (u8 registry probs) would produce.
-                        let (probs, hash) =
-                            detector.detect_hashed_with_progress(&image, &mut |_, _| {
-                                // No narration for the transient detect (the
-                                // stage marker covers it); the callback is
-                                // here purely as the per-tile abort check-in.
-                                if cancelled() {
-                                    return std::ops::ControlFlow::Break(());
-                                }
-                                std::ops::ControlFlow::Continue(())
-                            })?;
-                        let provenance = digest(&hash);
-                        let probs: Vec<u8> = probs.iter().map(|&p| quantize_prob(p)).collect();
-                        let raw = images::threshold_mask_from_probs(&probs, threshold);
-                        let mask = masks::compose_heal_mask(
-                            raw,
-                            image.width,
-                            image.height,
-                            HEAL_DILATE_RADIUS,
-                            &strokes,
-                        );
-                        stage("healing");
-                        let mut copy = (*image).clone();
-                        let inp = pair.map(|(inp, _)| inp);
-                        fd_heal::heal_with_progress(&mut copy, &mask, inp, &mut |done, total| {
-                            let _ = app_for_stages.emit(
-                                "export-heal-progress",
-                                ExportHealProgress {
-                                    index,
-                                    done,
-                                    total,
-                                    generation,
-                                },
-                            );
-                            // Cooperative abort check-in, once per defect.
-                            if cancelled() {
-                                return std::ops::ControlFlow::Break(());
-                            }
-                            std::ops::ControlFlow::Continue(())
-                        })
-                        .map_err(|e| e.to_string())?;
-                        // Cache the fresh heal so the next export or heal of this
-                        // frame is instant.
-                        if let Some(provenance) = &provenance {
-                            if let Err(_e) =
-                                cache::write_heal(&cache_path, &image, &copy, &mask, provenance)
-                            {
-                                #[cfg(debug_assertions)]
-                                eprintln!(
-                                    "[cache] heal write failed for frame {index} ({file_name_for_log}): {_e}"
+                let healed = ensure_healed(
+                    &app.state::<Mutex<Images>>(),
+                    &models(&app),
+                    &frame,
+                    &inputs,
+                    Some(&cache_paths),
+                    &mut |step| {
+                        match step {
+                            Step::DetectStarted => stage("detecting"),
+                            Step::Detected { .. } => {} // the stage marker covers it
+                            Step::HealStarted => stage("healing"),
+                            Step::Healed { done, total } => {
+                                let _ = app.emit(
+                                    "export-heal-progress",
+                                    ExportHealProgress {
+                                        index,
+                                        done,
+                                        total,
+                                        generation,
+                                    },
                                 );
                             }
                         }
-                        if cancelled() {
-                            return Err("export cancelled".to_string());
-                        }
-                        stage("writing");
-                        let report = export::export_healed(
-                            &image, &copy, &mask, &dest, &sources, replace,
-                        )?;
-                        Ok((report, provenance))
-                    })?
-                })
-                .await
-                .map_err(|e| e.to_string())
-                .and_then(|r| r)?
-            };
+                        cancel_check(&app)
+                    },
+                )?;
+                // Last check-in before the file write, which is never
+                // interrupted: a cancelled export leaves no partial file
+                // because it never starts writing.
+                if cancel_check(&app).is_break() {
+                    return Err("export cancelled".to_string());
+                }
+                stage("writing");
+                let (original, image, mask) = &healed.parts;
+                let report =
+                    export::export_healed(original, image, mask, &dest, &sources, replace)?;
+                Ok((report, healed.provenance))
+            })
+            .await
+            .map_err(|e| e.to_string())??;
 
             // set_exported re-checks the generation under its own lock; the
             // worker's top-of-loop check plus this makes a roll-swap-mid-export

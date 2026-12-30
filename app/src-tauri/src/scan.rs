@@ -4,8 +4,8 @@ use std::sync::atomic::Ordering;
 
 use tauri::{Emitter, Manager, State};
 
-use crate::images::{self, quantize_prob};
-use crate::{cache, detect, roll, stamp_or_skip};
+use crate::heal_pipeline::{detect_probs, SourceFrame};
+use crate::{detect, images, roll};
 
 /// Fixed threshold for the background queue's stored bboxes/count. The
 /// operator's per-frame sensitivity slider (Task 2's `set_frame_threshold`)
@@ -227,45 +227,19 @@ pub(crate) fn scan_roll(
                 let detector = detector.clone();
                 let cache_path = roll::probs_cache_path(&roll_dir, &file_name);
                 let outcome = tauri::async_runtime::spawn_blocking(move || {
-                    // Stamp BEFORE decoding (fail-safe direction: a source
-                    // changed after the stat mismatches on the next read
-                    // instead of pairing a fresh stamp with stale pixels).
-                    let stamp = stamp_or_skip(&path);
-                    let image = images::Images::decode_stage(&path)?;
-                    // detect_hashed pairs the output with the hash of the model
-                    // that produced it under one lock -- see its doc comment --
-                    // so the cache write below can never record a different
-                    // model's hash.
-                    let (probs, hash) = detector.detect_hashed(&image)?;
-                    // Quantize once at the fresh-detect boundary: the bbox
-                    // computation and the cache write below both consume
-                    // the same u8 bytes the registry would retain.
-                    let probs: Vec<u8> = probs.iter().map(|&p| quantize_prob(p)).collect();
+                    let frame = SourceFrame::decode(&path)?;
+                    let (probs, _) =
+                        detect_probs(&detector, &frame, Some(&cache_path), &mut |_| {
+                            std::ops::ControlFlow::Continue(())
+                        })?;
                     let bboxes = images::components_from_probs(
                         &probs,
-                        image.width,
-                        image.height,
+                        frame.image.width,
+                        frame.image.height,
                         SCAN_THRESHOLD,
                     );
-                    // Cache write is sequential with detection here (milliseconds
-                    // against a ~9s detect); failures eprintln in debug only,
-                    // never fail the scan. A source stat failure skipped the
-                    // stamp above, which skips this write outright.
-                    if let Some(stamp) = stamp {
-                        if let Err(_e) = cache::write_probs(
-                            &cache_path,
-                            &probs,
-                            image.width,
-                            image.height,
-                            &hash,
-                            &stamp,
-                        ) {
-                            #[cfg(debug_assertions)]
-                            eprintln!("[queue] frame {index} probs cache write failed: {_e}");
-                        }
-                    }
                     Ok::<_, String>(bboxes)
-                    // `image` (the full-res pixels) drops here, before the task
+                    // `frame` (the full-res pixels) drops here, before the task
                     // moves to the next frame.
                 })
                 .await

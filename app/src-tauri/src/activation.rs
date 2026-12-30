@@ -401,7 +401,7 @@ pub(crate) async fn activate_frame(
             .flatten();
             if let Some((pyramid, probs)) = hit {
                 if let Ok(mut guard) = app_for_restore.state::<Mutex<Images>>().lock() {
-                    guard.set_probs_built(id, probs, pyramid);
+                    guard.set_probs_built(id, probs, pyramid, hash);
                 }
                 emit_tiles_revised(&app_for_restore, id);
             }

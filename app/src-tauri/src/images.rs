@@ -92,6 +92,9 @@ struct Entry {
     /// Arc is O(1) and shares the same backing buffer, so the lock is held
     /// only long enough to bump a refcount, not to copy 168MB.
     probs: Option<(Arc<Vec<u8>>, ProbPyramid)>,
+    /// File hash of the detector that made `probs`. Another one can be
+    /// loaded while they stay resident; see [`Images::probs_from`].
+    probs_detector: [u8; 32],
     /// Memoized [`Images::components`] result for the most recently queried
     /// threshold, keyed by its quantized value ([`quantize_prob`] -- the same
     /// rule `threshold_mask_from_probs` compares against, so the memo key
@@ -238,6 +241,7 @@ impl Images {
                 image: prepared.image,
                 pyramid: prepared.pyramid,
                 probs: None,
+                probs_detector: [0; 32],
                 components_memo: None,
                 healed: None,
                 revs: TileRevs::default(),
@@ -370,6 +374,8 @@ impl Images {
     /// threshold at native resolution (see [`threshold_mask_from_probs`] for
     /// the rule and its boundary semantics); None until a detection has
     /// stored probabilities for this image.
+    // Exercised by tests; heals threshold `probs_from` outside the lock.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn threshold_mask(&self, id: u64, threshold: f32) -> Option<Vec<bool>> {
         let entry = self.entries.get(&id)?;
         let (probs, _) = entry.probs.as_ref()?;
@@ -380,12 +386,12 @@ impl Images {
         self.entries.get(&id).map(|e| e.revs)
     }
 
-    /// True once a detection has stored probabilities for this image. The
-    /// job worker's detect-skip check: answering "already detected?" through
-    /// `threshold_mask` would clone a native-resolution Vec<bool> just to
-    /// discard it.
-    pub fn has_probs(&self, id: u64) -> bool {
-        self.entries.get(&id).is_some_and(|e| e.probs.is_some())
+    /// The resident probabilities, but only when the detector with file hash
+    /// `detector` made them: a heal records that hash as its provenance.
+    pub fn probs_from(&self, id: u64, detector: &[u8; 32]) -> Option<Arc<Vec<u8>>> {
+        let entry = self.entries.get(&id)?;
+        let (probs, _) = entry.probs.as_ref()?;
+        (entry.probs_detector == *detector).then(|| probs.clone())
     }
 
     /// (original, healed, mask) for export verification and encoding, but
@@ -438,15 +444,22 @@ impl Images {
             return false;
         }
         let pyramid = build_prob_pyramid_u8(&probs, &level_dims);
-        self.set_probs_built(id, probs, pyramid)
+        self.set_probs_built(id, probs, pyramid, [0; 32])
     }
 
     /// Store already-built native-res u8 probabilities and their display
     /// pyramid (typically built off-lock alongside inference). Validates
     /// `probs.len()` against the entry's native dims and each pyramid level's
     /// dims against the entry's display-pyramid levels; rejects on any
-    /// mismatch or unknown id, storing nothing.
-    pub fn set_probs_built(&mut self, id: u64, probs: Vec<u8>, pyramid: ProbPyramid) -> bool {
+    /// mismatch or unknown id, storing nothing. `detector` is the file hash
+    /// of the model that made them.
+    pub fn set_probs_built(
+        &mut self,
+        id: u64,
+        probs: Vec<u8>,
+        pyramid: ProbPyramid,
+        detector: [u8; 32],
+    ) -> bool {
         let Some(entry) = self.entries.get_mut(&id) else {
             return false;
         };
@@ -462,6 +475,7 @@ impl Images {
             }
         }
         entry.probs = Some((Arc::new(probs), pyramid));
+        entry.probs_detector = detector;
         // Fresh probabilities invalidate any memoized component walk -- it
         // was computed against the probs this call just replaced.
         entry.components_memo = None;
@@ -1087,17 +1101,17 @@ mod tests {
         // second-level width: disagrees with the entry's real pyramid.
         let mut mismatched = build_prob_pyramid_u8(&probs, &level_dims);
         mismatched.levels[1].width = 299;
-        assert!(!images.set_probs_built(info.id, probs.clone(), mismatched));
+        assert!(!images.set_probs_built(info.id, probs.clone(), mismatched, [0; 32]));
         assert!(images.components(info.id, 0.5).is_none()); // nothing stored
 
         // Sanity: a correctly-shaped pyramid is accepted.
         let good = build_prob_pyramid_u8(&probs, &level_dims);
-        assert!(images.set_probs_built(info.id, probs.clone(), good));
+        assert!(images.set_probs_built(info.id, probs.clone(), good, [0; 32]));
         assert!(images.components(info.id, 0.5).is_some());
 
         // Unknown id is rejected too.
         let another = build_prob_pyramid_u8(&probs, &level_dims);
-        assert!(!images.set_probs_built(999, probs, another));
+        assert!(!images.set_probs_built(999, probs, another, [0; 32]));
     }
 
     #[test]
