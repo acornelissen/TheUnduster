@@ -4,6 +4,7 @@
     "module": "ESNext",
     "moduleResolution": "bundler",
     "strict": true,
+    "verbatimModuleSyntax": true,
     "types": ["svelte", "vite/client"],
     "skipLibCheck": true,
     "noEmit": true,
