@@ -3,6 +3,7 @@ import {
   composeActivity,
   composeLeft,
   composeRight,
+  describeScanFailures,
   formatModelProgress,
   healingEngineFor,
 } from "./status";
@@ -321,5 +322,15 @@ describe("healingEngineFor", () => {
     expect(healingEngineFor("missing")).toBe("classical");
     expect(healingEngineFor("available")).toBe("classical");
     expect(healingEngineFor("downloading")).toBe("classical");
+  });
+});
+
+describe("describeScanFailures", () => {
+  it("names a few and counts the rest", () => {
+    expect(describeScanFailures(["a.tif", "b.tif"])).toContain(
+      "2 frames could not be checked for dust: a.tif, b.tif. ",
+    );
+    expect(describeScanFailures(["a.tif"])).toContain("1 frame could not");
+    expect(describeScanFailures(["a", "b", "c", "d", "e"])).toContain("a, b, c and 2 more.");
   });
 });

@@ -113,6 +113,15 @@ export function composeLeft(input: LeftZoneInput): string {
   return parts.join("  ");
 }
 
+/** One message for all the frames a scan could not check. */
+export function describeScanFailures(fileNames: string[]): string {
+  const NAMED = 3;
+  const named = fileNames.slice(0, NAMED).join(", ");
+  const rest = fileNames.length > NAMED ? ` and ${fileNames.length - NAMED} more` : "";
+  const noun = fileNames.length === 1 ? "frame" : "frames";
+  return `${fileNames.length} ${noun} could not be checked for dust: ${named}${rest}. The log says why.`;
+}
+
 /** Human-readable download progress for the healing model: "82 / 207 MB
  * (39%)" when the server sent a content length, plain "82 MB" when it did
  * not (a zero total counts as unknown too). Whole megabytes -- at 207MB the

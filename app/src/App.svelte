@@ -59,6 +59,7 @@
     composeActivity,
     composeLeft,
     composeRight,
+    describeScanFailures,
     formatModelProgress,
     healingEngineFor,
   } from "./lib/status";
@@ -125,8 +126,12 @@
   // it to the activity log (capped at 100, oldest dropped first). Message
   // copy is passed through verbatim from the call site.
   function pushError(message: string) {
-    toastList = pushToast(toastList, "error", message, nextToastId++);
+    toastError(message);
     logOnly("error", message);
+  }
+
+  function toastError(message: string) {
+    toastList = pushToast(toastList, "error", message, nextToastId++);
   }
 
   // Info notes (e.g. the single-export summary) funnel through here.
@@ -376,20 +381,43 @@
     });
   });
 
+  // Of the scan that is running: reported together when it ends, because a
+  // folder of files in a wrong format would bury the window in messages.
+  let scanFailures: string[] = [];
+
+  function scanFailure(fileName: string, reason: string): string {
+    return `Frame ${fileName}: ${reason}`;
+  }
+
   $effect(() => {
     return onEvent("roll-frame-error", (e) => {
       const frame = frameOf(e);
       if (!frame) return;
       frame.defect_count = null;
       frame.error = e.message;
-      pushError(`Frame ${frame.file_name}: ${e.message}`);
+      scanFailures.push(frame.file_name);
+      logOnly("error", scanFailure(frame.file_name, e.message));
     });
   });
+
+  function reportScanFailures() {
+    const failed = scanFailures;
+    scanFailures = [];
+    if (failed.length === 0) return;
+    const reason = roll?.frames.find((f) => f.file_name === failed[0])?.error;
+    // Each reason is in the log already.
+    toastError(
+      failed.length === 1 && reason
+        ? scanFailure(failed[0], reason)
+        : describeScanFailures(failed),
+    );
+  }
 
   $effect(() => {
     return onEvent("roll-done", (e) => {
       if (e.generation !== rollGeneration) return; // the replaced roll's scan
       scanDone = true;
+      reportScanFailures();
       if (e.detector_problem) pushError(e.detector_problem);
       // Queue-idle re-probe: catches any heal caches that came to exist
       // (e.g. from a previous session, or an operator-triggered heal that
@@ -905,6 +933,7 @@
     healInputs = {};
     strokeStore = {};
     held = {};
+    scanFailures = [];
     exportInputs = null;
     exportTarget = null;
     reviewing = null;

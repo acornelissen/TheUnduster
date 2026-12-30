@@ -175,3 +175,36 @@ describe("frames and folders that do not open", () => {
     expect(backend.callsTo("close_roll")).toEqual([]);
   });
 });
+
+describe("frames a scan cannot check", () => {
+  const fail = (index: number) =>
+    backend.emit("roll-frame-error", {
+      index,
+      message: `raw${index}.tif: not a TIFF file`,
+      generation: GENERATION,
+    });
+  const done = () => backend.emit("roll-done", { generation: GENERATION, detector_problem: null });
+
+  it("are one message, with the reason on each frame and in the log", async () => {
+    await openRoll();
+    for (const index of [0, 1, 2]) await fail(index);
+    expect(screen.queryAllByRole("alert")).toEqual([]);
+    await done();
+    const alerts = screen.getAllByRole("alert");
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0].textContent).toContain("3 frames could not be checked");
+    expect(screen.getByRole("option", { name: /raw1.*failed: raw1.tif: not a TIFF file/ })).toBeTruthy();
+    const log = document.getElementById("activity-log-panel")!;
+    expect(log.textContent).toContain("raw2.tif: not a TIFF file");
+  });
+
+  it("are not reported again by the next scan", async () => {
+    await openRoll();
+    await fail(1);
+    await done();
+    expect(screen.getByRole("alert").textContent).toContain("raw1.tif: not a TIFF file");
+    await fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    await done();
+    expect(screen.queryAllByRole("alert")).toEqual([]);
+  });
+});

@@ -72,6 +72,7 @@ Each thumbnail can show small badges in its corners:
 
 - A checkmark means the frame is approved.
 - "out" means the frame has already been exported.
+- A red "!" means the frame couldn't be checked for dust, for example because the file is damaged. Point at it to see why. When several frames fail, you get one message at the end of the scan, and the log lists the reason for each.
 - A colored dot in the bottom-left corner means work is queued or running on that frame: grey for detection (and for the automatic background prefetching that warms up nearby frames as you browse), amber for healing, blue for exporting. A hollow dot means the work is waiting in the queue; a solid, pulsing dot means it's running right now.
 
 The status bar shows a count of how many frames are approved out of the total, and how many jobs are currently queued.
