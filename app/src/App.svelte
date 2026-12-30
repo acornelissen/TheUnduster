@@ -380,6 +380,8 @@
       canDetect &&
       (filmOpen || (film === null && !filmDismissed)),
   );
+  // A detection or heal of a single scan runs on the type it started with.
+  const filmLocked = $derived(!roll && (isDetecting || isHealing));
   let filmPanel: FilmPanel | undefined = $state();
   // The download, offered where the detector is missed.
   let offerDismissed = $state(false);
@@ -391,9 +393,10 @@
       detectorAsset !== undefined &&
       !offerDismissed,
   );
-  // Frames counted since the scan began, and whether the roll's type has been
-  // questioned already: one that was changed, or confirmed, is left alone.
-  let countedInScan = 0;
+  // Frames the scan has been at since it began, also those it could not read,
+  // and whether the roll's type has been questioned already: one that was
+  // changed, or confirmed, is left alone.
+  const scannedFrames = new Set<number>();
   let filmSettled = false;
   let filmHint = $state(false);
 
@@ -431,7 +434,7 @@
       if (generation === rollGeneration) await scanRoll();
       return;
     }
-    if (!info || isDetecting || isHealing || chosen === film) return;
+    if (!info || filmLocked || chosen === film) return;
     const { id } = info;
     try {
       await ipc.setImageFilm(id, chosen);
@@ -450,7 +453,7 @@
 
   async function scanRoll() {
     scanDone = false;
-    countedInScan = 0;
+    scannedFrames.clear();
     try {
       await ipc.scanRoll();
     } catch (e) {
@@ -487,7 +490,7 @@
       if (e.bboxes) {
         frame.bboxes = e.bboxes;
       }
-      countedInScan++;
+      scannedFrames.add(e.index);
       // The frame on screen gets marks that follow the sliders without a
       // press on Detect; the scan has cached them.
       if (e.index === displayedIndex && frameOnScreen) void requestDetect();
@@ -539,6 +542,7 @@
       if (!frame) return;
       frame.defect_count = null;
       frame.error = e.message;
+      scannedFrames.add(e.index);
       scanFailures.push(frame.file_name);
       logOnly("error", scanFailure(frame.file_name, e.message));
     });
@@ -562,7 +566,7 @@
       if (e.generation !== rollGeneration) return; // the replaced roll's scan
       scanDone = true;
       reportScanFailures();
-      if (roll && roll.film !== null && !filmSettled && countedInScan >= roll.frames.length) {
+      if (roll && roll.film !== null && !filmSettled && scannedFrames.size === roll.frames.length) {
         const counts = roll.frames.flatMap((f) => f.defect_count ?? []);
         filmHint = foundAlmostNothing(counts);
       }
@@ -2009,7 +2013,7 @@
             aria-expanded={filmShown}
             aria-controls={filmShown ? "film-panel" : undefined}
             onclick={openFilmPanel}
-            disabled={loading !== null || (!roll && (isDetecting || isHealing))}
+            disabled={loading !== null || filmLocked}
           >
             Film: {film === null ? "not set" : FILMS[film].short}
           </button>
@@ -2218,6 +2222,7 @@
         bind:this={filmPanel}
         current={film}
         ofRoll={roll !== null}
+        locked={filmLocked}
         onChoose={chooseFilm}
         onDismiss={closeFilmPanel}
       />

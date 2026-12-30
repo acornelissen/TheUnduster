@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App.svelte";
-import { openRoll, press, settled } from "./test/app";
+import { drag, openRoll, press, settled } from "./test/app";
 import { frame, GENERATION, modelReport, startBackend, type FakeBackend } from "./test/backend";
 
 vi.mock("./lib/renderer");
@@ -137,6 +137,20 @@ describe("a roll on which almost nothing was found", () => {
     expect(hint()).toBeNull();
   });
 
+  it("is questioned even when a frame of it cannot be read", async () => {
+    await openRoll();
+    await settled();
+    await click("Look for dust");
+    await settled();
+    const message = "not an image";
+    await backend.emit("roll-frame-error", { index: 1, message, generation: GENERATION });
+    for (const index of [0, 2]) {
+      await backend.emit("roll-progress", { index, count: 3, bboxes: [], generation: GENERATION });
+    }
+    await backend.emit("roll-done", { generation: GENERATION, detector_problem: null });
+    expect(hint()).not.toBeNull();
+  });
+
   it("is only questioned after a scan of all of it", async () => {
     await openRoll();
     await settled();
@@ -180,5 +194,25 @@ describe("a single scan", () => {
     await settled();
     expect(backend.callsTo("set_image_film")).toEqual([{ id: 100, film: "negative" }]);
     expect(backend.callsTo("detect")).toEqual([{ id: 100 }]);
+  });
+
+  it("does not take an answer it could not act on while a heal runs", async () => {
+    backend.on("plugin:dialog|open", () => "/scans/one.tif");
+    let finish = () => {};
+    backend.on("heal_frame", () => new Promise<object>((done) => (finish = () => done({}))));
+    render(App);
+    await fireEvent.click(screen.getAllByRole("button", { name: "Open scan" })[0]);
+    await waitFor(() => expect(panel()).not.toBeNull());
+    await press("b");
+    await drag([100, 100], [120, 100]);
+    await press("Escape");
+    await press("h");
+    await settled();
+    expect(backend.callsTo("heal_frame")).toHaveLength(1);
+    const look = () => within(panel()!).getByRole<HTMLButtonElement>("button", { name: /dust/ });
+    expect(look().disabled).toBe(true);
+    finish();
+    await settled();
+    expect(look().disabled).toBe(false);
   });
 });

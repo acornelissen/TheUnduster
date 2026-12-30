@@ -4,12 +4,15 @@
   let {
     current,
     ofRoll,
+    locked,
     onChoose,
     onDismiss,
   }: {
     /** Null while it has never been said. */
     current: Film | null;
     ofRoll: boolean;
+    /** Work that depends on the type is running: the answer has to wait. */
+    locked: boolean;
     /** `onlyFrame`: for the frame on screen, not for the roll. */
     onChoose: (film: Film, onlyFrame: boolean) => void;
     onDismiss: () => void;
@@ -56,10 +59,12 @@
   </fieldset>
   <div class="actions">
     {#if current === null}
-      <button class="btn btn-primary">Look for dust</button>
+      <button class="btn btn-primary" disabled={locked}>Look for dust</button>
       <button class="btn" type="button" onclick={onDismiss}>Not now</button>
     {:else}
-      <button class="btn btn-primary">{ofRoll ? "Use for the roll" : "Look again"}</button>
+      <button class="btn btn-primary" disabled={locked}>
+        {ofRoll ? "Use for the roll" : "Look again"}
+      </button>
       {#if ofRoll}
         <button class="btn" type="button" onclick={() => onChoose(choice, true)}>
           Only this frame
