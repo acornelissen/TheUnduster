@@ -8,6 +8,7 @@ mod tiff_io;
 mod tiff_layout;
 
 pub use buf::{ImageBuf, PixelData};
+pub use tiff_layout::ExtraSample;
 
 use std::path::Path;
 
@@ -34,6 +35,17 @@ pub fn decode(path: &Path) -> Result<ImageBuf, IoError> {
     match ext_of(path).as_str() {
         "png" | "jpg" | "jpeg" => png_jpeg::decode(path),
         "tif" | "tiff" => tiff_io::decode(path),
+        other => Err(IoError::Unsupported(other.to_string())),
+    }
+}
+
+/// Whether a file has a fourth sample per pixel that `decode` drops, and what
+/// it is labelled as. Reads the header only. Always `None` for PNG and JPEG,
+/// where a fourth sample can only be transparency.
+pub fn probe_extra_sample(path: &Path) -> Result<Option<ExtraSample>, IoError> {
+    match ext_of(path).as_str() {
+        "tif" | "tiff" => tiff_io::extra_sample(path),
+        "png" | "jpg" | "jpeg" => Ok(None),
         other => Err(IoError::Unsupported(other.to_string())),
     }
 }

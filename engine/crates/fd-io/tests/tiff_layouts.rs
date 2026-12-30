@@ -3,7 +3,8 @@
 
 mod common;
 
-use common::{decode_bytes, samples_of, Tiff, DEFLATE, LZW, NONE};
+use common::{decode_bytes, samples_of, write_temp, Tiff, DEFLATE, LZW, NONE};
+use fd_io::{probe_extra_sample, ExtraSample};
 
 /// What decode should return for `file`: extra samples dropped.
 fn expected(file: &Tiff) -> Vec<u16> {
@@ -187,4 +188,29 @@ fn mixed_bit_depths_are_refused() {
     file.tags = vec![(258, vec![8, 16, 8])];
     let reason = decode_bytes("tif", &file.build()).unwrap_err().to_string();
     assert!(reason.contains("[8, 16, 8]"), "{reason}");
+}
+
+#[test]
+fn a_dropped_sample_is_reported() {
+    let rgbx = |extra_samples| Tiff {
+        samples: 4,
+        extra_samples,
+        ..Tiff::rgb(5, 5, 16)
+    };
+    let planar = Tiff {
+        planar: true,
+        ..rgbx(None)
+    };
+    for (file, label) in [
+        (Tiff::gray(5, 5, 8), None),
+        (Tiff::rgb(5, 5, 8), None),
+        (rgbx(None), Some(ExtraSample::Unspecified)),
+        (rgbx(Some(vec![0])), Some(ExtraSample::Unspecified)),
+        (rgbx(Some(vec![1])), Some(ExtraSample::Alpha)),
+        (rgbx(Some(vec![2])), Some(ExtraSample::Alpha)),
+        (planar, Some(ExtraSample::Unspecified)),
+    ] {
+        let (_dir, path) = write_temp("tif", &file.build());
+        assert_eq!(probe_extra_sample(&path).unwrap(), label);
+    }
 }

@@ -14,6 +14,16 @@ use crate::limits::check_size;
 /// the image, but none is known to use tiles beyond this size.
 const LARGEST_COMMON_TILE: u32 = 4096;
 
+/// What a TIFF says about the fourth sample of its RGB pixels. `decode` drops
+/// that sample either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExtraSample {
+    /// Not labelled, or labelled as unspecified. Scanners store infrared here.
+    Unspecified,
+    /// Labelled as transparency.
+    Alpha,
+}
+
 pub(crate) struct Layout {
     pub width: u32,
     pub height: u32,
@@ -69,6 +79,14 @@ impl Layout {
             tile,
             extra_samples: extra_samples.unwrap_or_default(),
         })
+    }
+
+    pub fn extra_sample(&self) -> Option<ExtraSample> {
+        match (self.samples, self.extra_samples.first()) {
+            (4, Some(1 | 2)) => Some(ExtraSample::Alpha),
+            (4, _) => Some(ExtraSample::Unspecified),
+            _ => None,
+        }
     }
 
     /// Names the first thing about this file that decode does not support.

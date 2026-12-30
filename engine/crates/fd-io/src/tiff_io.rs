@@ -7,7 +7,7 @@ use tiff::encoder::{colortype, TiffEncoder};
 use tiff::{ColorType, TiffFormatError, TiffResult};
 
 use crate::limits::MAX_DECODED_BYTES;
-use crate::tiff_layout::Layout;
+use crate::tiff_layout::{ExtraSample, Layout};
 use crate::{decode_err, encode_err, ImageBuf, IoError, PixelData};
 
 fn drop_alpha<T: Copy>(data: &[T]) -> Vec<T> {
@@ -51,11 +51,20 @@ fn spread<T: Copy>(out: &mut [T], samples: &[T]) -> usize {
     samples.len()
 }
 
-pub fn decode(path: &Path) -> Result<ImageBuf, IoError> {
+fn open(path: &Path) -> Result<(Decoder<BufReader<File>>, Layout), IoError> {
     let file = File::open(path).map_err(|e| decode_err(path, e))?;
     let mut d = Decoder::new(BufReader::new(file)).map_err(|e| decode_err(path, e))?;
     let layout = Layout::read(&mut d).map_err(|e| decode_err(path, e))?;
     layout.check().map_err(|e| decode_err(path, e))?;
+    Ok((d, layout))
+}
+
+pub fn extra_sample(path: &Path) -> Result<Option<ExtraSample>, IoError> {
+    Ok(open(path)?.1.extra_sample())
+}
+
+pub fn decode(path: &Path) -> Result<ImageBuf, IoError> {
+    let (mut d, layout) = open(path)?;
     let color = d.colortype().map_err(|e| decode_err(path, e))?;
     // The tiff crate may hand the ICC tag back as bytes or as a list of
     // unsigned values depending on how it was written; accept both.
