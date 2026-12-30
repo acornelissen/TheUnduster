@@ -2,10 +2,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use fd_tiles::{Pyramid, Tile, TileCache, TileKey, TILE_SIZE};
+use fd_tiles::{Pyramid, Tile, TILE_SIZE};
 use serde::Serialize;
-
-const CACHE_BUDGET_BYTES: usize = 512 * 1024 * 1024;
 
 /// Upper bound on defect bboxes returned to the UI; see [`Images::components`].
 pub const MAX_COMPONENTS: usize = 2000;
@@ -165,7 +163,6 @@ pub(crate) fn threshold_mask_from_probs(probs: &[u8], threshold: f32) -> Vec<boo
 pub struct Images {
     next_id: u64,
     entries: HashMap<u64, Entry>,
-    cache: TileCache,
 }
 
 impl Default for Images {
@@ -173,7 +170,6 @@ impl Default for Images {
         Images {
             next_id: 1,
             entries: HashMap::new(),
-            cache: TileCache::new(CACHE_BUDGET_BYTES),
         }
     }
 }
@@ -317,18 +313,11 @@ impl Images {
         Some(total)
     }
 
-    pub fn tile(&mut self, id: u64, level: u8, tx: u32, ty: u32) -> Option<Arc<Tile>> {
-        let key = TileKey {
-            image_id: id,
-            layer: 0,
-            level,
-            tx,
-            ty,
-        };
-        let entry = self.entries.get(&id)?;
-        let pyramid = &entry.pyramid;
-        self.cache
-            .get_or_insert(key, || pyramid.tile(level, tx, ty))
+    /// Tiles are cut straight from the resident pyramid on every request. A
+    /// tile cache here would only hold second copies of those bytes, and
+    /// copies are what went stale after a re-heal.
+    pub fn tile(&self, id: u64, level: u8, tx: u32, ty: u32) -> Option<Tile> {
+        self.entries.get(&id)?.pyramid.tile(level, tx, ty)
     }
 
     /// Stores a healed copy. Returns false when the id is unknown, the
@@ -406,18 +395,9 @@ impl Images {
     }
 
     // Served by the tiles:// protocol for the /healed/{id}/{level}/{tx}/{ty} layer.
-    pub fn healed_tile(&mut self, id: u64, level: u8, tx: u32, ty: u32) -> Option<Arc<Tile>> {
-        let key = TileKey {
-            image_id: id,
-            layer: 1,
-            level,
-            tx,
-            ty,
-        };
-        let entry = self.entries.get(&id)?;
-        let pyramid = &entry.healed.as_ref()?.pyramid;
-        self.cache
-            .get_or_insert(key, || pyramid.tile(level, tx, ty))
+    pub fn healed_tile(&self, id: u64, level: u8, tx: u32, ty: u32) -> Option<Tile> {
+        let healed = self.entries.get(&id)?.healed.as_ref()?;
+        healed.pyramid.tile(level, tx, ty)
     }
 
     /// Store native-res u8-quantized probabilities from detection (fresh
@@ -473,13 +453,7 @@ impl Images {
     }
 
     /// Single-channel probability tile, edge-sized like RGBA tiles.
-    pub fn prob_tile(
-        &mut self,
-        id: u64,
-        level: u8,
-        tx: u32,
-        ty: u32,
-    ) -> Option<(u32, u32, Vec<u8>)> {
+    pub fn prob_tile(&self, id: u64, level: u8, tx: u32, ty: u32) -> Option<(u32, u32, Vec<u8>)> {
         let entry = self.entries.get(&id)?;
         let (_, pyramid) = entry.probs.as_ref()?;
         let l = pyramid.levels.get(level as usize)?;
@@ -570,7 +544,6 @@ impl Images {
 
     pub fn close(&mut self, id: u64) {
         self.entries.remove(&id);
-        self.cache.evict_image(id);
     }
 }
 
@@ -627,7 +600,7 @@ mod tests {
     }
 
     #[test]
-    fn tile_is_cached_and_edge_sized() {
+    fn tile_is_edge_sized() {
         let dir = tempfile::tempdir().unwrap();
         let path = temp_png(&dir, 1100, 600);
         let mut images = Images::default();
@@ -658,7 +631,7 @@ mod tests {
     }
 
     #[test]
-    fn close_evicts() {
+    fn a_closed_image_serves_no_tiles() {
         let dir = tempfile::tempdir().unwrap();
         let path = temp_png(&dir, 600, 400);
         let mut images = Images::default();
@@ -932,6 +905,30 @@ mod tests {
         images.close(info.id);
         assert!(images.healed_tile(info.id, 0, 0, 0).is_none());
         assert!(!images.has_healed(info.id));
+    }
+
+    /// Heals `id` to a flat `value`, so tiles from different heals differ.
+    fn heal_flat(images: &mut Images, id: u64, value: u8) {
+        let mut healed = (*images.image(id).unwrap()).clone();
+        let mask = Arc::new(vec![true; (healed.width * healed.height) as usize]);
+        if let PixelData::U8(v) = &mut healed.data {
+            v.fill(value);
+        }
+        let healed = Arc::new(healed);
+        let pyramid = Pyramid::build(&healed);
+        assert!(images.set_healed(id, healed, pyramid, mask, None));
+    }
+
+    #[test]
+    fn a_second_heal_replaces_the_tiles_of_the_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = temp_png(&dir, 600, 400);
+        let mut images = Images::default();
+        let id = images.open(&path).unwrap().id;
+        heal_flat(&mut images, id, 10);
+        assert_eq!(images.healed_tile(id, 0, 0, 0).unwrap().rgba[0], 10);
+        heal_flat(&mut images, id, 20);
+        assert_eq!(images.healed_tile(id, 0, 0, 0).unwrap().rgba[0], 20);
     }
 
     #[test]

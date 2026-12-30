@@ -45,7 +45,7 @@ See [docs/user-manual.md](docs/user-manual.md) for how to use the app.
 - `app/` — the desktop app. `app/src/` is the Svelte 5 frontend (Viewer, Filmstrip, StatusBar, queue and log panels). `app/src-tauri/` is the Rust backend: roll and sidecar state, the job queue, model download/verification, and the Tauri commands the frontend calls.
 - `engine/` — a Rust workspace of the crates the app is built on:
   - `fd-io` — decode/encode TIFF, PNG, JPEG at 8/16 bit into native-depth pixel buffers.
-  - `fd-tiles` — display pyramids and a byte-bounded LRU tile cache.
+  - `fd-tiles` — display pyramids and the tiles cut from them.
   - `fd-infer` — tiled ONNX defect detection (512px tiles, 64px overlap, probability averaging).
   - `fd-heal` — tiered healing: classical median fill for small defects, ONNX inpainting plus grain re-synthesis for larger ones, with a bit-exactness guarantee outside the healed mask.
 - `training/` — a separate Python/uv pipeline that harvests real defects, trains the detector, exports it to ONNX, and benchmarks it against a labelled roll. Nothing here ships in the app except the exported `.onnx` files.

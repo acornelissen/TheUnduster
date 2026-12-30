@@ -124,12 +124,12 @@ pub fn tile_response(
             }
         }
         Layer::Rgba | Layer::Probs | Layer::Healed => {
-            let Ok(mut images) = images.lock() else {
+            let Ok(images) = images.lock() else {
                 return respond(500, Vec::new(), 0, 0);
             };
             match layer {
                 Layer::Rgba => match images.tile(id, level, tx, ty) {
-                    Some(tile) => respond(200, tile.rgba.clone(), tile.width, tile.height),
+                    Some(tile) => respond(200, tile.rgba, tile.width, tile.height),
                     None => {
                         #[cfg(debug_assertions)]
                         eprintln!(
@@ -150,7 +150,7 @@ pub fn tile_response(
                     }
                 },
                 Layer::Healed => match images.healed_tile(id, level, tx, ty) {
-                    Some(tile) => respond(200, tile.rgba.clone(), tile.width, tile.height),
+                    Some(tile) => respond(200, tile.rgba, tile.width, tile.height),
                     None => {
                         #[cfg(debug_assertions)]
                         eprintln!("[tiles] 404 healed {path} (no heal yet is normal)");
