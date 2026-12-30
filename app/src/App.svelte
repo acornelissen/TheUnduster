@@ -1030,13 +1030,15 @@
    * handling): the picker only adds the dialog in front of this. */
   async function openRollPath(dir: string) {
     info = null;
-    scanDone = false;
     try {
       roll = await invoke<RollInfo>("open_roll", { dir });
     } catch (e) {
       pushError(String(e));
       return;
     }
+    // Only now: after a failed open the previous roll is still the open one,
+    // and no scan will come to end its "scanning" state.
+    scanDone = false;
     // Captured from the SAME response as `roll` itself, so the two are
     // always consistent: the job listeners gate on this to drop events from
     // whatever roll was open before this call.
