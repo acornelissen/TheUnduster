@@ -62,7 +62,8 @@ def test_report_renders_none_cells(tmp_path):
     md = (tmp_path / "report.md").read_text()
     row = next(line for line in md.splitlines() if line.startswith("| classical"))
     assert "None" in row  # recall_hair: fixture has no hair labels
-    assert row.count("|") == 9  # header has 8 columns + edges: table stays well-formed
+    header = next(line for line in md.splitlines() if line.startswith("| detector"))
+    assert row.count("|") == header.count("|")  # table stays well-formed
     data = json.loads((tmp_path / "report.json").read_text())
     assert data["classical"]["recall_hair"] is None
 
@@ -109,3 +110,81 @@ def test_competitor_detector_scores_partial_heal(tmp_path):
     results = run_benchmark(root / "frames", root / "labels", {"comp": det})
     assert results["comp"]["recall_dust"] == 1.0
     assert results["comp"]["recall_scratch"] == 0.0
+
+
+class _ProbDetector:
+    """Detector with probabilities(): lets the benchmark sweep thresholds."""
+
+    threshold = 0.5
+
+    def __init__(self, root):
+        self.root = root
+        self.i = 0
+
+    def probabilities(self, img):
+        label = iio.imread(self.root / "labels" / f"{self.i:04d}.png") > 0
+        self.i += 1
+        probs = np.full(label.shape, 0.2, np.float32)  # background at 0.2
+        probs[label] = 0.8
+        return probs
+
+    def __call__(self, img):
+        return self.probabilities(img) > self.threshold
+
+
+def test_precision_is_pooled_across_frames(tmp_path):
+    root = _make_roll(tmp_path)
+    calls = {"i": 0}
+
+    def det(img):
+        # frame 0: empty prediction; frame 1: one real and one phantom component
+        i = calls["i"]
+        calls["i"] += 1
+        pred = np.zeros((200, 200), bool)
+        if i == 1:
+            pred[50:54, 50:54] = True
+            pred[150:154, 150:154] = True
+        return pred
+
+    s = run_benchmark(root / "frames", root / "labels", {"d": det})["d"]
+    # per-frame averaging would give 0.5 (frame 0 skipped) or 0.75 (frame 0 as 1.0)
+    assert s["precision"] == 0.5
+    assert s["pred_components"] == 2 and s["fp"] == 1
+    assert s["unmatched_per_mp"] == pytest.approx(1 / (2 * 200 * 200 / 1e6))
+
+
+def test_threshold_sweep_for_probability_detectors(tmp_path):
+    root = _make_roll(tmp_path)
+    s = run_benchmark(root / "frames", root / "labels", {"p": _ProbDetector(root)})["p"]
+    assert list(s["sweep"]) == ["0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9"]
+    assert s["sweep"]["0.1"]["mask_share"] == 1.0  # everything is above 0.1
+    assert s["sweep"]["0.1"]["precision"] == 0.0
+    assert s["sweep"]["0.5"]["precision"] == 1.0
+    assert s["sweep"]["0.9"]["recall_dust"] == 0.0  # nothing reaches 0.9
+    assert s["precision"] == s["sweep"]["0.5"]["precision"]  # headline is the detector's own threshold
+
+
+def test_plain_detectors_have_no_sweep(tmp_path):
+    root = _make_roll(tmp_path)
+    s = run_benchmark(root / "frames", root / "labels", {"x": lambda img: np.zeros((200, 200), bool)})["x"]
+    assert "sweep" not in s
+
+
+def test_results_grouped_by_stock(tmp_path):
+    root = _make_roll(tmp_path)
+    groups = {"0000": "portra", "0001": "hp5"}
+    s = run_benchmark(root / "frames", root / "labels", {"p": _ProbDetector(root)}, groups=groups)["p"]
+    assert set(s["by_group"]) == {"portra", "hp5"}
+    assert s["by_group"]["hp5"]["frames"] == 1
+    assert s["by_group"]["hp5"]["recall_dust"] == 1.0
+
+
+def test_report_includes_sweep_and_groups(tmp_path):
+    root = _make_roll(tmp_path)
+    groups = {"0000": "portra", "0001": "hp5"}
+    results = run_benchmark(root / "frames", root / "labels", {"p": _ProbDetector(root)}, groups=groups)
+    write_report(results, tmp_path / "r.md", tmp_path / "r.json")
+    md = (tmp_path / "r.md").read_text()
+    assert "pixel_precision" in md and "unmatched_per_mp" in md
+    assert "threshold sweep" in md and "| 0.9 |" in md
+    assert "hp5" in md and "portra" in md

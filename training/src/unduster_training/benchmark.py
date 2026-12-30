@@ -9,7 +9,7 @@ import numpy as np
 
 from .detectors import OnnxDetector, classical_detect, implied_mask
 from .io import load_image
-from .metrics import KINDS, score_masks
+from .metrics import KINDS, derived, score_masks
 
 _EXTS = (".png", ".jpg", ".jpeg", ".tif", ".tiff")
 
@@ -62,33 +62,97 @@ def _load_label(labels_dir: Path, stem: str) -> np.ndarray:
     return gt
 
 
-def run_benchmark(frames_dir, labels_dir, detectors: dict) -> dict:
+SWEEP = [round(0.1 * i, 1) for i in range(1, 10)]
+_COUNTS = ("tp", "fn", "fp", "pred_components", "pred_px", "pred_px_on_target", "frame_px")
+_RATIOS = ("precision", "pixel_precision", "mask_share", "unmatched_per_mp")
+
+
+def _aggregate(scores: list[dict]) -> dict:
+    """Pool raw counts over frames, then derive ratios.
+
+    Averaging per-frame ratios would let a frame with no predictions count as
+    perfect and weigh a 1 MP frame like a 100 MP one.
+    """
+    agg: dict = {"frames": len(scores)}
+    counts = {k: int(sum(s[k] for s in scores)) for k in _COUNTS}
+    for kind in KINDS.values():
+        counts[f"tp_{kind}"] = int(sum(s[f"tp_{kind}"] for s in scores))
+        counts[f"total_{kind}"] = int(sum(s[f"total_{kind}"] for s in scores))
+    agg.update(derived(counts))
+    for kind in KINDS.values():
+        total = counts[f"total_{kind}"]
+        agg[f"recall_{kind}"] = counts[f"tp_{kind}"] / total if total else None
+    for key in ("tp", "fn", "fp", "pred_components"):
+        agg[key] = counts[key]
+    return agg
+
+
+def run_benchmark(frames_dir, labels_dir, detectors: dict, groups: dict | None = None) -> dict:
+    """Score every detector on every frame.
+
+    Detectors with a probabilities() method are also swept over SWEEP
+    thresholds; the headline numbers use the detector's own threshold.
+    groups maps a frame stem to a stock name for per-stock tables.
+    """
     frames_dir, labels_dir = Path(frames_dir), Path(labels_dir)
-    per_detector: dict[str, list[dict]] = {name: [] for name in detectors}
+    stems: list[str] = []
+    scores: dict[str, list[dict]] = {name: [] for name in detectors}
+    sweeps: dict[str, dict[float, list[dict]]] = {
+        name: {t: [] for t in SWEEP} for name, d in detectors.items() if hasattr(d, "probabilities")
+    }
     for frame_path in _frames(frames_dir):
         img = load_image(frame_path)
         gt = _load_label(labels_dir, frame_path.stem)
+        stems.append(frame_path.stem)
         for name, det in detectors.items():
-            per_detector[name].append(score_masks(det(img), gt))
+            if name in sweeps:
+                probs = det.probabilities(img)
+                for t in SWEEP:
+                    sweeps[name][t].append(score_masks(probs > t, gt))
+                scores[name].append(score_masks(probs > det.threshold, gt))
+            else:
+                scores[name].append(score_masks(det(img), gt))
     results = {}
-    for name, scores in per_detector.items():
-        agg: dict = {"frames": len(scores)}
-        for key in ["precision"] + [f"recall_{k}" for k in KINDS.values()]:
-            vals = [s[key] for s in scores if s[key] is not None]
-            agg[key] = float(np.mean(vals)) if vals else None
-        for key in ("tp", "fn", "fp"):
-            agg[key] = int(sum(s[key] for s in scores))
+    for name, frame_scores in scores.items():
+        agg = _aggregate(frame_scores)
+        if name in sweeps:
+            agg["sweep"] = {f"{t:.1f}": _aggregate(sc) for t, sc in sweeps[name].items()}
+        if groups is not None:
+            by_group: dict[str, list[dict]] = {}
+            for stem, sc in zip(stems, frame_scores):
+                by_group.setdefault(groups.get(stem, "other"), []).append(sc)
+            agg["by_group"] = {g: _aggregate(sc) for g, sc in sorted(by_group.items())}
         results[name] = agg
     return results
 
 
+_COLS = [
+    "precision", "pixel_precision", "mask_share", "unmatched_per_mp",
+    "recall_dust", "recall_scratch", "recall_hair", "tp", "fn", "fp",
+]
+
+
+def _cell(v) -> str:
+    return f"{v:.3f}" if isinstance(v, float) else str(v)
+
+
+def _table(first: str, rows: dict[str, dict]) -> list[str]:
+    lines = [f"| {first} | " + " | ".join(_COLS) + " |", "|" + "---|" * (len(_COLS) + 1)]
+    for label, s in rows.items():
+        lines.append(f"| {label} | " + " | ".join(_cell(s[c]) for c in _COLS) + " |")
+    return lines
+
+
 def write_report(results: dict, md_path, json_path) -> None:
     Path(json_path).write_text(json.dumps(results, indent=2))
-    cols = ["precision", "recall_dust", "recall_scratch", "recall_hair", "tp", "fn", "fp"]
-    lines = ["| detector | " + " | ".join(cols) + " |", "|" + "---|" * (len(cols) + 1)]
+    lines = _table("detector", results)
     for name, s in results.items():
-        cells = [f"{s[c]:.3f}" if isinstance(s[c], float) else str(s[c]) for c in cols]
-        lines.append(f"| {name} | " + " | ".join(cells) + " |")
+        if "sweep" in s:
+            lines += ["", f"### {name}: threshold sweep", ""]
+            lines += _table("threshold", s["sweep"])
+        if "by_group" in s:
+            lines += ["", f"### {name}: by stock", ""]
+            lines += _table("stock", s["by_group"])
     Path(md_path).write_text("\n".join(lines) + "\n")
 
 
@@ -98,6 +162,10 @@ def main() -> None:
     ap.add_argument("--labels", required=True)
     ap.add_argument("--onnx", action="append", default=[], metavar="NAME=PATH")
     ap.add_argument("--competitor", action="append", default=[], metavar="NAME=AFTER_DIR")
+    ap.add_argument(
+        "--groups", metavar="JSON",
+        help="JSON object mapping frame stem to stock name, for per-stock tables",
+    )
     ap.add_argument("--out-dir", default="reports")
     args = ap.parse_args()
 
@@ -109,7 +177,8 @@ def main() -> None:
         name, after_dir = spec.split("=", 1)
         detectors[name] = competitor_detector(args.frames, after_dir)
 
-    results = run_benchmark(args.frames, args.labels, detectors)
+    groups = json.loads(Path(args.groups).read_text()) if args.groups else None
+    results = run_benchmark(args.frames, args.labels, detectors, groups=groups)
     out = Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     write_report(results, out / "benchmark.md", out / "benchmark.json")

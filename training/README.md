@@ -38,6 +38,18 @@ exported .onnx files.
            --competitor retouch4me=data/benchmark/retouch4me \
            --out-dir reports
 
+The report scores each detector as follows:
+
+- `precision`: share of predicted blobs that lie at least 50% on labelled
+  defects (labels dilated by 3 px). Pooled over all frames, not averaged per
+  frame. `None` when nothing was predicted. A mask covering the whole frame, or
+  merging specks into one blob, scores about 0.
+- `pixel_precision`, `mask_share` (share of the frame marked),
+  `unmatched_per_mp` (phantom blobs per megapixel).
+- `recall_<kind>`: share of labelled defects at least 50% covered.
+- A threshold sweep (0.1 to 0.9) for detectors that expose probabilities.
+- Per-stock tables when `--groups groups.json` maps frame stems to stock names.
+
 ## Release gate
 
 A model ships only if, on the labelled roll, it beats the classical baseline
