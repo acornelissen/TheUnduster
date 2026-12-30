@@ -215,6 +215,8 @@ pub fn run() {
             roll_commands::approve_frame,
             roll_commands::unapprove_frame,
             roll_commands::set_frame_strokes,
+            roll_commands::heal_shown,
+            roll_commands::accept_held_heals,
             export_commands::export_frame,
             scan::scan_roll,
             job_worker::enqueue_job,

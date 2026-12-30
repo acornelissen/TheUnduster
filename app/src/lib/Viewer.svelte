@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import Icon from "./Icon.svelte";
   import { ipc, type Bbox, type ImageInfo, type Mark, type MarkFilter, type MarkList } from "./ipc";
   import { describeMark, describeRegion, MAX_LISTED, sameFilter } from "./marks";
@@ -36,6 +36,7 @@
     onStrokesChange,
     onBrushLimit,
     onDetectionsChange,
+    onHealShown,
   }: {
     info: ImageInfo;
     overlay: Overlay;
@@ -49,6 +50,8 @@
     onStrokesChange?: (strokes: StrokeData[], redo: StrokeData[]) => void;
     onBrushLimit?: (message: string) => void;
     onDetectionsChange?: (count: number) => void;
+    /** Heal `rev` of image `id` is on screen, whole or in the wipe. */
+    onHealShown?: (id: number, rev: number) => void;
   } = $props();
 
   const healedAvailable = $derived(revs.healed > 0);
@@ -155,6 +158,14 @@
     return selected ? describeMark(current, shown.length, selected) : null;
   }
 
+  /** Shows the healed frame, as space does. */
+  export function showHeal() {
+    if (!healedAvailable) return;
+    wipeActive = false;
+    showHealed = true;
+    requestFrame();
+  }
+
   function requestFrame() {
     needsFrame = true;
   }
@@ -203,6 +214,12 @@
       showHealed = false;
       wipeActive = false;
     }
+  });
+
+  // After the two above, which take a heal off the screen.
+  $effect(() => {
+    const [id, rev] = [info.id, revs.healed];
+    if (rev > 0 && (showHealed || wipeActive)) untrack(() => onHealShown?.(id, rev));
   });
 
   // A re-heal or re-detect landed: the next draw asks for the new tiles by

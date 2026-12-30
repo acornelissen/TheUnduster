@@ -497,6 +497,16 @@ impl Images {
         ))
     }
 
+    /// The provenance of the heal shown as revision `rev`, if that one is
+    /// still resident and has any.
+    pub fn healed_provenance(&self, id: u64, rev: u64) -> Option<[u8; 32]> {
+        let entry = self.entries.get(&id)?;
+        if rev != entry.revs.healed {
+            return None;
+        }
+        entry.healed.as_ref()?.provenance
+    }
+
     /// Served by the tiles:// protocol for the /healed/{id}/{rev}/{level}/{tx}/{ty} layer.
     /// None unless `rev` is the heal that is resident now.
     pub fn healed_pyramid(&self, id: u64, rev: u64) -> Option<Arc<Pyramid>> {

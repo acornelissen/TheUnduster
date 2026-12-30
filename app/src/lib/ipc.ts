@@ -113,6 +113,8 @@ export interface AppEvents {
   "queue-idle": { generation: number };
   "export-frame-stage": { index: number; stage: string; generation: number };
   "export-heal-progress": { index: number; done: number; total: number; generation: number };
+  /** Not written: nobody has looked at this heal. */
+  "export-held": { index: number; generation: number };
   "export-progress": { index: number; generation: number; engine: HealingEngine };
   "model-progress": { asset: string; received: number; total: number };
   "model-done": { asset: string };
@@ -175,6 +177,11 @@ export const ipc = {
     invoke<void>("approve_frame", { index, approved, generation }),
   unapproveFrame: (index: number, generation: number) =>
     invoke<void>("unapprove_frame", { index, generation }),
+  /** The operator is looking at this heal, so an export may write it. */
+  healShown: (id: number, rev: number) => invoke<void>("heal_shown", { id, rev }),
+  /** Lets an export write the held heals of these frames unseen. */
+  acceptHeldHeals: (indices: number[], generation: number) =>
+    invoke<void>("accept_held_heals", { indices, generation }),
   healCached: (index: number) => invoke<boolean>("heal_cached", { index }),
   healedCachedAll: () => invoke<boolean[]>("healed_cached_all"),
 

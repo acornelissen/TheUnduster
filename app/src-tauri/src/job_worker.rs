@@ -7,9 +7,10 @@ use std::sync::Mutex;
 use tauri::{Emitter, Manager, State};
 
 use crate::activation::{decode_and_insert, make_room};
+use crate::cache::SourceStamp;
 use crate::export_commands::hex;
 use crate::heal_pipeline::{
-    detect_probs, ensure_healed, CachePaths, HealInputs, Origin, SourceFrame, Step,
+    detect_probs, ensure_healed, CachePaths, HealInputs, Healed, Origin, SourceFrame, Step,
 };
 use crate::image_commands::{DetectProgress, HealProgress};
 use crate::images::{self, build_prob_pyramid_u8, Images};
@@ -51,6 +52,13 @@ struct QueueIdlePayload {
 struct ExportFrameStage {
     index: usize,
     stage: &'static str,
+    generation: u64,
+}
+
+/// The frame was not written: its heal has to be looked at first.
+#[derive(serde::Serialize, Clone)]
+struct ExportHeld {
+    index: usize,
     generation: u64,
 }
 
@@ -140,6 +148,50 @@ fn narrate<R: tauri::Runtime>(app: &tauri::AppHandle<R>, id: Option<u64>, step: 
         }
         Step::DetectStarted | Step::HealStarted => {}
     }
+}
+
+/// Puts a heal in the registry entry of the frame it was made for, if that
+/// has one. The heal cache holds it already, for the next activation or
+/// export, so a frame without an entry loses nothing.
+fn land_heal<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    generation: u64,
+    index: usize,
+    healed: Healed,
+    pyramid: fd_tiles::Pyramid,
+    stamp: Option<SourceStamp>,
+) -> Result<(), String> {
+    let roll = app.state::<roll::RollState>();
+    // Resolved now, not when the job started: the frame may have been
+    // activated since.
+    let current_id = roll.image_id(index)?;
+    // Only while this job's generation is the live one -- see the Detect
+    // arm's identical check.
+    if generation != roll.generation() {
+        return Ok(());
+    }
+    if let Some(id) = current_id {
+        let (_, image, mask) = healed.parts;
+        let images = app.state::<Mutex<Images>>();
+        let mut images = images.lock().map_err(|e| e.to_string())?;
+        // An export heals the file as it is now. If that was replaced since
+        // the entry was decoded, before and after would not be one picture.
+        if images.source_stamp(id) != stamp {
+            return Ok(());
+        }
+        images.set_healed(id, image, pyramid, mask, healed.provenance);
+        drop(images); // emitting reads the new revision from it
+        emit_tiles_revised(app, id);
+    }
+    Ok(())
+}
+
+/// What became of one frame's export.
+enum Exported {
+    Written(export::ExportReport, Option<[u8; 32]>),
+    /// Nobody has seen this heal; the pyramid is for showing it. None when it
+    /// is in the registry already.
+    Held(Option<(Healed, fd_tiles::Pyramid, Option<SourceStamp>)>),
 }
 
 /// Runs the fallible body of one background job. Split out so the worker
@@ -331,39 +383,14 @@ async fn run_job<R: tauri::Runtime>(
                 // write target is resolved after this returns, and the frame
                 // may have been activated mid-job.
                 let pyramid = fd_tiles::Pyramid::build(&healed.parts.1);
-                Ok(Some((healed, pyramid)))
+                Ok(Some((healed, pyramid, frame.stamp)))
             })
             .await
             .map_err(|e| e.to_string())??;
-            let Some((healed, pyramid)) = healed else {
+            let Some((healed, pyramid, stamp)) = healed else {
                 return Ok(());
             };
-            // Re-resolve the resident id AFTER compute, not before: the frame
-            // may have gone from non-resident to resident (the operator
-            // activated it mid-job) since `image_id` was read at job start.
-            // The file is the same either way, so the healed image's dims
-            // still validate against whichever id is current;
-            // `set_healed` rejects it otherwise.
-            let current_id = app.state::<roll::RollState>().image_id(index)?;
-            // Land in the registry only when this job's generation is still
-            // the live one -- see the Detect arm's identical check. The heal
-            // cache write above stays unconditional: it is roll-dir-scoped
-            // and content-validated, so it is safe regardless of generation.
-            if job.generation == app.state::<roll::RollState>().generation() {
-                if let Some(id) = current_id {
-                    let (_, image, mask) = healed.parts;
-                    // A frame closed mid-heal is benign here: the heal cache
-                    // already holds the result for the next activation or export.
-                    images_state.lock().map_err(|e| e.to_string())?.set_healed(
-                        id,
-                        image,
-                        pyramid,
-                        mask,
-                        healed.provenance,
-                    );
-                    emit_tiles_revised(app, id);
-                }
-            }
+            land_heal(app, generation, index, healed, pyramid, stamp)?;
             Ok(())
         }
         jobs::JobKind::Export => {
@@ -397,7 +424,7 @@ async fn run_job<R: tauri::Runtime>(
                     .filter(|frame| current_stamp.is_none() || frame.stamp == current_stamp);
             }
             let app_for_task = app.clone();
-            let (report, provenance) = tauri::async_runtime::spawn_blocking(move || {
+            let exported = tauri::async_runtime::spawn_blocking(move || {
                 let app = app_for_task;
                 let stage = |stage: &'static str| {
                     let _ = app.emit(
@@ -448,14 +475,41 @@ async fn run_job<R: tauri::Runtime>(
                 if cancel_check(&app).is_break() {
                     return Err("export cancelled".to_string());
                 }
+                // A heal that changes nothing has nothing to look at. One
+                // without provenance (a drive that keeps no file times) can
+                // never be recorded as seen, so holding it would hold it
+                // forever.
+                let changes_something = healed.parts.2.iter().any(|&healed| healed);
+                if let Some(heal) = healed.provenance.filter(|_| changes_something) {
+                    let roll = app.state::<roll::RollState>();
+                    if roll.hold_unless_seen(generation, index, &heal)? {
+                        let to_show = (healed.origin != Origin::Registry).then(|| {
+                            let pyramid = fd_tiles::Pyramid::build(&healed.parts.1);
+                            (healed, pyramid, frame.stamp)
+                        });
+                        return Ok(Exported::Held(to_show));
+                    }
+                }
                 stage("writing");
                 let (original, image, mask) = &healed.parts;
                 let report =
                     export::export_healed(original, image, mask, &dest, &sources, replace)?;
-                Ok((report, healed.provenance))
+                Ok(Exported::Written(report, healed.provenance))
             })
             .await
             .map_err(|e| e.to_string())??;
+            let (report, provenance) = match exported {
+                Exported::Written(report, provenance) => (report, provenance),
+                Exported::Held(to_show) => {
+                    // Said first: a viewer that is showing this frame healed
+                    // reports the new heal as seen as soon as it lands.
+                    let _ = app.emit("export-held", ExportHeld { index, generation });
+                    if let Some((healed, pyramid, stamp)) = to_show {
+                        land_heal(app, generation, index, healed, pyramid, stamp)?;
+                    }
+                    return Ok(());
+                }
+            };
 
             // set_exported re-checks the generation under its own lock; the
             // worker's top-of-loop check plus this makes a roll-swap-mid-export

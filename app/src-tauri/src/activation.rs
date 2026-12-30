@@ -337,11 +337,16 @@ pub(crate) async fn activate_frame<R: tauri::Runtime>(
     eprintln!("[activate] frame {index} requested");
     // Reuse path: already activated and the registry still has it.
     if let Some(id) = roll.image_id(index)? {
+        // Not when the file was replaced since: it is decoded again below,
+        // which closes this image. A file that cannot be read right now
+        // leaves the pixels here as the only version there is.
+        let on_disk = stamp_or_skip(&roll.frame_path(index)?);
         let known = {
             // Locked until the frame counts as current; see
             // `evict_over_budget`.
             let images = images.lock().map_err(|e| e.to_string())?;
-            let known = images.info(id);
+            let same_file = on_disk.is_none() || images.source_stamp(id) == on_disk;
+            let known = images.info(id).filter(|_| same_file);
             if known.is_some() {
                 roll.touch(index)?;
             }

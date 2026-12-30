@@ -86,6 +86,7 @@ impl Session {
             "roll-progress",
             "roll-frame-error",
             "roll-done",
+            "export-held",
             "job-done",
             "job-error",
         ] {
@@ -209,9 +210,33 @@ impl Session {
         );
     }
 
+    /// What the viewer reports when it shows the healed frame.
+    fn look_at_heal(&self, id: u64) {
+        let revs = self
+            .app
+            .state::<Mutex<Images>>()
+            .lock()
+            .unwrap()
+            .tile_revs(id);
+        let rev = revs.unwrap().healed;
+        roll_commands::heal_shown(self.app.state(), self.app.state(), id, rev).unwrap();
+    }
+
+    fn export_anyway(&self, held: Vec<usize>) {
+        let generation = self.app.state::<RollState>().generation();
+        roll_commands::accept_held_heals(self.app.state(), held, generation).unwrap();
+    }
+
     /// Exports the approved frames, waits for them, and returns how many were
-    /// exported and how many skipped as up to date.
+    /// exported and how many skipped as up to date. None may be held.
     fn export(&self) -> (usize, usize) {
+        let (written, skipped, held) = self.try_export();
+        assert!(held.is_empty(), "held for review: {held:?}");
+        (written, skipped)
+    }
+
+    /// Like `export`, and also returns the frames held for review.
+    fn try_export(&self) -> (usize, usize, Vec<usize>) {
         let outcome = enqueue_exports(
             self.app.handle().clone(),
             self.app.state(),
@@ -223,10 +248,16 @@ impl Session {
         let ExportEnqueueOutcome::Queued { queued, skipped } = outcome.unwrap() else {
             panic!("the export asked a question");
         };
+        let mut held = Vec::new();
         for _ in 0..queued {
-            assert_eq!(self.wait_for("job-done").0["kind"], "export");
+            let (done, earlier) = self.wait_for("job-done");
+            assert_eq!(done["kind"], "export");
+            for (name, event) in earlier {
+                assert_eq!(name, "export-held");
+                held.push(event["index"].as_u64().unwrap() as usize);
+            }
         }
-        (queued, skipped)
+        (queued - held.len(), skipped, held)
     }
 
     fn healed_badges(&self) -> Vec<bool> {
@@ -326,20 +357,31 @@ fn a_roll_from_open_to_export_and_back() {
     session.heal(0);
     assert_eq!(session.healed_badges(), [true, false]);
 
-    // Frame 1 was never healed, so its export has to.
+    // Frame 1 was never healed, so its export has to, and then waits for
+    // somebody to look at the result.
+    session.look_at_heal(id);
     for index in 0..2 {
         session.approve(index);
     }
-    assert_eq!(session.export(), (2, 0));
+    assert_eq!(session.try_export(), (1, 0, vec![1]));
+    assert_eq!(session.healed_badges(), [true, true]);
+    assert!(!session.out.path().join("raw1.png").exists());
+    assert_eq!(session.try_export(), (0, 1, vec![1]), "still not seen");
+    session.export_anyway(vec![1]);
+    assert_eq!(session.export(), (1, 1));
     session.check_export("raw0.tif", 0.5, &first);
     session.check_export("raw1.png", 0.5, &[]);
     assert!(session.changed("raw0.tif", SPECK));
     assert!(session.changed("raw0.tif", [70.0, 50.0]));
 
-    // Change the strokes and export at once: the heal on screen is not it.
+    // Change the strokes and export at once: the heal on screen is not it,
+    // and the new one takes its place there to be looked at.
     let second = [dab([15.0, 50.0], false)];
     session.paint(0, &second);
     assert_eq!(session.healed_badges(), [false, true]);
+    assert_eq!(session.try_export(), (0, 1, vec![0]));
+    session.check_export("raw0.tif", 0.5, &first);
+    session.look_at_heal(id);
     assert_eq!(session.export(), (1, 1));
     session.check_export("raw0.tif", 0.5, &second);
     assert!(!session.changed("raw0.tif", [70.0, 50.0]));
@@ -348,6 +390,7 @@ fn a_roll_from_open_to_export_and_back() {
     let third = [dab([15.0, 50.0], false), dab(SPECK, true)];
     session.paint(0, &third);
     session.heal(0);
+    session.look_at_heal(id);
     let shown = {
         let images = session.app.state::<Mutex<Images>>();
         let images = images.lock().unwrap();
@@ -404,6 +447,7 @@ fn a_colour_profile_changes_the_screen_and_nothing_else() {
             let index = (name == "raw1.png") as usize;
             let id = session.activate(index);
             session.heal(index);
+            session.look_at_heal(id);
             session.approve(index);
             assert_eq!(session.export().0, 1);
             session.check_export(name, 0.5, &[]);
@@ -539,8 +583,9 @@ fn a_scan_replaced_while_open_is_exported_and_checked_anew() {
     let session = Session::with_detector();
     session.open();
     session.scan();
-    session.activate(1);
+    let id = session.activate(1);
     session.heal(1);
+    session.look_at_heal(id);
     session.approve(1);
     assert_eq!(session.export(), (1, 0));
     let thumb = crate::roll::thumb_path(session.roll.path(), "raw1.png");
@@ -551,6 +596,16 @@ fn a_scan_replaced_while_open_is_exported_and_checked_anew() {
     let mut image = fd_io::decode(&source).unwrap();
     image.data = PixelData::U8((0..W * H).map(|i| grey_level(i) / 2).collect());
     fd_io::encode(&source, &image).unwrap();
+    assert_eq!(session.try_export(), (0, 0, vec![1]), "a heal nobody saw");
+    {
+        let images = session.app.state::<Mutex<Images>>();
+        let rev = images.lock().unwrap().tile_revs(id).unwrap().healed;
+        assert_eq!(rev, 1, "the new scan's heal is shown over the old scan");
+    }
+    let new_id = session.activate(1);
+    assert_ne!(new_id, id, "the old scan is still on screen");
+    session.heal(1);
+    session.look_at_heal(new_id);
     assert_eq!(session.export(), (1, 0));
     session.check_export("raw1.png", 0.5, &[]);
 

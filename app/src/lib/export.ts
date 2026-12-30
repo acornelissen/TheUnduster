@@ -29,18 +29,30 @@ function conflictQuestion(files: string[]): Question {
   };
 }
 
-/** Resolves to what was queued, or null when the operator declined. */
+/** What was queued, and where the conversation ended up: exporting again with
+ * the same `destDir` and `replace` asks nothing twice. */
+export interface QueuedExport {
+  queued: number;
+  skipped: number;
+  destDir: string;
+  replace: string[];
+}
+
+/** Resolves to what was queued, or null when the operator declined. `replace`
+ * lists the files the operator agreed to replace before. */
 export async function enqueueExport(
   destDir: string,
   enqueue: (destDir: string, replace: string[]) => Promise<ExportOutcome>,
   ask: (question: Question) => Promise<boolean>,
-): Promise<{ queued: number; skipped: number } | null> {
-  // Exactly the names the operator was shown. A file that turns up after the
-  // question is not in the list, so the backend asks again.
-  let replace: string[] = [];
+  replace: string[] = [],
+): Promise<QueuedExport | null> {
+  // `replace` holds exactly the names the operator was shown. A file that
+  // turns up after the question is not in it, so the backend asks again.
   for (;;) {
     const result = await enqueue(destDir, replace);
-    if (result.outcome === "queued") return result;
+    if (result.outcome === "queued") {
+      return { queued: result.queued, skipped: result.skipped, destDir, replace };
+    }
     if (result.outcome === "holds_scans") {
       const agreed = await ask({
         title: "This folder holds your original scans",

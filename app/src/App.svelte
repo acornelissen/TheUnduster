@@ -9,6 +9,7 @@
   import Toasts from "./lib/Toasts.svelte";
   import LogPanel from "./lib/LogPanel.svelte";
   import QueuePanel from "./lib/QueuePanel.svelte";
+  import ReviewPanel from "./lib/ReviewPanel.svelte";
   import ShortcutsPanel from "./lib/ShortcutsPanel.svelte";
   import { composeQueueEntries, type QueueEntry, type QueueProgress } from "./lib/queue";
   import {
@@ -21,6 +22,7 @@
   import { MIN_AREAS, minAreaLabel, minAreaStop } from "./lib/marks";
   import { isHealStale, type HealCapture } from "./lib/heal";
   import { enqueueExport, healedFileName } from "./lib/export";
+  import type { HeldFrames } from "./lib/review";
   import { routeDrop, type PathKind } from "./lib/drop";
   import {
     ipc,
@@ -390,13 +392,36 @@
       // heal's provenance. Keyed by the JOB's index (not currentIndex) so
       // Heal-approved batch frames get proper captures too.
       const frame = frameOf(e);
-      if (e.kind === "heal" && frame) {
-        healInputs[`roll:${e.index}`] = {
-          threshold: frame.threshold,
-          minArea: frame.min_area,
-          strokeCount: frame.strokes.length,
-        };
+      if (!frame) return;
+      const inputs = {
+        threshold: frame.threshold,
+        minArea: frame.min_area,
+        strokeCount: frame.strokes.length,
+      };
+      if (e.kind === "heal") healInputs[`roll:${e.index}`] = inputs;
+      if (e.kind === "export") {
+        exportInputs = inputs;
+        delete held[e.index]; // this run finds out anew
       }
+    });
+  });
+
+  // Frames the last export left out because nobody has seen their heal.
+  let held: HeldFrames = $state({});
+  // What the running export heals its frame from; that heal only takes the
+  // place of the one on screen when the export holds it back.
+  let exportInputs: HealCapture | null = null;
+  // Where the last export went, for exporting the held frames there too.
+  let exportTarget: { destDir: string; replace: string[] } | null = null;
+  // The frame to show healed as soon as its heal is there.
+  let reviewing: number | null = null;
+
+  $effect(() => {
+    return onEvent("export-held", (e) => {
+      if (!frameOf(e)) return;
+      held[e.index] = false;
+      healedCached[e.index] = true;
+      if (exportInputs) healInputs[`roll:${e.index}`] = exportInputs;
     });
   });
 
@@ -425,6 +450,10 @@
         // completion -- the registry says this frame's cache now matches,
         // full stop, whether or not it's the frame on screen.
         healedCached[e.index] = true;
+        if (e.index === reviewing) {
+          reviewing = null;
+          if (frameOnScreen && e.index === currentIndex) viewer?.showHeal();
+        }
       }
       // Index-guarded on purpose: only refresh detections when the
       // completed job belongs to the frame still on screen (healed tiles
@@ -839,6 +868,10 @@
     healedCached = {};
     healInputs = {};
     strokeStore = {};
+    held = {};
+    exportInputs = null;
+    exportTarget = null;
+    reviewing = null;
     currentIndex = 0;
     displayedIndex = 0;
   }
@@ -909,6 +942,15 @@
     const generation = rollGeneration;
     const dir = await open({ directory: true });
     if (typeof dir !== "string") return;
+    await exportTo(dir, [], force, generation);
+  }
+
+  async function exportTo(
+    dir: string,
+    agreed: string[],
+    force: boolean,
+    generation: number | null,
+  ) {
     await decisionsSent();
     try {
       const summary = await enqueueExport(
@@ -920,8 +962,10 @@
           return ipc.enqueueExports(destDir, force, replace);
         },
         ({ title, message, okLabel }) => confirm(message, { title, okLabel, kind: "warning" }),
+        agreed,
       );
-      if (summary === null) return;
+      if (summary === null || generation !== rollGeneration) return;
+      exportTarget = summary;
       if (summary.skipped > 0) {
         const noun = summary.skipped === 1 ? "frame" : "frames";
         const tail = summary.queued === 0 ? "; nothing to export" : "";
@@ -932,6 +976,45 @@
     } catch (e) {
       pushError(String(e));
     }
+  }
+
+  /** The viewer shows a heal: an export may write it from now on. */
+  function healShown(id: number, rev: number) {
+    if (!roll) return;
+    void saveDecision(ipc.healShown(id, rev));
+    // An outdated heal is not the one that was held.
+    if (displayedIndex in held && !healStale) held[displayedIndex] = true;
+  }
+
+  async function showHeld(index: number) {
+    currentIndex = index;
+    // Also when it is on screen: the scan may have been replaced since.
+    await activateCurrentFrame();
+    if (!frameOnScreen || currentIndex !== index) return;
+    if (revs.healed > 0 && !healStale) {
+      viewer?.showHeal();
+      return;
+    }
+    // From the heal cache, so this takes a moment, not minutes.
+    reviewing = index;
+    await queueHeal(index);
+  }
+
+  async function exportHeld() {
+    if (!exportTarget) return;
+    const { destDir, replace } = exportTarget;
+    const generation = rollGeneration;
+    const unseen = Object.keys(held).map(Number).filter((index) => !held[index]);
+    await decisionsSent();
+    if (generation === null || generation !== rollGeneration) return;
+    try {
+      if (unseen.length > 0) await ipc.acceptHeldHeals(unseen, generation);
+    } catch (e) {
+      pushError(String(e));
+      return;
+    }
+    held = {};
+    await exportTo(destDir, replace, false, generation);
   }
 
   async function healApproved() {
@@ -1246,6 +1329,7 @@
   function unapproveCurrent() {
     if (!roll || !frameOnScreen) return;
     roll.frames[currentIndex].approved = false;
+    delete held[currentIndex];
     void saveDecision(ipc.unapproveFrame(currentIndex, roll.generation));
   }
 
@@ -1344,6 +1428,18 @@
     }
   }
 
+  /** `index` is read before the wait: the operator can step on during it. */
+  async function queueHeal(index: number) {
+    const generation = rollGeneration;
+    await decisionsSent();
+    if (generation !== rollGeneration) return;
+    try {
+      await ipc.enqueueJob("heal", index, true);
+    } catch (e) {
+      pushError(String(e));
+    }
+  }
+
   async function requestHeal() {
     if (!info || isHealing || isDetecting) return;
     // While an activation is in flight, `overlay.threshold` already belongs
@@ -1360,18 +1456,7 @@
       // only the heal job keeps this simple and avoids a redundant detect
       // dispatch; see task-3-report.md for the deviation from the brief's
       // enqueue-detect-then-heal dance.
-      //
-      // Frame and roll are read before the wait: the operator can step on or
-      // swap rolls during it.
-      const index = currentIndex;
-      const generation = rollGeneration;
-      await decisionsSent();
-      if (generation !== rollGeneration) return;
-      try {
-        await ipc.enqueueJob("heal", index, true);
-      } catch (e) {
-        pushError(String(e));
-      }
+      await queueHeal(currentIndex);
       return;
     }
     // Single-image mode only from here on (the roll branch above always
@@ -1903,6 +1988,7 @@
         {onStrokesChange}
         onBrushLimit={(message) => pushError(message)}
         onDetectionsChange={(count) => (liveDefectCount = count)}
+        onHealShown={healShown}
       />
     {:else if roll}
       {#if activationError}
@@ -1951,6 +2037,16 @@
       <div class="drop-overlay" aria-hidden="true"></div>
     {/if}
   </section>
+  {#if roll && Object.keys(held).length > 0}
+    <ReviewPanel
+      {held}
+      names={roll.frames.map((f) => f.file_name)}
+      {currentIndex}
+      onShow={showHeld}
+      onExport={exportHeld}
+      onDismiss={() => (held = {})}
+    />
+  {/if}
   {#if roll}
     <Filmstrip
       frames={roll.frames}

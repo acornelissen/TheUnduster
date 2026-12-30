@@ -1,0 +1,126 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/svelte";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { openRoll, press, settled } from "./test/app";
+import { frame, GENERATION, startBackend, type FakeBackend } from "./test/backend";
+
+vi.mock("./lib/renderer");
+
+let backend: FakeBackend;
+beforeEach(() => {
+  backend = startBackend();
+  backend.on("open_roll", ({ dir }) => ({
+    dir,
+    frames: [0, 1, 2].map((index) => frame(index, { approved: true })),
+    generation: GENERATION,
+    notice: null,
+  }));
+  backend.on("enqueue_exports", () => ({ outcome: "queued", queued: 3, skipped: 0 }));
+});
+afterEach(cleanup);
+
+const panel = () => screen.queryByRole("region", { name: "Heals to look at" });
+const button = (name: string | RegExp) => within(panel()!).getByRole("button", { name });
+const job = (kind: string, index: number) => ({ kind, index, generation: GENERATION });
+
+/** Exports the roll; the backend holds back `indices`. */
+async function exportWithHeld(...indices: number[]) {
+  await openRoll();
+  await fireEvent.click(screen.getByRole("button", { name: "Export approved" }));
+  await waitFor(() => expect(backend.callsTo("enqueue_exports")).toHaveLength(1));
+  await settled();
+  for (const index of indices) {
+    await backend.emit("job-started", job("export", index));
+    await backend.emit("export-held", { index, generation: GENERATION });
+    await backend.emit("job-done", job("export", index));
+  }
+}
+
+/** The heal job of the frame on screen ends, as image `id`. */
+async function healLands(id: number, index: number) {
+  await backend.emit("job-started", job("heal", index));
+  await backend.emit("tiles-revised", { id, revs: { healed: 1, probs: 0 } });
+  await backend.emit("job-done", job("heal", index));
+}
+
+describe("a heal nobody looked at", () => {
+  it("is listed when an export holds it back", async () => {
+    await openRoll();
+    expect(panel()).toBeNull();
+    cleanup();
+    await exportWithHeld(1, 2);
+    expect(panel()!.textContent).toContain("2 frames were not exported");
+    expect(button("raw1.tif not seen")).toBeTruthy();
+  });
+
+  it("is shown healed by one button, and reported as seen", async () => {
+    await exportWithHeld(1);
+    await fireEvent.click(button("Show next"));
+    await waitFor(() =>
+      expect(backend.callsTo("enqueue_job")).toContainEqual({ kind: "heal", index: 1, front: true }),
+    );
+    expect(backend.callsTo("heal_shown")).toEqual([]);
+    await healLands(101, 1);
+    await settled();
+    expect(backend.callsTo("heal_shown")).toEqual([{ id: 101, rev: 1 }]);
+    expect(button("raw1.tif seen")).toBeTruthy();
+
+    // Everything seen: a plain export, to the folder chosen before.
+    await fireEvent.click(button("Export"));
+    await waitFor(() => expect(backend.callsTo("enqueue_exports")).toHaveLength(2));
+    expect(backend.callsTo("enqueue_exports")[1]).toMatchObject({ destDir: "/scans/roll" });
+    expect(backend.callsTo("accept_held_heals")).toEqual([]);
+    expect(panel()).toBeNull();
+  });
+
+  it("can be exported anyway", async () => {
+    await exportWithHeld(1, 2);
+    await fireEvent.click(button("Export anyway"));
+    await waitFor(() => expect(backend.callsTo("enqueue_exports")).toHaveLength(2));
+    expect(backend.callsTo("accept_held_heals")).toEqual([
+      { indices: [1, 2], generation: GENERATION },
+    ]);
+  });
+
+  it("does not have to be agreed to again for a file already agreed on", async () => {
+    let answers = [
+      { outcome: "conflicts", files: ["raw1.tif"] },
+      { outcome: "queued", queued: 3, skipped: 0 },
+      { outcome: "queued", queued: 1, skipped: 2 },
+    ];
+    backend.on("enqueue_exports", () => answers.shift());
+    backend.on("plugin:dialog|message", () => "Replace");
+    backend.on("plugin:dialog|confirm", () => true);
+    await openRoll();
+    await fireEvent.click(screen.getByRole("button", { name: "Export approved" }));
+    await waitFor(() => expect(backend.callsTo("enqueue_exports")).toHaveLength(2));
+    await settled();
+    await backend.emit("export-held", { index: 1, generation: GENERATION });
+    await fireEvent.click(button("Export anyway"));
+    await waitFor(() => expect(backend.callsTo("enqueue_exports")).toHaveLength(3));
+    expect(backend.callsTo("enqueue_exports")[2].replace).toEqual(["raw1.tif"]);
+  });
+
+  it("is forgotten when the frame is no longer approved, or for now", async () => {
+    await exportWithHeld(0, 1);
+    await press("a", { shiftKey: true });
+    expect(panel()!.textContent).toContain("1 frame was not exported");
+    await fireEvent.click(button("Not now"));
+    expect(panel()).toBeNull();
+  });
+});
+
+describe("looking at a heal", () => {
+  it("counts for the whole before and after toggle and the wipe", async () => {
+    await openRoll();
+    await healLands(100, 0);
+    expect(backend.callsTo("heal_shown")).toEqual([]);
+    await press("c");
+    await settled();
+    expect(backend.callsTo("heal_shown")).toEqual([{ id: 100, rev: 1 }]);
+    // A new heal while the wipe is on is on screen at once.
+    await backend.emit("tiles-revised", { id: 100, revs: { healed: 2, probs: 0 } });
+    await settled();
+    expect(backend.callsTo("heal_shown")).toHaveLength(2);
+  });
+});

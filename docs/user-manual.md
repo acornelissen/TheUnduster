@@ -87,7 +87,16 @@ Only one of these panels (or the keyboard shortcuts panel) is open at a time; op
 
 For a single scan, click "Export" once it's healed. You'll be asked where to save it; the file is saved in the same format you opened. TheUnduster never writes over the scan you opened, so pick another name or folder. If you've changed the sensitivity or the brush strokes since the last heal, it heals again with your current settings before saving.
 
-For a roll, click "Export approved" to export every frame you've approved so far, to a folder you choose. If a frame you approved hasn't been healed yet, TheUnduster heals it automatically as part of the export.
+For a roll, click "Export approved" to export every frame you've approved so far, to a folder you choose. If a frame you approved hasn't been healed yet, or you've changed its settings or strokes since, TheUnduster heals it first.
+
+A heal you haven't looked at isn't exported straight away. Looking means having had the healed frame on screen, with `space` or with the compare wipe. Frames you haven't seen healed are listed above the filmstrip when the export gets to them:
+
+- "Show next" opens the next one and shows it healed. Click a name to go to that frame.
+- "Export anyway" exports all of them without looking.
+- Once you've seen them all, "Export" sends them to the folder you chose before.
+- "Not now" closes the list. The next export brings it back.
+
+A frame where nothing needed healing is exported without asking.
 
 Exported files keep the names of your scans, so they can't go in the same folder. If you choose the roll's own folder, TheUnduster offers to create an "Unduster export" folder inside it instead. If the folder already has files with the same names that this roll didn't export, or that you've edited since, you're asked once before any of them is replaced.
 

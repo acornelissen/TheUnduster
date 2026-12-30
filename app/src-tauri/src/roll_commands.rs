@@ -251,6 +251,36 @@ pub(crate) fn unapprove_frame(
     state.set_approved(generation, index, false)
 }
 
+/// The operator is looking at heal `rev` of image `id`. Any other heal by now
+/// means this message is late, and a new one is on its way.
+#[tauri::command]
+pub(crate) fn heal_shown(
+    roll: State<'_, roll::RollState>,
+    images: State<'_, Mutex<Images>>,
+    id: u64,
+    rev: u64,
+) -> Result<(), String> {
+    let heal = images
+        .lock()
+        .map_err(|e| e.to_string())?
+        .healed_provenance(id, rev);
+    match heal {
+        Some(heal) => roll.set_heal_seen(id, &heal),
+        None => Ok(()),
+    }
+}
+
+/// "Export anyway" for frames an export held back; the frontend then exports
+/// again.
+#[tauri::command]
+pub(crate) fn accept_held_heals(
+    roll: State<'_, roll::RollState>,
+    indices: Vec<usize>,
+    generation: u64,
+) -> Result<(), String> {
+    roll.accept_held(generation, &indices)
+}
+
 #[tauri::command]
 pub(crate) fn set_frame_strokes(
     roll: State<'_, roll::RollState>,

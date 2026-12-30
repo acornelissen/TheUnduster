@@ -58,6 +58,15 @@ pub struct Frame {
     /// shared roll folder never carries the operator's directory names.
     #[serde(default)]
     pub export_stamp: Option<SourceStamp>,
+    /// Hex provenance of the heal the operator last looked at, or chose to
+    /// export without looking. An export writes no other; see
+    /// `RollState::hold_unless_seen`.
+    #[serde(default)]
+    seen_heal: Option<String>,
+    /// The heal an export held back for the operator to look at. Runtime-only:
+    /// the next export after a restart finds out again.
+    #[serde(skip)]
+    held_heal: Option<String>,
     /// Registry id while the frame's pixels are activated. Runtime-only:
     /// a fresh process has no registry entries, so persisting this would
     /// point at nothing after restart.
@@ -106,6 +115,8 @@ impl Frame {
             redo_strokes: Vec::new(),
             export_provenance: None,
             export_stamp: None,
+            seen_heal: None,
+            held_heal: None,
             image_id: None,
             strokes_seq: 0,
         }
@@ -1256,6 +1267,77 @@ impl RollState {
         self.commit_sidecar(pending)
     }
 
+    /// Whether an export has to hold frame `index` back: `heal` is neither one
+    /// the operator has seen nor one that was exported before. Remembers it as
+    /// held if so. Asked after the heal, which leaves time to look.
+    pub fn hold_unless_seen(
+        &self,
+        generation: u64,
+        index: usize,
+        heal: &[u8; 32],
+    ) -> Result<bool, String> {
+        let mut guard = self.roll.lock().map_err(|e| e.to_string())?;
+        if self.generation() != generation {
+            return Err("roll changed before export; nothing written".to_string());
+        }
+        let roll = guard.as_mut().ok_or("no roll open")?;
+        let frame = roll
+            .frames
+            .get_mut(index)
+            .ok_or_else(|| format!("no frame {index}"))?;
+        let heal = Some(crate::export_commands::hex(heal));
+        let known = frame.seen_heal == heal || frame.export_provenance == heal;
+        frame.held_heal = if known { None } else { heal };
+        Ok(!known)
+    }
+
+    /// Records that the operator is looking at `heal` on the frame activated
+    /// as `image_id`. Nothing happens when no frame is.
+    pub fn set_heal_seen(&self, image_id: u64, heal: &[u8; 32]) -> Result<(), String> {
+        let mut guard = self.roll.lock().map_err(|e| e.to_string())?;
+        let Some(roll) = guard.as_mut() else {
+            return Ok(());
+        };
+        let Some(frame) = roll
+            .frames
+            .iter_mut()
+            .find(|f| f.image_id == Some(image_id))
+        else {
+            return Ok(());
+        };
+        let heal = Some(crate::export_commands::hex(heal));
+        frame.held_heal = None; // looked at, or no longer the current one
+        if frame.seen_heal == heal {
+            return Ok(());
+        }
+        frame.seen_heal = heal;
+        let pending = self.snapshot_sidecar(roll)?;
+        drop(guard); // the disk write below must not hold the roll lock
+        self.commit_sidecar(pending)
+    }
+
+    /// The operator exports the held heals of these frames without looking.
+    /// Only what was held counts: anything healed since is held again.
+    pub fn accept_held(&self, generation: u64, indices: &[usize]) -> Result<(), String> {
+        let mut guard = self.roll.lock().map_err(|e| e.to_string())?;
+        if self.generation() != generation {
+            return Ok(());
+        }
+        let roll = guard.as_mut().ok_or("no roll open")?;
+        for &index in indices {
+            let frame = roll
+                .frames
+                .get_mut(index)
+                .ok_or_else(|| format!("no frame {index}"))?;
+            if let Some(heal) = frame.held_heal.take() {
+                frame.seen_heal = Some(heal);
+            }
+        }
+        let pending = self.snapshot_sidecar(roll)?;
+        drop(guard); // the disk write below must not hold the roll lock
+        self.commit_sidecar(pending)
+    }
+
     pub fn dir(&self) -> Result<PathBuf, String> {
         let guard = self.roll.lock().map_err(|e| e.to_string())?;
         Ok(guard.as_ref().ok_or("no roll open")?.dir.clone())
@@ -1282,6 +1364,8 @@ impl RollState {
             frame.approved = false;
             frame.exported = false;
             frame.export_provenance = None;
+            frame.seen_heal = None;
+            frame.held_heal = None;
             frame.strokes = Vec::new();
             frame.redo_strokes = Vec::new();
         }
@@ -1386,6 +1470,49 @@ mod state_tests {
         assert_eq!(info.dir, dir_b.path().display().to_string());
         assert_eq!(state.dir().unwrap(), dir_b.path());
         assert_eq!(state.image_id(0).unwrap(), None);
+    }
+
+    #[test]
+    fn only_a_heal_somebody_saw_may_be_exported() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = opened_state(dir.path(), 2);
+        let gen = state.generation();
+        let held = |index, heal: u8| {
+            let gen = state.generation();
+            state.hold_unless_seen(gen, index, &[heal; 32]).unwrap()
+        };
+        state.set_image_id(gen, 0, 40).unwrap();
+
+        assert!(held(0, 1), "never looked at");
+        state.set_heal_seen(40, &[1; 32]).unwrap();
+        assert!(!held(0, 1));
+        assert!(held(0, 2), "healed anew since");
+
+        // Accepting covers what was held, not what comes after it.
+        state.accept_held(gen, &[0]).unwrap();
+        assert!(!held(0, 2));
+        assert!(held(0, 3));
+
+        // Having looked at a newer heal, the held one no longer matters.
+        state.set_heal_seen(40, &[4; 32]).unwrap();
+        state.accept_held(gen, &[0]).unwrap();
+        assert!(!held(0, 4));
+
+        // Frames exported before anything recorded who looked.
+        let shipped = Some(crate::export_commands::hex(&[5; 32]));
+        state.set_exported(gen, 1, shipped, None).unwrap();
+        assert!(!held(1, 5));
+
+        // Unknown images, old generations.
+        state.set_heal_seen(99, &[6; 32]).unwrap();
+        assert!(state.hold_unless_seen(gen + 1, 0, &[4; 32]).is_err());
+        state.accept_held(gen + 1, &[0]).unwrap();
+
+        // Remembered across a restart, gone with the other decisions.
+        state.open(dir.path()).unwrap();
+        assert!(!held(0, 4));
+        state.reset_decisions().unwrap();
+        assert!(held(0, 4));
     }
 
     #[test]
