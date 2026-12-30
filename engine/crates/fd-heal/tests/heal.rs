@@ -44,8 +44,12 @@ fn unmasked_pixels_are_bit_identical_after_heal() {
     let mut img = noisy_image(200, 160);
     let before = img.clone();
     let mask = blob_mask(200, 160, 100, 80, 12); // big blob -> inpaint tier
-    let mut inp =
-        Inpainter::load(&fixtures().join("tiny-inpaint.onnx"), fd_infer::Ep::Cpu).unwrap();
+    let mut inp = Inpainter::load(
+        ort::test_util::test_env(),
+        &fixtures().join("tiny-inpaint.onnx"),
+        fd_infer::Ep::Cpu,
+    )
+    .unwrap();
     let report = heal(&mut img, &mask, Some(&mut inp)).unwrap();
     assert_eq!(report.defects, 1);
     assert_eq!(report.inpainted, 1);
@@ -71,8 +75,12 @@ fn unmasked_pixels_are_bit_identical_after_heal() {
 fn tiny_defects_are_filled_without_the_model() {
     let mut img = noisy_image(64, 64);
     let mask = blob_mask(64, 64, 32, 32, 2);
-    let mut inp =
-        Inpainter::load(&fixtures().join("tiny-inpaint.onnx"), fd_infer::Ep::Cpu).unwrap();
+    let mut inp = Inpainter::load(
+        ort::test_util::test_env(),
+        &fixtures().join("tiny-inpaint.onnx"),
+        fd_infer::Ep::Cpu,
+    )
+    .unwrap();
     let report = heal(&mut img, &mask, Some(&mut inp)).unwrap();
     assert_eq!(inp.calls(), 0);
     assert_eq!(report.tiny, 1);
@@ -106,8 +114,12 @@ fn healed_region_carries_grain() {
     // texture so the filled region is not flat
     let mut img = noisy_image(200, 160);
     let mask = blob_mask(200, 160, 100, 80, 12);
-    let mut inp =
-        Inpainter::load(&fixtures().join("tiny-inpaint.onnx"), fd_infer::Ep::Cpu).unwrap();
+    let mut inp = Inpainter::load(
+        ort::test_util::test_env(),
+        &fixtures().join("tiny-inpaint.onnx"),
+        fd_infer::Ep::Cpu,
+    )
+    .unwrap();
     heal(&mut img, &mask, Some(&mut inp)).unwrap();
     let PixelData::U16(v) = &img.data else {
         panic!()
@@ -144,8 +156,12 @@ fn edge_hugging_inpaint_defect_does_not_panic() {
             mask[y * 100 + x] = true;
         }
     }
-    let mut inpainter = Inpainter::load(&fixtures().join("tiny-inpaint.onnx"), fd_infer::Ep::Cpu)
-        .expect("fixture inpainter loads");
+    let mut inpainter = Inpainter::load(
+        ort::test_util::test_env(),
+        &fixtures().join("tiny-inpaint.onnx"),
+        fd_infer::Ep::Cpu,
+    )
+    .expect("fixture inpainter loads");
     let report = heal(&mut img, &mask, Some(&mut inpainter)).expect("heal succeeds");
     assert_eq!(report.inpainted, 1);
     // bit-exactness outside the mask still holds
@@ -174,8 +190,12 @@ fn full_width_defect_is_filled_to_both_edges() {
             mask[y * 100 + x] = true;
         }
     }
-    let mut inpainter = Inpainter::load(&fixtures().join("tiny-inpaint.onnx"), fd_infer::Ep::Cpu)
-        .expect("fixture inpainter loads");
+    let mut inpainter = Inpainter::load(
+        ort::test_util::test_env(),
+        &fixtures().join("tiny-inpaint.onnx"),
+        fd_infer::Ep::Cpu,
+    )
+    .expect("fixture inpainter loads");
     heal(&mut img, &mask, Some(&mut inpainter)).expect("heal succeeds");
     let after = img.to_f32();
     let untouched = (0..100 * 50)

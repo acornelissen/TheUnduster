@@ -23,8 +23,9 @@ const TILE: usize = CROP * 2 + 4; // with a gap
 fn main() {
     let mut args = std::env::args().skip(1);
     let sheet_path = args.next().expect("usage: heal_bench <sheet.png> [model]");
+    let env = fd_infer::environment().expect("ONNX Runtime starts");
     let mut inpainter = args.next().map(|model| {
-        Inpainter::load(Path::new(&model), fd_infer::Ep::Cpu).expect("the model loads")
+        Inpainter::load(&env, Path::new(&model), fd_infer::Ep::Cpu).expect("the model loads")
     });
 
     let (cols, rows) = (GRAINS.len() * 3, SCENES.len() * SHAPES.len());

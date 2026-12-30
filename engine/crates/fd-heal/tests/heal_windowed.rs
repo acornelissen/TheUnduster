@@ -30,6 +30,7 @@ fn noisy_image(width: u32, height: u32) -> ImageBuf {
 
 fn fixed_inpainter() -> Inpainter {
     Inpainter::load(
+        ort::test_util::test_env(),
         &fixtures().join("tiny-inpaint-fixed.onnx"),
         fd_infer::Ep::Cpu,
     )

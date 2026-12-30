@@ -8,12 +8,18 @@ use std::path::Path;
 
 use fd_io::ImageBuf;
 use ndarray::Array4;
+use ort::ep;
+use ort::session::builder::GraphOptimizationLevel;
 use ort::session::Session;
+use ort::value::ValueType;
+
+mod session;
+pub use session::{environment, session_builder, Environment};
 
 pub const TILE: usize = 512;
 pub const OVERLAP: usize = 64;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ep {
     Cpu,
     CoreML,
@@ -109,44 +115,56 @@ fn tile_start_count(len: usize, stride: usize) -> usize {
     n
 }
 
+/// Names of the input dimensions the model leaves open, paired with the only
+/// sizes the tiler ever sends: one tile per run, TILE x TILE.
+fn open_dimensions(input: &ValueType) -> Vec<(String, i64)> {
+    let ValueType::Tensor {
+        shape,
+        dimension_symbols,
+        ..
+    } = input
+    else {
+        return Vec::new();
+    };
+    let tile = [Some(1), None, Some(TILE as i64), Some(TILE as i64)];
+    shape
+        .iter()
+        .zip(dimension_symbols.iter())
+        .zip(tile)
+        .filter(|((&dim, name), _)| dim < 0 && !name.is_empty())
+        .filter_map(|((_, name), size)| Some((name.to_string(), size?)))
+        .collect()
+}
+
 impl Detector {
-    pub fn load(path: &Path, ep: Ep) -> Result<Detector, InferError> {
+    /// Loads the model onto `ep`, or fails: asking for CoreML never returns a
+    /// detector that quietly runs on the CPU. Falling back is the caller's
+    /// decision, and the error says why it is needed.
+    ///
+    /// `coreml_cache` is where CoreML keeps its compiled copy of the model;
+    /// without it the model is compiled again on every load. The directory
+    /// must belong to this exact model file, because ONNX Runtime does not
+    /// notice when a cached model has changed weights.
+    pub fn load(
+        env: &Environment,
+        path: &Path,
+        ep: Ep,
+        coreml_cache: Option<&Path>,
+    ) -> Result<Detector, InferError> {
         let mk_err = |reason: String| InferError::Load {
             path: path.display().to_string(),
             reason,
         };
-        let mut builder = Session::builder().map_err(|e| mk_err(e.to_string()))?;
-        // The session lives for the whole app run and serves hundreds of
-        // same-shaped tile inferences per scanned frame. The default CPU
-        // arena retains its high-water mark for the session's lifetime, so
-        // run without an arena and without memory-pattern preallocation:
-        // measured neutral on single-frame speed and peak (35.6s vs 36.7s,
-        // ~10 GB transient either way on 168MP), but freed pages return to
-        // the OS between frames instead of accruing in a long-lived arena.
-        builder = builder
-            .with_memory_pattern(false)
-            .map_err(|e| mk_err(e.to_string()))?;
-        let cpu_no_arena = ort::memory::MemoryInfo::new(
-            ort::memory::AllocationDevice::CPU,
-            0,
-            ort::memory::AllocatorType::Device,
-            ort::memory::MemoryType::Default,
-        )
-        .map_err(|e| mk_err(e.to_string()))?;
-        builder = builder
-            .with_allocator(cpu_no_arena)
-            .map_err(|e| mk_err(e.to_string()))?;
-        if let Ep::CoreML = ep {
-            builder = builder
-                .with_execution_providers([
-                    ort::execution_providers::CoreMLExecutionProvider::default().build(),
-                ])
-                .map_err(|e| mk_err(e.to_string()))?;
-        }
-        let session = builder
+
+        // Read the input's shape first: its open dimensions have to be fixed
+        // while the real session is being built.
+        let probe = session_builder(env)
+            .map_err(mk_err)?
+            .with_optimization_level(GraphOptimizationLevel::Disable)
+            .map_err(|e| mk_err(e.to_string()))?
             .commit_from_file(path)
             .map_err(|e| mk_err(e.to_string()))?;
-        let input = &session.inputs()[0];
+        let input = &probe.inputs()[0];
         let input_name = input.name().to_string();
         let in_ch = match input.dtype().tensor_shape() {
             Some(dims) if dims.len() == 4 => match dims[1] {
@@ -156,6 +174,54 @@ impl Detector {
             },
             _ => 1, // dynamic or unusual: assume grey, the safer default for our models
         };
+
+        let mut builder = session_builder(env).map_err(mk_err)?;
+        for (name, size) in open_dimensions(input.dtype()) {
+            builder = builder
+                .with_dimension_override(name, size)
+                .map_err(|e| mk_err(e.to_string()))?;
+        }
+        // The session lives for the whole app run and serves hundreds of
+        // same-shaped tile inferences per scanned frame. The default CPU
+        // arena retains its high-water mark for the session's lifetime, so
+        // run without an arena and without memory-pattern preallocation:
+        // measured neutral on speed and peak, but freed pages return to the
+        // OS between frames instead of accruing in a long-lived arena.
+        builder = builder
+            .with_memory_pattern(false)
+            .map_err(|e| mk_err(e.to_string()))?
+            .with_execution_providers([ep::CPU::default().with_arena_allocator(false).build()])
+            .map_err(|e| mk_err(e.to_string()))?;
+        if ep == Ep::CoreML {
+            // MLProgram, not the default NeuralNetwork format: that one is a
+            // little faster but its probabilities drift from the CPU's by a
+            // few hundredths, where MLProgram agrees to about 1e-5.
+            let mut coreml = ep::CoreML::default()
+                .with_model_format(ep::coreml::ModelFormat::MLProgram)
+                .with_compute_units(ep::coreml::ComputeUnits::CPUAndGPU)
+                .with_static_input_shapes(true);
+            if let Some(dir) = coreml_cache.and_then(Path::to_str) {
+                coreml = coreml.with_model_cache_dir(dir);
+            }
+            builder = builder
+                .with_config_entry(session::RECORD_ASSIGNMENT, "1")
+                .map_err(|e| mk_err(e.to_string()))?
+                .with_execution_providers([coreml.build().error_on_failure()])
+                .map_err(|e| mk_err(e.to_string()))?;
+        }
+        let session = builder
+            .commit_from_file(path)
+            .map_err(|e| mk_err(e.to_string()))?;
+        if ep == Ep::CoreML {
+            // A stray unsupported node is fine. A model mostly on the CPU is
+            // slower than one entirely on it.
+            let (coreml, total) = session::coreml_share(&session).map_err(mk_err)?;
+            if coreml * 2 <= total {
+                return Err(mk_err(format!(
+                    "CoreML can run only {coreml} of the model's {total} nodes"
+                )));
+            }
+        }
         Ok(Detector {
             session,
             input_name,

@@ -1,10 +1,19 @@
 use std::ops::ControlFlow;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use fd_infer::{Detector, Ep};
+use fd_infer::{Detector, Environment, Ep};
 use fd_io::ImageBuf;
+
+/// What the loaded detector runs on, for the UI to show.
+#[derive(serde::Serialize, Clone, Debug, PartialEq)]
+pub struct DetectorProvider {
+    /// "CoreML" or "CPU".
+    pub name: &'static str,
+    /// Why CoreML is not in use. `None` when it is.
+    pub fallback_reason: Option<String>,
+}
 
 /// Loaded model together with its file SHA-256.
 #[cfg_attr(not(test), allow(dead_code))]
@@ -17,6 +26,7 @@ struct LoadedDetector {
 /// spawn_blocking closure (which needs 'static).
 #[derive(Clone)]
 pub struct DetectorState {
+    env: Environment,
     model: Arc<Mutex<Option<LoadedDetector>>>,
     /// The loaded model's file hash, mirrored out of `model` into its own
     /// briefly-held lock so `hash()` never waits on `model`. Detection holds
@@ -26,31 +36,103 @@ pub struct DetectorState {
     /// same defect fixed for the inpainter (TheUnduster-2jv). Written only at
     /// load, so this lock is never held long enough to contend.
     hash: Arc<Mutex<Option<[u8; 32]>>>,
+    /// Set together with `hash`, and separate from `model` for the same
+    /// reason.
+    provider: Arc<Mutex<Option<DetectorProvider>>>,
+    /// Folder that holds one compiled CoreML copy per model. `None` compiles
+    /// the model again on every load.
+    coreml_cache_root: Arc<Mutex<Option<PathBuf>>>,
 }
 
+#[cfg(test)]
 impl Default for DetectorState {
     fn default() -> Self {
-        DetectorState {
-            model: Arc::new(Mutex::new(None)),
-            hash: Arc::new(Mutex::new(None)),
-        }
+        DetectorState::new(test_env())
     }
 }
 
+/// The one environment a test process may have, shared by all its tests.
+#[cfg(test)]
+pub(crate) fn test_env() -> Environment {
+    static ENV: std::sync::OnceLock<Environment> = std::sync::OnceLock::new();
+    ENV.get_or_init(|| fd_infer::environment().unwrap()).clone()
+}
+
 impl DetectorState {
+    pub fn new(env: Environment) -> Self {
+        DetectorState {
+            env,
+            model: Arc::new(Mutex::new(None)),
+            hash: Arc::new(Mutex::new(None)),
+            provider: Arc::new(Mutex::new(None)),
+            coreml_cache_root: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// Only known once the app is set up, which is after the state exists.
+    pub fn set_coreml_cache_root(&self, root: PathBuf) {
+        if let Ok(mut guard) = self.coreml_cache_root.lock() {
+            *guard = Some(root);
+        }
+    }
+
+    /// Loads on CoreML, or says why that is not possible. A cache problem is
+    /// never the reason: it only costs a compile.
+    fn load_coreml(&self, path: &Path, hash: &[u8; 32]) -> Result<Detector, String> {
+        let load = |cache: Option<&Path>| {
+            Detector::load(&self.env, path, Ep::CoreML, cache).map_err(|e| e.to_string())
+        };
+        let root = self
+            .coreml_cache_root
+            .lock()
+            .map_err(|e| e.to_string())?
+            .clone();
+        let Some(root) = root else {
+            return load(None);
+        };
+        // One folder per model file: ONNX Runtime reuses a cached model even
+        // when the file it came from has been replaced.
+        let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+        let cache = root.join(hex);
+        load(Some(&cache)).or_else(|_| {
+            // A quit halfway through compiling leaves a cache that fails every
+            // later load. Clear it, so the next launch builds a new one.
+            let _ = std::fs::remove_dir_all(&cache);
+            load(None)
+        })
+    }
+
     pub fn load(&self, path: &Path) -> Result<(), String> {
-        // CoreML first: on Apple Silicon it detects a 168MP frame in ~9s at
-        // ~2.9 GB peak versus ~36s at 11+ GB on the CPU EP (which was
-        // enough, stacked with a decoded roll frame, to get the app
-        // memory-killed). Thresholded output measured identical on a real
-        // scan; formal benchmark tracked separately (TheUnduster-3uz).
-        let det = Detector::load(path, Ep::CoreML)
-            .or_else(|_| Detector::load(path, Ep::Cpu))
-            .map_err(|e| e.to_string())?;
         // Hashes the file as loaded; assumes nothing else in the models dir
         // writes concurrently (TOCTOU note -- the app is the only writer in
         // practice, via `models::download_inpaint_model`'s atomic rename).
-        let hash = crate::models::file_sha256(path)?;
+        let hash = crate::models::file_sha256(path)
+            .map_err(|e| format!("cannot load model {}: {e}", path.display()))?;
+        // CoreML first: on Apple Silicon it detects a 168MP frame in ~9s at
+        // ~2.9 GB peak versus ~36s at 11+ GB on the CPU EP (which was
+        // enough, stacked with a decoded roll frame, to get the app
+        // memory-killed). Per tile, tests/tile_speed.rs in fd-infer measures
+        // both.
+        let (det, provider) = match self.load_coreml(path, &hash) {
+            Ok(det) => (
+                det,
+                DetectorProvider {
+                    name: "CoreML",
+                    fallback_reason: None,
+                },
+            ),
+            Err(reason) => (
+                Detector::load(&self.env, path, Ep::Cpu, None).map_err(|e| e.to_string())?,
+                DetectorProvider {
+                    name: "CPU",
+                    fallback_reason: Some(reason),
+                },
+            ),
+        };
+        if let Some(reason) = &provider.fallback_reason {
+            eprintln!("[models] detector runs on the CPU: {reason}");
+        }
+        *self.provider.lock().map_err(|e| e.to_string())? = Some(provider);
         // Mirror the hash before taking `model`, matching the inpainter: the
         // standalone `hash()` read stays cheap and current.
         *self.hash.lock().map_err(|e| e.to_string())? = Some(hash);
@@ -140,6 +222,14 @@ impl DetectorState {
     pub fn hash(&self) -> Option<[u8; 32]> {
         *self.hash.lock().ok()?
     }
+
+    /// What the loaded detector runs on, or `None` when none is loaded. Never
+    /// waits on a running detect. No production caller yet: the status bar is
+    /// meant to show it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn provider(&self) -> Option<DetectorProvider> {
+        self.provider.lock().ok()?.clone()
+    }
 }
 
 /// Loaded inpainting model together with its file SHA-256.
@@ -153,6 +243,7 @@ struct LoadedInpainter {
 /// DetectorState. None means heal_frame falls back to classical fill only.
 #[derive(Clone)]
 pub struct InpainterState {
+    env: Environment,
     inner: Arc<Mutex<Option<LoadedInpainter>>>,
     /// Set by `load_fixture` and cleared by `load`. This is the fixture-ness
     /// detection seam: the debug-build autoload in `lib.rs` is the one place
@@ -179,18 +270,24 @@ pub struct InpainterState {
     hash: Arc<Mutex<Option<[u8; 32]>>>,
 }
 
+#[cfg(test)]
 impl Default for InpainterState {
     fn default() -> Self {
+        InpainterState::new(test_env())
+    }
+}
+
+impl InpainterState {
+    pub fn new(env: Environment) -> Self {
         InpainterState {
+            env,
             inner: Arc::new(Mutex::new(None)),
             fixture: Arc::new(AtomicBool::new(false)),
             load_error: Arc::new(Mutex::new(None)),
             hash: Arc::new(Mutex::new(None)),
         }
     }
-}
 
-impl InpainterState {
     pub fn load(&self, path: &Path) -> Result<(), String> {
         self.load_internal(path)?;
         self.fixture.store(false, Ordering::SeqCst);
@@ -216,7 +313,8 @@ impl InpainterState {
         // ~3x SLOWER than CPU (4.0s vs 1.3s per 512px window), and diverges
         // up to ~44/255 inside the healed region. Do not "upgrade" this to
         // CoreML-first like the detector without re-measuring.
-        let inp = fd_heal::Inpainter::load(path, fd_infer::Ep::Cpu).map_err(|e| e.to_string())?;
+        let inp = fd_heal::Inpainter::load(&self.env, path, fd_infer::Ep::Cpu)
+            .map_err(|e| e.to_string())?;
         let hash = crate::models::file_sha256(path)?;
         // Mirror the hash into its own lock BEFORE taking `inner`, so a
         // standalone `hash()` read is never even briefly stale against the
@@ -425,6 +523,83 @@ mod tests {
             .detect_hashed_with_progress(&img, &mut |_, _| ControlFlow::Continue(()))
             .unwrap_err()
             .contains("no detector"));
+    }
+
+    /// CoreML is macOS-only and a virtual machine may not offer it, so the
+    /// tests that need it running return early without it.
+    fn runs_on_coreml(state: &DetectorState) -> bool {
+        let provider = state.provider().expect("a detector is loaded");
+        if provider.fallback_reason.is_some() {
+            eprintln!("CoreML unavailable, skipping: {provider:?}");
+        }
+        provider.name == "CoreML"
+    }
+
+    #[test]
+    fn a_model_coreml_cannot_run_falls_back_to_the_cpu_and_says_why() {
+        let state = DetectorState::default();
+        assert_eq!(state.provider(), None);
+        state
+            .load(&fixture().with_file_name("cpu-only-detector.onnx"))
+            .unwrap();
+        let provider = state.provider().unwrap();
+        assert_eq!(provider.name, "CPU");
+        assert!(provider.fallback_reason.unwrap().contains("CoreML"));
+        // A later load that does get CoreML clears the reason.
+        state.load(&fixture()).unwrap();
+        if runs_on_coreml(&state) {
+            assert_eq!(state.provider().unwrap().fallback_reason, None);
+        }
+    }
+
+    #[test]
+    fn the_compiled_model_is_cached_per_model_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = DetectorState::default();
+        state.set_coreml_cache_root(dir.path().join("coreml"));
+        state.load(&fixture()).unwrap();
+        if !runs_on_coreml(&state) {
+            return;
+        }
+        let hex: String = state
+            .hash()
+            .unwrap()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let cached = dir.path().join("coreml").join(hex);
+        assert!(std::fs::read_dir(&cached).unwrap().next().is_some());
+    }
+
+    #[test]
+    fn a_damaged_coreml_cache_does_not_push_the_detector_onto_the_cpu() {
+        fn remove_model_programs(dir: &Path) -> usize {
+            let mut removed = 0;
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    removed += remove_model_programs(&path);
+                } else if path.ends_with("model.mil") {
+                    std::fs::remove_file(&path).unwrap();
+                    removed += 1;
+                }
+            }
+            removed
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = DetectorState::default();
+        state.set_coreml_cache_root(dir.path().to_path_buf());
+        state.load(&fixture()).unwrap();
+        if !runs_on_coreml(&state) {
+            return;
+        }
+        assert!(remove_model_programs(dir.path()) > 0);
+        state.load(&fixture()).unwrap();
+        assert_eq!(state.provider().unwrap().name, "CoreML");
+        // The damaged copy is gone, so the next load caches a good one.
+        state.load(&fixture()).unwrap();
+        assert!(remove_model_programs(dir.path()) > 0);
     }
 
     #[test]

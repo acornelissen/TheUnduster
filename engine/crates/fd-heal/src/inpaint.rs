@@ -22,11 +22,15 @@ pub struct Inpainter {
 }
 
 impl Inpainter {
-    pub fn load(path: &Path, _ep: fd_infer::Ep) -> Result<Inpainter, HealError> {
-        // CoreML wiring mirrors fd_infer::Detector::load; CPU is fine for the
-        // fixture-scale tests and CI.
-        let session = Session::builder()
-            .map_err(|e| HealError::Model(e.to_string()))?
+    /// Always runs on the CPU, whatever `_ep` says: LaMa is slower and less
+    /// exact on CoreML (measurements at `InpainterState::load_internal`).
+    pub fn load(
+        env: &fd_infer::Environment,
+        path: &Path,
+        _ep: fd_infer::Ep,
+    ) -> Result<Inpainter, HealError> {
+        let session = fd_infer::session_builder(env)
+            .map_err(HealError::Model)?
             .commit_from_file(path)
             .map_err(|e| HealError::Model(e.to_string()))?;
 

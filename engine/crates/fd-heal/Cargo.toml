@@ -11,5 +11,7 @@ workspace = true
 fd-io = { path = "../fd-io" }
 fd-infer = { path = "../fd-infer" }
 thiserror.workspace = true
-ort = { version = "2.0.0-rc.10", features = ["coreml"] }
+# Exact: release candidates break API between versions, and fd-infer and fd-heal
+# must agree because they share one Environment.
+ort = { version = "=2.0.0-rc.15", features = ["coreml"] }
 ndarray = "0.17"

@@ -165,12 +165,13 @@ fn build_menu(handle: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<taur
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let env = fd_infer::environment().expect("error while starting ONNX Runtime");
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Mutex::new(Images::default()))
-        .manage(detect::DetectorState::default())
+        .manage(detect::DetectorState::new(env.clone()))
         .manage(DetectorLoadError::default())
-        .manage(detect::InpainterState::default())
+        .manage(detect::InpainterState::new(env))
         .manage(roll::RollState::default())
         .manage(jobs::JobQueue::default())
         .manage(models::ModelDownloadState::default())
@@ -229,6 +230,10 @@ pub fn run() {
             protocol::tile_response(&images, &roll.roll, request.uri().path())
         })
         .setup(|app| {
+            if let Ok(dir) = app.path().app_cache_dir() {
+                app.state::<detect::DetectorState>()
+                    .set_coreml_cache_root(dir.join("coreml"));
+            }
             #[cfg(debug_assertions)]
             {
                 // Prefer the trained demo model; the random-weight tiny

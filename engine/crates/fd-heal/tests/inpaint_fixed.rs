@@ -9,6 +9,7 @@ fn fixtures() -> PathBuf {
 #[test]
 fn fixed_contract_is_detected_and_output_unscaled() {
     let mut inp = Inpainter::load(
+        ort::test_util::test_env(),
         &fixtures().join("tiny-inpaint-fixed.onnx"),
         fd_infer::Ep::Cpu,
     )
@@ -38,6 +39,7 @@ fn fixed_contract_is_detected_and_output_unscaled() {
 #[test]
 fn fixed_contract_rejects_wrong_crop_size() {
     let mut inp = Inpainter::load(
+        ort::test_util::test_env(),
         &fixtures().join("tiny-inpaint-fixed.onnx"),
         fd_infer::Ep::Cpu,
     )
@@ -53,8 +55,12 @@ fn fixed_contract_rejects_wrong_crop_size() {
 
 #[test]
 fn dynamic_contract_unchanged() {
-    let mut inp = Inpainter::load(&fixtures().join("tiny-inpaint.onnx"), fd_infer::Ep::Cpu)
-        .expect("dynamic fixture loads");
+    let mut inp = Inpainter::load(
+        ort::test_util::test_env(),
+        &fixtures().join("tiny-inpaint.onnx"),
+        fd_infer::Ep::Cpu,
+    )
+    .expect("dynamic fixture loads");
     assert_eq!(inp.window_size(), None);
     let planes = [
         vec![0.5f32; 24 * 16],

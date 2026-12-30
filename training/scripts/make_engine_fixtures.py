@@ -112,6 +112,27 @@ def make_fixed_inpaint_fixture(path: Path, size: int = 64) -> None:
     append_output_scale(path, 255.0)
 
 
+def make_cpu_only_fixture(path: Path) -> None:
+    """A detector made of one operator CoreML does not support.
+
+    CoreML accepts the session and then declines the node, so this stands in
+    for any model that would silently run on the CPU.
+    """
+    dims = [1, 1, "h", "w"]
+    tensor = onnx.helper.make_tensor_value_info
+    graph = onnx.helper.make_graph(
+        [onnx.helper.make_node("Shrink", ["image"], ["logits"], lambd=0.0, bias=0.0)],
+        "cpu_only_detector",
+        [tensor("image", onnx.TensorProto.FLOAT, dims)],
+        [tensor("logits", onnx.TensorProto.FLOAT, dims)],
+    )
+    model = onnx.helper.make_model(
+        graph, ir_version=10, opset_imports=[onnx.helper.make_opsetid("", 17)]
+    )
+    onnx.checker.check_model(model)
+    onnx.save(model, str(path))
+
+
 def embed_weights(path: Path) -> None:
     """The dynamo exporter writes weights to a .data sidecar; fixtures must
     be single self-contained files, so re-save with embedded tensors."""
@@ -141,6 +162,7 @@ def main() -> None:
     embed_weights(OUT / "tiny-detector.onnx")
     embed_weights(OUT / "tiny-inpaint.onnx")
     make_fixed_inpaint_fixture(OUT / "tiny-inpaint-fixed.onnx")
+    make_cpu_only_fixture(OUT / "cpu-only-detector.onnx")
     make_parity()
     for f in sorted(OUT.iterdir()):
         print(f"{f.name}: {f.stat().st_size} bytes")

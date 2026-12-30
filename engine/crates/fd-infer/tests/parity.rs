@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use fd_infer::{Detector, Ep};
 use fd_io::{ImageBuf, PixelData};
+use ort::test_util::test_env;
 
 fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures")
@@ -38,7 +39,13 @@ fn load_parity_input() -> (ImageBuf, u32, u32, f32) {
 #[test]
 fn probabilities_match_python_reference() {
     let (img, w, h, tol) = load_parity_input();
-    let mut det = Detector::load(&fixtures().join("tiny-detector.onnx"), Ep::Cpu).unwrap();
+    let mut det = Detector::load(
+        test_env(),
+        &fixtures().join("tiny-detector.onnx"),
+        Ep::Cpu,
+        None,
+    )
+    .unwrap();
     let probs = det.probabilities(&img).unwrap();
     assert_eq!(probs.len(), (w * h) as usize);
 
@@ -58,45 +65,37 @@ fn probabilities_match_python_reference() {
     );
 }
 
-/// Detector::load cannot report a missing CoreML EP: by default ort only logs
-/// a failed registration and runs the session on the CPU, which would leave
-/// the parity test below comparing CPU with CPU. Ask ort for the error.
-#[cfg(target_os = "macos")]
-fn coreml_registers() -> Result<(), String> {
-    ort::session::Session::builder()
-        .map_err(|e| e.to_string())?
-        .with_execution_providers(
-            [ort::execution_providers::CoreMLExecutionProvider::default()
-                .build()
-                .error_on_failure()],
-        )
-        .map(|_| ())
-        .map_err(|e| e.to_string())
-}
-
 /// The app loads the detector CoreML-first with a CPU fallback (see
 /// DetectorState::load), so its scans run on the CoreML EP while the parity
 /// guarantee above is only proven for CPU. This asserts the EP swap the app
 /// actually ships does not move the result: CoreML must match the CPU EP
 /// within tolerance on the raw probabilities, and produce a bit-identical
 /// thresholded mask -- the mask is what every downstream stage consumes.
+/// The demo detector is there for its real U-Net operators (pooling,
+/// transposed convolution, skip connections).
 /// macOS-only: the CoreML EP does not exist on other targets.
 #[cfg(target_os = "macos")]
 #[test]
 fn coreml_matches_the_cpu_ep() {
-    let (img, w, h, _tol) = load_parity_input();
-    let model = fixtures().join("tiny-detector.onnx");
+    for model in ["tiny-detector.onnx", "demo-detector.onnx"] {
+        assert_coreml_matches_cpu(&fixtures().join(model));
+    }
+}
 
-    let mut cpu = Detector::load(&model, Ep::Cpu).unwrap();
+#[cfg(target_os = "macos")]
+fn assert_coreml_matches_cpu(model: &std::path::Path) {
+    let (img, w, h, _tol) = load_parity_input();
+
+    let mut cpu = Detector::load(test_env(), model, Ep::Cpu, None).unwrap();
     let cpu_probs = cpu.probabilities(&img).unwrap();
 
     // The app tolerates a CoreML load failure by falling back to CPU; a test
     // machine without a usable CoreML EP has nothing to compare, so skip
     // rather than fail (the CPU parity test above still covers correctness).
     // CI looks for the "max prob diff" line below to tell a skip from a pass.
-    let loaded = coreml_registers()
-        .and_then(|()| Detector::load(&model, Ep::CoreML).map_err(|e| e.to_string()));
-    let mut ml = match loaded {
+    // A successful load proves CoreML took the model: Detector::load refuses
+    // to return a CoreML detector that runs on the CPU.
+    let mut ml = match Detector::load(test_env(), model, Ep::CoreML, None) {
         Ok(ml) => ml,
         Err(reason) => {
             eprintln!("CoreML EP unavailable, skipping parity check: {reason}");
@@ -110,7 +109,10 @@ fn coreml_matches_the_cpu_ep() {
     for (a, b) in cpu_probs.iter().zip(ml_probs.iter()) {
         max_diff = max_diff.max((a - b).abs());
     }
-    eprintln!("CoreML-vs-CPU max prob diff: {max_diff}");
+    eprintln!(
+        "CoreML-vs-CPU max prob diff: {max_diff} ({})",
+        model.file_name().unwrap().to_string_lossy()
+    );
 
     // Thresholded parity is the operational contract: the mask, not the raw
     // probability, is what tiling/healing consume.
@@ -125,8 +127,7 @@ fn coreml_matches_the_cpu_ep() {
 
     // Raw-probability tolerance: EP arithmetic differs, so this is looser than
     // the Python-reference tolerance, but still tight enough to catch a real
-    // regression. The measured deviation on this fixture is ~9e-8 (pure fp
-    // noise -- the tiny model runs near-identically on both EPs), so 0.01
+    // regression. The measured deviation is at most ~4e-6 (fp noise), so 0.01
     // leaves wide margin while still failing on any material divergence.
     const COREML_CPU_TOL: f32 = 0.01;
     assert!(
@@ -135,10 +136,32 @@ fn coreml_matches_the_cpu_ep() {
     );
 }
 
+/// A model CoreML declines must come back as an error, not as a detector that
+/// claims CoreML and runs on the CPU.
+#[cfg(target_os = "macos")]
+#[test]
+fn coreml_load_refuses_a_model_that_would_run_on_the_cpu() {
+    let model = fixtures().join("cpu-only-detector.onnx");
+    assert!(Detector::load(test_env(), &model, Ep::Cpu, None).is_ok());
+    let Err(err) = Detector::load(test_env(), &model, Ep::CoreML, None) else {
+        panic!("loaded on CoreML although it runs none of the model");
+    };
+    assert!(
+        err.to_string().contains("0 of the model's 1 nodes"),
+        "{err}"
+    );
+}
+
 #[test]
 fn mask_thresholds_probabilities() {
     let (img, ..) = load_parity_input();
-    let mut det = Detector::load(&fixtures().join("tiny-detector.onnx"), Ep::Cpu).unwrap();
+    let mut det = Detector::load(
+        test_env(),
+        &fixtures().join("tiny-detector.onnx"),
+        Ep::Cpu,
+        None,
+    )
+    .unwrap();
     let probs = det.probabilities(&img).unwrap();
     let mask = det.mask(&img, 0.5).unwrap();
     for (p, m) in probs.iter().zip(mask.iter()) {
@@ -159,7 +182,13 @@ fn progress_callback_fires_once_per_tile_with_monotonic_done() {
         icc: None,
         exif: None,
     };
-    let mut det = Detector::load(&fixtures().join("tiny-detector.onnx"), Ep::Cpu).unwrap();
+    let mut det = Detector::load(
+        test_env(),
+        &fixtures().join("tiny-detector.onnx"),
+        Ep::Cpu,
+        None,
+    )
+    .unwrap();
     let mut calls: Vec<(usize, usize)> = Vec::new();
     let probs = det
         .probabilities_with_progress(&img, &mut |done, total| {
@@ -183,7 +212,13 @@ fn probabilities_without_progress_matches_the_progress_variant() {
     // The no-op-callback wrapper (`probabilities`) must produce bit-identical
     // output to the progress-tracking variant it delegates to.
     let (img, ..) = load_parity_input();
-    let mut det = Detector::load(&fixtures().join("tiny-detector.onnx"), Ep::Cpu).unwrap();
+    let mut det = Detector::load(
+        test_env(),
+        &fixtures().join("tiny-detector.onnx"),
+        Ep::Cpu,
+        None,
+    )
+    .unwrap();
     let via_wrapper = det.probabilities(&img).unwrap();
     let via_progress = det
         .probabilities_with_progress(&img, &mut |_, _| ControlFlow::Continue(()))
@@ -204,7 +239,13 @@ fn break_from_progress_cancels_the_detect() {
         icc: None,
         exif: None,
     };
-    let mut det = Detector::load(&fixtures().join("tiny-detector.onnx"), Ep::Cpu).unwrap();
+    let mut det = Detector::load(
+        test_env(),
+        &fixtures().join("tiny-detector.onnx"),
+        Ep::Cpu,
+        None,
+    )
+    .unwrap();
     let mut calls = 0usize;
     let err = det
         .probabilities_with_progress(&img, &mut |_, _| {
@@ -229,7 +270,13 @@ fn rgb_input_to_gray_model_is_adapted() {
         icc: None,
         exif: None,
     };
-    let mut det = Detector::load(&fixtures().join("tiny-detector.onnx"), Ep::Cpu).unwrap();
+    let mut det = Detector::load(
+        test_env(),
+        &fixtures().join("tiny-detector.onnx"),
+        Ep::Cpu,
+        None,
+    )
+    .unwrap();
     let probs = det.probabilities(&img).unwrap();
     assert_eq!(probs.len(), 100 * 80);
 }

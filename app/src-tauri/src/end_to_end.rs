@@ -225,8 +225,12 @@ impl Session {
         let (w, h) = (original.width, original.height);
         let mask = masks::compose_heal_mask(detected, w, h, 2, strokes).unwrap();
         let mut expected = original.clone();
-        let mut inpainter =
-            fd_heal::Inpainter::load(&fixture("tiny-inpaint.onnx"), fd_infer::Ep::Cpu).unwrap();
+        let mut inpainter = fd_heal::Inpainter::load(
+            &detect::test_env(),
+            &fixture("tiny-inpaint.onnx"),
+            fd_infer::Ep::Cpu,
+        )
+        .unwrap();
         fd_heal::heal(&mut expected, &mask, Some(&mut inpainter)).unwrap();
 
         let exported = fd_io::decode(&self.out.path().join(name)).unwrap();
