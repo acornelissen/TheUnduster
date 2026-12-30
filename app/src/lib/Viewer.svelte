@@ -3,6 +3,7 @@
   import Icon from "./Icon.svelte";
   import { ipc, type Bbox, type ImageInfo, type Mark, type MarkFilter, type MarkList } from "./ipc";
   import { describeMark, sameFilter } from "./marks";
+  import { groupMarks, GROUP_RADIUS, RING_RADIUS } from "./rings";
   import { fitZoom, visibleTiles, ringsFor, ringForBbox, wheelZoomFactor, TILE } from "./viewport";
   import { TileRenderer, type StrokeSegment } from "./renderer";
   import { healedTilePath, originalTilePath, probTilePath, type TileRevs } from "./tilerevs";
@@ -470,7 +471,14 @@
         // excluded from the list handed to ringsFor (rather than drawn twice
         // on top) so the two passes never fight over the same pixels.
         const rest = source.filter((_, i) => i !== current);
-        const rings = ringsFor(rest, zoom, centerX, centerY, canvas.width, canvas.height, 12);
+        const { single, groups } = groupMarks(rest, zoom);
+        const project = (boxes: Bbox[], minR: number) =>
+          ringsFor(boxes, zoom, centerX, centerY, canvas.width, canvas.height, minR);
+        const rings = [
+          ...project(single, RING_RADIUS),
+          ...project(groups, RING_RADIUS),
+          ...project(groups, GROUP_RADIUS),
+        ];
         // --detect red; app.css token is the CSS-side mirror.
         renderer.drawRings(rings, [1.0, 0.05, 0.05, alpha], canvas.width, canvas.height);
         if (current >= 0 && current < source.length) {
@@ -487,7 +495,7 @@
             centerY,
             canvas.width,
             canvas.height,
-            12,
+            RING_RADIUS,
           );
           // Amber: mirrors --accent (app.css) and the paint-stroke amber
           // used for brush strokes below, so "selected" reads consistently
