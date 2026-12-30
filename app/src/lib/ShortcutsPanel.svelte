@@ -42,7 +42,8 @@
         <li><kbd class="kbd">c</kbd> compare wipe (drag divider)</li>
         <li><kbd class="kbd">m</kbd> overlay</li>
         <li><kbd class="kbd">z</kbd> / <kbd class="kbd">shift-z</kbd> cycle defects</li>
-        <li><kbd class="kbd">delete</kbd> / <kbd class="kbd">backspace</kbd> delete selected defect</li>
+        <li><kbd class="kbd">delete</kbd> / <kbd class="kbd">backspace</kbd> remove selected defects</li>
+        <li><kbd class="kbd">r</kbd> select an area (drag, or enter for the view)</li>
         <li><kbd class="kbd">+</kbd> <kbd class="kbd">-</kbd> zoom</li>
         <li><kbd class="kbd">0</kbd> fit</li>
         <li><kbd class="kbd">1</kbd> 100%</li>

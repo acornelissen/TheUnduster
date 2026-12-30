@@ -265,7 +265,8 @@
   // (`roll:{index}`) or by the single-image's id (`single:{id}`). Roll
   // frames persist to the sidecar via set_frame_strokes; single-image
   // strokes are session-local and never written anywhere.
-  let strokeStore: Record<string, { strokes: StrokeData[]; redo: StrokeData[] }> = $state({});
+  // Raw: strokes are replaced, never changed, and can hold thousands of points.
+  let strokeStore: Record<string, { strokes: StrokeData[]; redo: StrokeData[] }> = $state.raw({});
   // Inputs a heal was produced from, keyed the same way as strokeStore
   // (`strokeKey()`). Captured at every point a heal lands for a frame --
   // single-image `requestHeal` success, a roll-mode heal job-done for the
@@ -877,9 +878,9 @@
     scanDone = false;
     // Seed the stroke store from the sidecar-backed strokes each frame
     // already carries, so undo history and painted state survive a reopen.
-    opened.frames.forEach((f, i) => {
-      strokeStore[`roll:${i}`] = { strokes: f.strokes, redo: f.redo_strokes };
-    });
+    strokeStore = Object.fromEntries(
+      opened.frames.map((f, i) => [`roll:${i}`, { strokes: f.strokes, redo: f.redo_strokes }]),
+    );
     roll = opened;
     // Captured from the SAME response as `roll` itself, so the two are
     // always consistent: the job listeners gate on this to drop events from
@@ -1024,13 +1025,11 @@
         // Fill the Viewer's live detections BEFORE flipping `detected`:
         // markerBoxes switches sources on the flip, and the frame-switch
         // reset left `detections` empty, so flipping first would paint a
-        // rings-less frame if anything redraws mid-refetch. (setDetections
-        // also feeds liveDefectCount via onDetectionsChange.) Synchronous --
+        // rings-less frame if anything redraws mid-refetch. Synchronous --
         // no invoke, so no stale-frame check needed between this and the
         // flip below.
         viewer?.setDetections(marks, filter);
         detected = true;
-        liveDefectCount = marks.total;
         return true;
       } catch {
         return false;
@@ -1581,7 +1580,7 @@
   function onStrokesChange(strokes: StrokeData[], redo: StrokeData[]) {
     const key = strokeKey();
     if (!key) return;
-    strokeStore[key] = { strokes, redo };
+    strokeStore = { ...strokeStore, [key]: { strokes, redo } };
     if (roll) {
       // Mirror into the frame like onThresholdInput does for threshold:
       // the heal-inputs captures read roll.frames[i].strokes as persisted

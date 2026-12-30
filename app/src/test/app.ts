@@ -15,6 +15,24 @@ export function settled() {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+/** Drags over the canvas, in canvas px. */
+export async function drag(from: [number, number], to: [number, number], init: MouseEventInit = {}) {
+  const canvas = screen.getByRole("application");
+  const at = async (type: string, [offsetX, offsetY]: [number, number]) => {
+    const event = new MouseEvent(type, { bubbles: true, ...init });
+    Object.defineProperties(event, { offsetX: { value: offsetX }, offsetY: { value: offsetY } });
+    await fireEvent(canvas, event);
+  };
+  await at("pointerdown", from);
+  await at("pointermove", to);
+  await at("pointerup", to);
+}
+
+/** Lets the canvas draw what changed. */
+export function drawn() {
+  return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+}
+
 /** Presses a key the way a person does: wherever the focus is. */
 export async function press(key: string, init: KeyboardEventInit = {}) {
   await fireEvent.keyDown(document.activeElement ?? document.body, { key, ...init });

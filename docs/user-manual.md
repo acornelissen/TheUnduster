@@ -34,7 +34,9 @@ The "Smallest mark" slider leaves out marks below a size, counted in pixels of t
 
 After a frame is detected, the Detect button greys out to "Detected" — there's nothing to re-run; the slider works on the saved results.
 
-Press `m` to toggle the red tint and circles on or off without losing your detection results. Press `z` or `shift-z` to jump the view from one flagged defect to the next. The largest and surest ones come first, so you can stop once only specks are left. The circle you're on turns amber, and the status bar says how big it is and how sure the detector is. Press `delete` or `backspace` to remove it — this paints an erase stroke over the spot (undoable like any other stroke) and drops the circle from view.
+Press `m` to toggle the red tint and circles on or off without losing your detection results. Press `z` or `shift-z` to jump the view from one flagged defect to the next. The largest and surest ones come first, so you can stop once only specks are left. The circle you're on turns amber, and the status bar says how big it is and how sure the detector is. Press `delete` or `backspace` to remove it: it loses its circle and won't be healed.
+
+To remove many at once, hold shift and drag over an area, then press `delete`. The circles in the area turn amber first, so you can see what will go. The "Area" button (or `r`) does the same without shift, and pressing `enter` selects everything in view. Cmd+Z brings all of them back in one go. The count on the thumbnail stays what the detector found.
 
 ## Fixing by hand
 
@@ -104,7 +106,9 @@ Press `?` at any time to open the in-app shortcuts panel. It's the authoritative
 | `space` | Before/after (healed) |
 | `m` | Toggle overlay |
 | `z` / `shift-z` | Cycle through defects |
-| `delete` / `backspace` | Delete the selected defect (paints an erase stroke) |
+| `delete` / `backspace` | Remove the selected defect, or all in the selected area |
+| `r` | Select an area: drag, or `enter` for what is in view |
+| shift-drag | Select an area right away |
 | `+` / `-` | Zoom in/out |
 | `0` | Fit to window |
 | `1` | 100% zoom |

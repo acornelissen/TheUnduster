@@ -1469,6 +1469,7 @@ mod tests {
             erase: false,
             radius: 5.0,
             points: vec![[1.0, 2.0]],
+            boxes: false,
         };
         assert_ne!(
             base,

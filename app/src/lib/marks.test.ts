@@ -32,6 +32,6 @@ describe("describeMark", () => {
   });
 
   it("leaves out what a stored mark does not know", () => {
-    expect(describeMark(0, 4)).toBe("mark 1 of 4");
+    expect(describeMark(0, 4, {})).toBe("mark 1 of 4");
   });
 });

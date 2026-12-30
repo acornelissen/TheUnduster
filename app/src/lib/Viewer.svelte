@@ -2,9 +2,9 @@
   import { onMount } from "svelte";
   import Icon from "./Icon.svelte";
   import { ipc, type Bbox, type ImageInfo, type Mark, type MarkFilter, type MarkList } from "./ipc";
-  import { describeMark, sameFilter } from "./marks";
+  import { describeMark, describeRegion, MAX_LISTED, sameFilter } from "./marks";
   import { groupMarks, GROUP_RADIUS, RING_RADIUS } from "./rings";
-  import { fitZoom, visibleTiles, ringsFor, ringForBbox, wheelZoomFactor, TILE } from "./viewport";
+  import { fitZoom, visibleTiles, ringsFor, wheelZoomFactor, TILE } from "./viewport";
   import { TileRenderer, type StrokeSegment } from "./renderer";
   import { healedTilePath, originalTilePath, probTilePath, type TileRevs } from "./tilerevs";
   import {
@@ -17,7 +17,7 @@
     type StrokeData,
   } from "./brush";
   import { watchPixelRatio } from "./pixelratio";
-  import { eraseStrokeForBbox, nextCurrentAfterRemoval } from "./detections";
+  import { eraseBoxes, isInside, nextCurrentAfterRemoval, withoutErased } from "./detections";
 
   interface Overlay extends MarkFilter {
     enabled: boolean;
@@ -68,9 +68,36 @@
 
   let detections: Mark[] = $state.raw([]);
   // Of all marks, of which `detections` lists the most prominent.
-  let detectedTotal = 0;
-  // Index into markerBoxes() of the mark z and shift-z selected; -1 for none.
+  let detectedTotal = $state(0);
+  /** The marks with a ring: live detections once a detect has run (even when
+   * empty -- raising the threshold to zero components must not resurrect
+   * stale boxes), otherwise the bboxes the roll scan stored; either way
+   * without the ones the operator removed. The largest and surest come first,
+   * which is the order z goes through them. */
+  const listed: (Partial<Mark> & { bbox: Bbox })[] = $derived(
+    detected ? detections : (bboxes ?? []).map((bbox) => ({ bbox })),
+  );
+  const shown = $derived(withoutErased(listed, strokes));
+  // Index into `shown` of the mark z and shift-z selected; -1 for none.
   let current = $state(-1);
+  const selected = $derived(shown[current]);
+
+  // The area selected for removing the marks in it, in image px.
+  let region: Bbox | null = $state.raw(null);
+  // On: a plain drag selects an area. Shift-drag does so at any time.
+  let regionMode = $state(false);
+  // Where the drag that is selecting an area began.
+  let regionStart: [number, number] | null = null;
+  const inRegion = $derived(region ? shown.filter((m) => isInside(m.bbox, region!)) : []);
+  /** What delete would remove now. */
+  const removable = $derived(region ? inRegion : selected ? [selected] : []);
+
+  const plainRings = $derived(
+    groupMarks(
+      shown.filter((m) => m !== selected && !(region && isInside(m.bbox, region))).map((m) => m.bbox),
+      zoom,
+    ),
+  );
   let showHealed = $state(false);
   // Wipe compare (c): a draggable vertical divider, original left, healed
   // right. Exclusive with the brush (entering either exits the other) and
@@ -124,9 +151,8 @@
 
   /** The selected mark in words, for App's status line like the above. */
   export function selectionStatus(): string | null {
-    const boxes = markerBoxes();
-    if (current < 0 || current >= boxes.length) return null;
-    return describeMark(current, boxes.length, detected ? detections[current] : undefined);
+    if (region) return describeRegion(inRegion.length);
+    return selected ? describeMark(current, shown.length, selected) : null;
   }
 
   function requestFrame() {
@@ -151,6 +177,9 @@
     // Strokes themselves arrive per-frame via props and belong to App; only
     // the transient in-canvas brush mode resets here.
     brushMode = "off";
+    regionMode = false;
+    region = null;
+    regionStart = null;
     // An in-progress stroke's coordinates are meaningless on another frame;
     // drop it rather than let a pointerup after the switch commit frame N's
     // geometry onto frame N+1.
@@ -209,7 +238,7 @@
    * `components` call) straight into the viewer, instead of App awaiting a
    * second `refreshDetections` call that would re-invoke `components` with
    * the identical arguments. Same net effect as `refreshDetections` on
-   * success -- detections replace, cycling resets, the live count updates,
+   * success -- detections replace, cycling resets,
    * a redraw is requested -- minus the invoke. `filter` records as
    * `lastFetched` so the slider $effect below recognizes these
    * detections are already current for that filter and, when the caller
@@ -220,24 +249,23 @@
     detectedTotal = list.total;
     current = -1;
     lastFetched = filter;
-    onDetectionsChange?.(detectedTotal);
     requestFrame();
   }
 
-  /** One source of truth for defect markers, shared by z/Z navigation and
-   * the ring pass: live detections once a detect has run (even when empty --
-   * raising the threshold to zero components must not resurrect stale
-   * boxes), otherwise the bboxes the roll scan stored. Either way the
-   * largest and surest come first, which is the order z goes through them. */
-  function markerBoxes(): Bbox[] {
-    return detected ? detections.map((mark) => mark.bbox) : (bboxes ?? []);
-  }
+  // The live count goes along with the marks and with what is removed.
+  $effect(() => {
+    if (detected && lastFetched) {
+      onDetectionsChange?.(detectedTotal - (listed.length - shown.length));
+    }
+  });
 
   function cycleDetection(dir: 1 | -1) {
-    const source = markerBoxes();
-    if (!source.length) return;
-    current = (current + dir + source.length) % source.length;
-    const [x0, y0, x1, y1] = source[current];
+    if (!shown.length) return;
+    region = null;
+    // From no selection, z starts at the first mark and shift-z at the last.
+    const from = selected ? current : dir === 1 ? -1 : shown.length;
+    current = (from + dir + shown.length) % shown.length;
+    const [x0, y0, x1, y1] = shown[current].bbox;
     // Full size, or further out for a scratch that would not fit.
     const withMargin = { width: (x1 - x0) * 1.2, height: (y1 - y0) * 1.2 };
     zoom = Math.min(1, fitZoom(withMargin, canvas.width, canvas.height));
@@ -309,6 +337,8 @@
     requestFrame();
   });
 
+  const STROKE_LIMIT = "stroke limit reached for this frame; undo or heal to continue";
+
   /** Finalizes a stroke: chunks it to the backend's per-stroke point cap
    * (a fit-zoom drag on a large scan can easily exceed it), pushes each
    * chunk onto the undo stack in order (so undo pops chunks one at a time --
@@ -317,17 +347,6 @@
    * count past the backend's cap, only as many as fit are committed and the
    * excess is surfaced via `onBrushLimit`. */
   function commitStroke(points: [number, number][]) {
-    commitStrokeAs(points, brushMode === "erase", brushRadius);
-  }
-
-  /** Core of commitStroke, parameterized on erase/radius instead of reading
-   * them off brush state. The active-detection delete flow below needs to
-   * commit a single-point erase stroke without actually turning brush mode
-   * on -- flipping brushMode/brushRadius to fake it would flash the palette
-   * buttons and the cursor ring for an action the operator didn't ask for.
-   * This is the smallest change that lets it reuse the same chunking/cap/
-   * undo-redo pipeline as a real brush stroke. */
-  function commitStrokeAs(points: [number, number][], erase: boolean, radius: number) {
     if (points.length === 0) return;
     const chunks = chunkPoints(points, MAX_POINTS_PER_STROKE);
     let curStrokes = strokes;
@@ -335,7 +354,7 @@
     let committed = 0;
     for (const chunk of chunks) {
       if (curStrokes.length >= MAX_STROKES) break;
-      const s: StrokeData = { erase, radius, points: chunk };
+      const s: StrokeData = { erase: brushMode === "erase", radius: brushRadius, points: chunk };
       const result = pushStroke(curStrokes, curRedo, s);
       curStrokes = result.strokes;
       curRedo = result.redo;
@@ -345,54 +364,70 @@
       onStrokesChange?.(curStrokes, curRedo);
     }
     if (committed < chunks.length) {
-      onBrushLimit?.("stroke limit reached for this frame; undo or heal to continue");
+      onBrushLimit?.(STROKE_LIMIT);
     }
   }
 
-  /** Deletes the actively-cycled detection ring (Delete/Backspace while
-   * `current >= 0`): paints a single-point erase stroke covering its bbox,
-   * riding the existing stroke pipeline for undo/redo, persistence, and
-   * heal-mask subtraction for free.
-   *
-   * An erase stroke only subtracts from the heal mask -- detections are a
-   * separate layer that renders independently of strokes, so without more
-   * the ring would keep drawing right where it was, reading as "delete
-   * didn't work". So this also drops the box from the local `detections`
-   * array so the ring itself disappears immediately. That array is
-   * display-only: a later refetch or re-detect can restore the box, which
-   * is fine, because the erase stroke has already made the heal mask
-   * correct regardless of whether this box reappears in a later pass.
-   *
-   * `detected` only: pre-Detect cycling runs over the roll queue's `bboxes`
-   * prop, an array Viewer doesn't own and so can't trim -- an erase stroke
-   * committed there would leave the ring drawn exactly where it was, an
-   * invisible mutation that reads as "nothing happened" and stacks another
-   * stroke on every retry. The onKey branch already gates on `detected`;
-   * this early return keeps the invariant local should another caller
-   * appear. */
-  function deleteActiveDetection() {
-    if (!detected) return;
-    const source = markerBoxes();
-    if (current < 0 || current >= source.length) return;
-    const { cx, cy, radius } = eraseStrokeForBbox(source[current]);
-    commitStrokeAs([[cx, cy]], true, radius);
-    const removed = current;
-    detections = detections.filter((_, i) => i !== removed);
-    detectedTotal--;
-    onDetectionsChange?.(detectedTotal);
-    current = nextCurrentAfterRemoval(removed, detections.length);
+  /** Removes the marks in the selected area, or the selected mark: one erase
+   * stroke over all of them, which `shown` then leaves out. */
+  function removeSelected() {
+    if (removable.length === 0) return;
+    if (strokes.length >= MAX_STROKES) {
+      onBrushLimit?.(STROKE_LIMIT);
+      return;
+    }
+    const boxes = removable.map((mark) => mark.bbox);
+    // With more marks than the list holds, the area has some without a ring.
+    const unlisted = detected ? detectedTotal > listed.length : listed.length >= MAX_LISTED;
+    if (region && unlisted) boxes.push(region);
+    const next = pushStroke(strokes, redoStrokes, eraseBoxes(boxes));
+    const removed = region ? -1 : current;
+    onStrokesChange?.(next.strokes, next.redo);
+    region = null;
+    current = removed === -1 ? -1 : nextCurrentAfterRemoval(removed, shown.length);
     requestFrame();
+  }
+
+  function toggleRegionMode() {
+    regionMode = !regionMode;
+    if (regionMode) brushMode = "off";
+    else region = null;
+    requestFrame();
+  }
+
+  /** The keyboard's way to select an area: the part of the image in view. */
+  function selectView() {
+    const [halfW, halfH] = [canvas.width / 2 / zoom, canvas.height / 2 / zoom];
+    region = [centerX - halfW, centerY - halfH, centerX + halfW, centerY + halfH];
+    current = -1;
+    requestFrame();
+  }
+
+  function pointInImage(e: PointerEvent): [number, number] {
+    const dpr = window.devicePixelRatio || 1;
+    const [x, y] = [e.offsetX * dpr, e.offsetY * dpr];
+    return screenToImage(x, y, zoom, centerX, centerY, canvas.width, canvas.height);
   }
 
   /** Image-space stroke -> screen-space capsule segments for drawStrokes(). */
   function strokeSegments(list: StrokeData[]): StrokeSegment[] {
     const segs: StrokeSegment[] = [];
+    const toScreen = (p: [number, number]): [number, number] => [
+      (p[0] - centerX) * zoom + canvas.width / 2,
+      (p[1] - centerY) * zoom + canvas.height / 2,
+    ];
     for (const s of list) {
+      if (s.boxes) {
+        // The renderer draws lines with round ends; as thick as the box is
+        // narrow, one covers it but for the corners.
+        for (let i = 0; i + 1 < s.points.length; i += 2) {
+          const [[x0, y0], [x1, y1]] = [s.points[i], s.points[i + 1]].map(toScreen);
+          const r = Math.min(x1 - x0, y1 - y0) / 2;
+          segs.push({ ax: x0 + r, ay: y0 + r, bx: x1 - r, by: y1 - r, r });
+        }
+        continue;
+      }
       const r = s.radius * zoom;
-      const toScreen = (p: [number, number]): [number, number] => [
-        (p[0] - centerX) * zoom + canvas.width / 2,
-        (p[1] - centerY) * zoom + canvas.height / 2,
-      ];
       if (s.points.length === 1) {
         const [x, y] = toScreen(s.points[0]);
         segs.push({ ax: x, ay: y, bx: x, by: y, r });
@@ -458,22 +493,14 @@
       // Rings mark defects; they follow the overlay toggle (m) at every zoom
       // rather than vanishing above 50% zoom -- the operator twice reported
       // the old zoom cutoff as a bug.
-      const source = markerBoxes();
-      const ringsVisible = overlay.enabled;
-      if (ringsVisible && source.length > 0) {
+      if (overlay.enabled) {
         // Dimmed while a slider refetch is in flight, for both colors
         // below, so the operator can see the drawn circles are stale rather
         // than trusting them at full strength.
         const alpha = refreshPending ? 0.35 : 1.0;
-        // The z/shift-z cycling target (`current`) gets its own ring pass in
-        // amber so the operator can see which detection is selected before
-        // deleting it; every other ring stays the plain --detect red. It is
-        // excluded from the list handed to ringsFor (rather than drawn twice
-        // on top) so the two passes never fight over the same pixels.
-        const rest = source.filter((_, i) => i !== current);
-        const { single, groups } = groupMarks(rest, zoom);
         const project = (boxes: Bbox[], minR: number) =>
           ringsFor(boxes, zoom, centerX, centerY, canvas.width, canvas.height, minR);
+        const { single, groups } = plainRings;
         const rings = [
           ...project(single, RING_RADIUS),
           ...project(groups, RING_RADIUS),
@@ -481,33 +508,39 @@
         ];
         // --detect red; app.css token is the CSS-side mirror.
         renderer.drawRings(rings, [1.0, 0.05, 0.05, alpha], canvas.width, canvas.height);
-        if (current >= 0 && current < source.length) {
-          // Project the active box directly with ringForBbox instead of
-          // going through ringsFor: ringsFor's offscreen filter would drop
-          // the active ring's index out of that array's positions entirely
-          // once it (or another ring before it) pans offscreen, and the
-          // highlight must still track it, ready to reappear the moment it
-          // comes back onscreen.
-          const active = ringForBbox(
-            source[current],
-            zoom,
-            centerX,
-            centerY,
-            canvas.width,
-            canvas.height,
-            RING_RADIUS,
-          );
-          // Amber: mirrors --accent (app.css) and the paint-stroke amber
-          // used for brush strokes below, so "selected" reads consistently
-          // across the app. A few px larger than the plain ring so the
-          // highlight is visible even where it would otherwise sit flush
-          // under the red ring it replaces.
-          renderer.drawRings(
-            [{ ...active, r: active.r + 4 }],
-            [1.0, 0.72, 0.24, alpha],
-            canvas.width,
-            canvas.height,
-          );
+        // What delete would remove is amber, so the operator can see it
+        // before pressing: mirrors --accent (app.css) and the paint-stroke
+        // amber used for brush strokes below. A few px larger than the plain
+        // ring, so that the highlight is visible even where it sits right
+        // beside a red one.
+        const amber = project(removable.map((m) => m.bbox), RING_RADIUS);
+        renderer.drawRings(
+          amber.map((ring) => ({ ...ring, r: ring.r + 4 })),
+          [1.0, 0.72, 0.24, alpha],
+          canvas.width,
+          canvas.height,
+        );
+      }
+      if (region) {
+        const toScreen = (x: number, y: number) => ({
+          x: (x - centerX) * zoom + canvas.width / 2,
+          y: (y - centerY) * zoom + canvas.height / 2,
+        });
+        const a = toScreen(region[0], region[1]);
+        const b = toScreen(region[2], region[3]);
+        const edges = [
+          [a.x, a.y, b.x, a.y],
+          [b.x, a.y, b.x, b.y],
+          [b.x, b.y, a.x, b.y],
+          [a.x, b.y, a.x, a.y],
+        ].map(([ax, ay, bx, by]) => ({ ax, ay, bx, by, r: 1 }));
+        // White on a dark line, to be seen on any picture.
+        for (const [grow, color] of [
+          [1.5, [0, 0, 0, 0.6]],
+          [0, [1, 1, 1, 0.9]],
+        ] as [number, [number, number, number, number]][]) {
+          const lines = edges.map((edge) => ({ ...edge, r: edge.r + grow }));
+          renderer.drawStrokes(lines, color, canvas.width, canvas.height);
         }
       }
       // Strokes are edit state, not a detector overlay: they stay visible
@@ -601,6 +634,8 @@
     // Brushing annotates the BEFORE state; the wipe shows the AFTER. They
     // can't both own the canvas, so turning the brush on drops the wipe.
     if (wipeActive) wipeActive = false;
+    regionMode = false;
+    region = null;
     const turningOn = brushMode === "off";
     brushMode = brushMode === mode ? "off" : mode;
     if (turningOn && brushMode !== "off") {
@@ -674,6 +709,13 @@
       requestFrame();
       return;
     }
+    if (regionStart) {
+      const [x, y] = pointInImage(e);
+      const [sx, sy] = regionStart;
+      region = [Math.min(sx, x), Math.min(sy, y), Math.max(sx, x), Math.max(sy, y)];
+      requestFrame();
+      return;
+    }
     if (!dragging) return;
     // e.movementX/Y are CSS px but zoom relates image px to device px
     // (canvas.width is device px, see resize()), so convert to device px
@@ -700,16 +742,29 @@
       e.preventDefault();
       cycleDetection(e.key === "z" ? 1 : -1);
       return;
-    // Only in detected mode with a ring actually selected, and never while
-    // brushing -- Delete/Backspace has no brush-mode meaning of its own, but
-    // silently deleting a detection out from under an in-progress
-    // paint/erase stroke would surprise the operator more than doing
-    // nothing. The `detected` gate excludes pre-Detect cycling over the roll
-    // queue's bboxes prop, where the ring couldn't be hidden (see
-    // deleteActiveDetection).
-    } else if ((e.key === "Delete" || e.key === "Backspace") && detected && current >= 0 && brushMode === "off") {
+    // Never while brushing: Delete has no meaning there, but removing marks
+    // out from under an in-progress stroke would surprise the operator more
+    // than doing nothing.
+    } else if ((e.key === "Delete" || e.key === "Backspace") && removable.length > 0 && brushMode === "off") {
       e.preventDefault();
-      deleteActiveDetection();
+      removeSelected();
+      return;
+    } else if (e.key === "r") {
+      e.preventDefault();
+      toggleRegionMode();
+      return;
+    } else if (e.key === "Enter" && regionMode) {
+      e.preventDefault();
+      selectView();
+      return;
+    } else if (e.key === "Escape" && region) {
+      e.preventDefault();
+      region = null;
+      requestFrame();
+      return;
+    } else if (e.key === "Escape" && regionMode) {
+      e.preventDefault();
+      toggleRegionMode();
       return;
     } else if (e.key === "h") {
       e.preventDefault();
@@ -842,10 +897,11 @@
   <canvas
     bind:this={canvas}
     role="application"
-    aria-label="Scan viewer: arrows pan, plus and minus zoom, 0 fits, 1 is 100%, d detects, m toggles overlay, z and shift-z cycle defects, delete or backspace removes the selected defect, h heals, space toggles before and after, c toggles the wipe compare and its divider drags, b paints, e erases, bracket keys size the brush, arrows nudge it and enter stamps while brushing, cmd-z undoes, escape exits, shift-cmd-z redoes"
+    aria-label="Scan viewer: arrows pan, plus and minus zoom, 0 fits, 1 is 100%, d detects, m toggles overlay, z and shift-z cycle defects, r selects an area, delete or backspace removes the selected defect or all in the area, h heals, space toggles before and after, c toggles the wipe compare and its divider drags, b paints, e erases, bracket keys size the brush, arrows nudge it and enter stamps while brushing, cmd-z undoes, escape exits, shift-cmd-z redoes"
     tabindex="0"
     class={{
       brushing: brushMode !== "off" && !showHealed,
+      selecting: regionMode,
       "wipe-grab": (wipeHover || wipeDragging) && brushMode === "off",
     }}
     onwheel={onWheel}
@@ -881,10 +937,18 @@
         requestFrame();
         return;
       }
+      if (regionMode || e.shiftKey) {
+        regionStart = pointInImage(e);
+        region = null;
+        current = -1;
+        requestFrame();
+        return;
+      }
       dragging = true;
     }}
     onpointerup={() => {
       dragging = false;
+      regionStart = null;
       wipeDragging = false;
       if (painting) {
         painting = false;
@@ -895,6 +959,7 @@
     }}
     onpointercancel={() => {
       dragging = false;
+      regionStart = null;
       wipeDragging = false;
       painting = false;
       livePoints = [];
@@ -945,6 +1010,28 @@
             canvas.focus();
           }}><Icon name="compare" /> Compare</button
         >
+        <button
+          class={["btn", { "btn-toggle-on": regionMode }]}
+          title="Select an area and remove all marks in it (r, or shift-drag)"
+          aria-pressed={regionMode}
+          onclick={() => {
+            toggleRegionMode();
+            canvas.focus();
+          }}><Icon name="select" /> Area</button
+        >
+        {#if removable.length > 0}
+          <button
+            class="btn"
+            title="They will not be healed; cmd-z brings them back (delete)"
+            onclick={() => {
+              removeSelected();
+              canvas.focus();
+            }}
+            >Remove {removable.length === 1
+              ? "mark"
+              : `${removable.length.toLocaleString("en")} marks`}</button
+          >
+        {/if}
         {#if brushMode !== "off"}
           <span class="radius-readout">{brushRadius}px</span>
         {/if}
@@ -975,6 +1062,9 @@
   }
   canvas.brushing {
     cursor: none;
+  }
+  canvas.selecting {
+    cursor: crosshair;
   }
   canvas.wipe-grab {
     cursor: ew-resize;

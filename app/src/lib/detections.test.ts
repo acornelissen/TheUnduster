@@ -1,29 +1,65 @@
 import { describe, expect, it } from "vitest";
-import { MAX_RADIUS } from "./brush";
-import { eraseStrokeForBbox, nextCurrentAfterRemoval } from "./detections";
+import type { StrokeData } from "./brush";
+import { eraseBoxes, isInside, nextCurrentAfterRemoval, withoutErased } from "./detections";
+import type { Bbox } from "./ipc";
 
-describe("eraseStrokeForBbox", () => {
-  it("centers on the bbox midpoint", () => {
-    const s = eraseStrokeForBbox([100, 100, 140, 120]);
-    expect(s.cx).toBeCloseTo(120);
-    expect(s.cy).toBeCloseTo(110);
+const mark = (...bbox: Bbox) => ({ bbox });
+const erase = (radius: number, ...points: [number, number][]): StrokeData => ({
+  erase: true,
+  radius,
+  points,
+});
+
+describe("withoutErased", () => {
+  const speck = mark(100, 100, 110, 110);
+  const scratch = mark(200, 100, 900, 140);
+
+  it("removes what a deletion covers and nothing else", () => {
+    const marks = [speck, scratch, mark(120, 100, 130, 110)];
+    expect(withoutErased(marks, [eraseBoxes([speck.bbox, scratch.bbox])])).toEqual([marks[2]]);
   });
 
-  it("radius covers half the larger dimension plus a small pad", () => {
-    // w=40, h=20 -> larger dimension is w
-    const s = eraseStrokeForBbox([100, 100, 140, 120]);
-    expect(s.radius).toBe(Math.ceil(40 / 2) + 4);
+  it("brings them back when the stroke is undone", () => {
+    expect(withoutErased([speck], [])).toEqual([speck]);
   });
 
-  it("rounds up a fractional half-extent", () => {
-    // w=41 -> half is 20.5, ceil to 21, plus pad
-    const s = eraseStrokeForBbox([100, 100, 141, 110]);
-    expect(s.radius).toBe(21 + 4);
+  it("removes a mark brushed over completely, but not one half erased", () => {
+    // The corners of the 14 px that heal are 9.9 px from the middle.
+    expect(withoutErased([speck], [erase(10, [105, 105])])).toEqual([]);
+    expect(withoutErased([speck], [erase(9, [105, 105])])).toEqual([speck]);
+    expect(withoutErased([scratch], [erase(30, [190, 120], [910, 120])])).toEqual([]);
+    expect(withoutErased([scratch], [erase(30, [190, 120], [600, 120])])).toEqual([scratch]);
   });
 
-  it("clamps to the brush radius cap for a huge bbox", () => {
-    const s = eraseStrokeForBbox([0, 0, 2000, 2000]);
-    expect(s.radius).toBe(MAX_RADIUS);
+  it("ignores painted strokes", () => {
+    const paint = { ...erase(500, [105, 105]), erase: false };
+    expect(withoutErased([speck], [paint])).toEqual([speck]);
+  });
+
+  it("gives up on an endless sidecar rather than hanging", () => {
+    const points = Array.from({ length: 4096 }, (_, i): [number, number] => [i % 2 ? 1e6 : -1e6, 5000]);
+    const strokes = Array.from({ length: 100 }, () => erase(5, ...points));
+    const marks = Array.from({ length: 2000 }, () => speck);
+    const start = performance.now();
+    expect(withoutErased(marks, strokes)).toHaveLength(2000);
+    expect(performance.now() - start).toBeLessThan(2000);
+  });
+});
+
+describe("eraseBoxes", () => {
+  it("covers a mark with a little room, whichever way it lies", () => {
+    expect(eraseBoxes([[10, 20, 30, 24]]).points).toEqual([
+      [6, 16],
+      [34, 28],
+    ]);
+  });
+});
+
+describe("isInside", () => {
+  it("goes by the middle of the mark", () => {
+    const region: Bbox = [0, 0, 100, 100];
+    expect(isInside([80, 80, 118, 118], region)).toBe(true);
+    expect(isInside([80, 80, 122, 122], region)).toBe(false);
   });
 });
 

@@ -299,6 +299,7 @@ fn dab(at: [f32; 2], erase: bool) -> Stroke {
         erase,
         radius: 9.0,
         points: vec![at],
+        boxes: false,
     }
 }
 

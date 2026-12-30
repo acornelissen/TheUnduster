@@ -2,8 +2,9 @@
 import { fireEvent, screen, waitFor } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mark } from "./lib/ipc";
-import { openRoll, press, settled } from "./test/app";
-import { GENERATION, startBackend, type FakeBackend } from "./test/backend";
+import { drawnRings } from "./lib/__mocks__/renderer";
+import { drag, drawn, openRoll, press, settled } from "./test/app";
+import { frame, GENERATION, startBackend, type FakeBackend } from "./test/backend";
 
 vi.mock("./lib/renderer");
 
@@ -88,5 +89,102 @@ describe("going through the marks", () => {
     expect(status()).toContain("1 defect at");
     await press("z");
     expect(status()).toContain("mark 1 of 1, 25 px");
+  });
+});
+
+describe("removing marks", () => {
+  // The 4000 x 3000 image fits the 1000 x 750 canvas at a quarter.
+  const overTheFirstTwo: [[number, number], [number, number]] = [
+    [100, 100],
+    [900, 700],
+  ];
+  const sentStrokes = () => backend.callsTo("set_frame_strokes").at(-1)!.strokes;
+  const removeButton = () => screen.queryByRole("button", { name: /^Remove/ });
+
+  it("removes every mark in the area dragged over, and one undo brings them back", async () => {
+    await openDetectedRoll();
+    await drag(...overTheFirstTwo, { shiftKey: true });
+    expect(status()).toContain("2 marks in the selected area");
+    expect(removeButton()!.textContent).toBe("Remove 2 marks");
+    await press("Delete");
+    expect(status()).toContain("1 defect at");
+    expect(sentStrokes()).toEqual([
+      {
+        erase: true,
+        radius: 1,
+        boxes: true,
+        points: [
+          [996, 996],
+          [1044, 1044],
+          [2996, 1996],
+          [3024, 2024],
+        ],
+      },
+    ]);
+    await press("z", { metaKey: true });
+    expect(status()).toContain("3 defects at");
+    expect(sentStrokes()).toEqual([]);
+  });
+
+  it("works without a mouse", async () => {
+    await openDetectedRoll();
+    await press("r");
+    await press("Enter");
+    expect(status()).toContain("3 marks in the selected area");
+    await press("Backspace");
+    expect(status()).toContain("0 defects at");
+    await press("Escape");
+    expect(screen.getByRole("button", { name: "Area" }).getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("includes the marks the list has no room for", async () => {
+    backend.on("components", () => ({ total: 9000, marks: MARKS }));
+    await openDetectedRoll();
+    await drag([200, 200], [300, 300], { shiftKey: true });
+    await press("Delete");
+    expect(sentStrokes()[0].points).toEqual([
+      [996, 996],
+      [1044, 1044],
+      [796, 796],
+      [1204, 1204],
+    ]);
+  });
+
+  it("removes the selected mark and goes on to the next", async () => {
+    await openDetectedRoll();
+    await press("z");
+    await fireEvent.click(removeButton()!);
+    expect(status()).toContain("2 defects at");
+    expect(status()).toContain("mark 1 of 2, 400 px");
+    expect(document.activeElement).toBe(screen.getByRole("application"));
+  });
+
+  it("keeps removed marks away when the marks are fetched again", async () => {
+    await openDetectedRoll();
+    await press("z");
+    await press("Delete");
+    await fireEvent.input(screen.getByRole("slider", { name: /Sensitivity/ }), {
+      target: { value: "0.6" },
+    });
+    await waitFor(() => expect(status()).toContain("2 defects at 0.60"));
+    await press("0"); // z had zoomed in on the first one
+    await drawn();
+    expect(drawnRings().flatMap((pass) => pass.rings)).toHaveLength(2);
+  });
+
+  it("works on the marks a scan stored, before any detection is loaded", async () => {
+    backend.on("components", () => Promise.reject("no detection"));
+    backend.on("open_roll", ({ dir }) => ({
+      dir,
+      frames: [frame(0, { defect_count: 3, bboxes: MARKS.map((m) => m.bbox) })],
+      generation: GENERATION,
+      notice: null,
+    }));
+    await openRoll();
+    await press("z");
+    expect(status()).toContain("mark 1 of 3");
+    await press("Delete");
+    expect(status()).toContain("mark 1 of 2");
+    expect(sentStrokes()).toHaveLength(1);
   });
 });

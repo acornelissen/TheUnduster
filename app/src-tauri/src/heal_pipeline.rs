@@ -459,6 +459,7 @@ mod tests {
             erase: false,
             radius: 4.0,
             points: vec![[x, y]],
+            boxes: false,
         }
     }
 
@@ -700,6 +701,7 @@ mod tests {
             erase: false,
             radius: masks::MAX_RADIUS,
             points: [[0.0, 0.0], [512.0, 512.0]].repeat(masks::MAX_POINTS_PER_STROKE / 2),
+            boxes: false,
         };
         let result = ensure_healed(
             &setup.images,
