@@ -6,6 +6,25 @@ pub struct Bbox {
     pub y1: u32, // exclusive
 }
 
+impl Bbox {
+    /// The smallest box around `pixels`, which must not be empty.
+    pub fn around(pixels: &[(u32, u32)]) -> Bbox {
+        let mut b = Bbox {
+            x0: u32::MAX,
+            y0: u32::MAX,
+            x1: 0,
+            y1: 0,
+        };
+        for &(x, y) in pixels {
+            b.x0 = b.x0.min(x);
+            b.y0 = b.y0.min(y);
+            b.x1 = b.x1.max(x + 1);
+            b.y1 = b.y1.max(y + 1);
+        }
+        b
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Defect {
     pub pixels: Vec<(u32, u32)>,
@@ -46,14 +65,9 @@ pub fn components_up_to(mask: &[bool], width: u32, height: u32, limit: usize) ->
         let mut pixels = Vec::new();
         let mut stack = vec![start];
         seen[start] = true;
-        let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0u32, 0u32);
         while let Some(i) = stack.pop() {
             let (x, y) = ((i % w) as u32, (i / w) as u32);
             pixels.push((x, y));
-            x0 = x0.min(x);
-            y0 = y0.min(y);
-            x1 = x1.max(x + 1);
-            y1 = y1.max(y + 1);
             let neighbors = [
                 (x > 0).then(|| i - 1),
                 (x + 1 < width).then(|| i + 1),
@@ -68,8 +82,8 @@ pub fn components_up_to(mask: &[bool], width: u32, height: u32, limit: usize) ->
             }
         }
         out.push(Defect {
+            bbox: Bbox::around(&pixels),
             pixels,
-            bbox: Bbox { x0, y0, x1, y1 },
         });
     }
     out

@@ -162,10 +162,9 @@ fn clustered_specks_share_one_inpainter_call() {
     );
 }
 
-/// Progress advances monotonically by member count and ends at (total,
-/// total) even when a group heals more than one defect per callback.
+/// Specks that share a window are one step of progress, not five.
 #[test]
-fn clustered_specks_progress_ends_at_total() {
+fn clustered_specks_are_one_step_of_progress() {
     let mut img = noisy_image(64, 64);
     let mut mask = vec![false; 64 * 64];
     five_clustered_specks(&mut mask, 64, 0, 0);
@@ -180,7 +179,7 @@ fn clustered_specks_progress_ends_at_total() {
         .unwrap();
 
     assert_eq!(report.inpainted, 5);
-    assert_eq!(calls, vec![(5, 5)]);
+    assert_eq!(calls, vec![(1, 1)]);
 }
 
 /// Two clusters of five specks each, placed far enough apart that their
@@ -276,4 +275,59 @@ fn eight_clusters_share_windows_not_per_defect_calls() {
             }
         }
     }
+}
+
+/// A 6px scratch from corner to corner: the box around it is almost all
+/// clean film.
+fn diagonal_scratch(width: u32, height: u32) -> Vec<bool> {
+    let mut mask = vec![false; (width * height) as usize];
+    for y in 0..height {
+        let x = y * width / height;
+        for x in x..(x + 6).min(width) {
+            mask[(y * width + x) as usize] = true;
+        }
+    }
+    mask
+}
+
+/// The model must not run on windows without a single pixel to fill. The
+/// scratch crosses 13 window interiors in x and 9 in y, so a path along it
+/// touches at most 21 of the 117 in its box.
+#[test]
+fn a_diagonal_scratch_skips_empty_windows() {
+    let mut img = noisy_image(600, 400);
+    let mut inp = fixed_inpainter();
+    heal(&mut img, &diagonal_scratch(600, 400), Some(&mut inp)).unwrap();
+    assert!(inp.calls() <= 21, "{} windows for one scratch", inp.calls());
+}
+
+/// One long defect is minutes of work for a real model, so progress must
+/// move, and cancel must bite, between its windows.
+#[test]
+fn cancel_takes_effect_between_the_windows_of_one_defect() {
+    let mut img = noisy_image(600, 400);
+    let before = img.data.clone();
+    let mut inp = fixed_inpainter();
+    let mut seen = Vec::new();
+    let err = fd_heal::heal_with_progress(
+        &mut img,
+        &diagonal_scratch(600, 400),
+        Some(&mut inp),
+        &mut |done, total| {
+            seen.push((done, total));
+            if done == 3 {
+                std::ops::ControlFlow::Break(())
+            } else {
+                std::ops::ControlFlow::Continue(())
+            }
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(err, fd_heal::HealError::Cancelled));
+    assert_eq!(inp.calls(), 3);
+    assert!(seen[0].1 > 3, "progress must count windows: {seen:?}");
+    assert_eq!(
+        img.data, before,
+        "a cancelled heal must not touch the image"
+    );
 }
