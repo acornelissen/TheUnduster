@@ -17,9 +17,26 @@ pub const EXPORT_SUBFOLDER: &str = "Unduster export";
 #[derive(Debug)]
 pub struct ExportReport {
     pub changed_pixels: usize,
+    /// Where the file went. Differs from the requested name only when a JPEG
+    /// scan was exported as TIFF or PNG.
+    // Unused until the export commands pass `ExportOptions`.
+    #[allow(dead_code)]
+    pub dest: PathBuf,
     /// Identifies the written file later as our own; see
     /// `Frame::export_stamp`.
     pub stamp: Option<SourceStamp>,
+}
+
+/// What an export carries over from its scan and which kind of file it
+/// writes. The default is what `export_healed` does: no metadata beyond the
+/// buffer's own ICC profile and EXIF block, same kind of file.
+#[derive(Clone, Copy, Default)]
+pub struct ExportOptions<'a> {
+    /// The scan this frame was decoded from. Its orientation, resolution,
+    /// text tags, EXIF, XMP and IPTC go into the export.
+    pub source: Option<&'a Path>,
+    /// For a JPEG scan: keep JPEG, or write a lossless file instead.
+    pub format: fd_io::ExportFormat,
 }
 
 /// What an export may do with a file already at its destination. Original
@@ -171,6 +188,31 @@ pub fn export_healed(
     sources: &[PathBuf],
     replace: Replace,
 ) -> Result<ExportReport, String> {
+    export_healed_with(
+        original,
+        healed,
+        mask,
+        dest,
+        sources,
+        replace,
+        ExportOptions::default(),
+    )
+}
+
+/// `export_healed` with the scan's metadata and a choice of file kind. A
+/// TIFF or PNG is decoded again after it is written and must match: pixels
+/// outside the mask the scan, pixels inside the heal, and the ICC profile.
+/// Otherwise the temp file is deleted and the export fails.
+pub fn export_healed_with(
+    original: &ImageBuf,
+    healed: &ImageBuf,
+    mask: &[bool],
+    dest: &Path,
+    sources: &[PathBuf],
+    replace: Replace,
+    options: ExportOptions,
+) -> Result<ExportReport, String> {
+    let dest = &options.format.destination(dest);
     if original.width != healed.width
         || original.height != healed.height
         || original.channels != healed.channels
@@ -221,10 +263,15 @@ pub fn export_healed(
         .and(dest.parent())
         .ok_or_else(|| format!("bad destination: {}", dest.display()))?;
     std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let meta = match options.source {
+        Some(source) => fd_io::read_metadata(source).map_err(|e| e.to_string())?,
+        None => fd_io::Metadata::from_image(healed),
+    };
     let (tmp, file) = create_temp(dest)?;
-    let written = fd_io::encode(&tmp, healed)
+    let written = fd_io::encode_with(&tmp, healed, &meta)
         .map_err(|e| e.to_string())
         .and_then(|()| sync_file(&file).map_err(|e| format!("{}: {e}", tmp.display())))
+        .and_then(|()| verify_written(&tmp, original, healed, mask, &meta))
         // Checked here as well as at enqueue: minutes of healing can sit
         // between the two, and the rename below is the only step that can
         // destroy a file.
@@ -255,8 +302,68 @@ pub fn export_healed(
     }
     Ok(ExportReport {
         changed_pixels: changed,
+        dest: dest.to_path_buf(),
         stamp,
     })
+}
+
+/// Decodes the file just written and compares it with what should be in it.
+/// A JPEG is lossy and has nothing to compare. The decoded copy is dropped
+/// as soon as the comparison is done.
+fn verify_written(
+    written: &Path,
+    original: &ImageBuf,
+    healed: &ImageBuf,
+    mask: &[bool],
+    meta: &fd_io::Metadata,
+) -> Result<(), String> {
+    if !fd_io::is_lossless(written) {
+        return Ok(());
+    }
+    let wrong = |what: &str| format!("the exported file does not match ({what}); export aborted");
+    let back = fd_io::decode(written)
+        .map_err(|e| format!("the exported file cannot be read back: {e}"))?;
+    if (back.width, back.height, back.channels) != (healed.width, healed.height, healed.channels) {
+        return Err(wrong("size"));
+    }
+    if back.icc != healed.icc {
+        return Err(wrong("ICC profile"));
+    }
+    let ch = healed.channels as usize;
+    let first_difference = match (&back.data, &original.data, &healed.data) {
+        (PixelData::U8(b), PixelData::U8(o), PixelData::U8(h)) => differs(b, o, h, mask, ch),
+        (PixelData::U16(b), PixelData::U16(o), PixelData::U16(h)) => differs(b, o, h, mask, ch),
+        _ => return Err(wrong("bit depth")),
+    };
+    if let Some(i) = first_difference {
+        let (x, y) = (i % healed.width as usize, i / healed.width as usize);
+        let place = if mask[i] { "inside" } else { "outside" };
+        return Err(wrong(&format!("pixel ({x}, {y}), {place} the mask")));
+    }
+    drop(back);
+    // Orientation is what a viewer would apply twice if it were lost or kept
+    // in two places.
+    let orientation = fd_io::probe_orientation(written).map_err(|e| e.to_string())?;
+    if orientation != meta.orientation {
+        return Err(wrong("orientation"));
+    }
+    Ok(())
+}
+
+/// The first pixel where `written` is not the scan (outside the mask) or the
+/// heal (inside it).
+fn differs<T: PartialEq>(
+    written: &[T],
+    original: &[T],
+    healed: &[T],
+    mask: &[bool],
+    ch: usize,
+) -> Option<usize> {
+    let pixels = written.chunks_exact(ch).zip(original.chunks_exact(ch));
+    pixels
+        .zip(healed.chunks_exact(ch))
+        .zip(mask)
+        .position(|(((w, o), h), &inside)| w != if inside { h } else { o })
 }
 
 #[cfg(test)]
@@ -427,6 +534,159 @@ mod tests {
             0,
             "Temp file should be cleaned up after rename failure"
         );
+    }
+
+    /// A 3-channel scan at `depth` bits with a patterned picture, an ICC
+    /// profile and a one-pixel heal, written at `path` with orientation 6 and
+    /// a copyright line so the export has something to carry.
+    fn rich_scan(path: &Path, depth: u8) -> (ImageBuf, ImageBuf, Vec<bool>) {
+        let n = 16 * 16 * 3;
+        let data = if depth == 8 {
+            PixelData::U8((0..n).map(|i| (i * 7 % 251) as u8).collect())
+        } else {
+            PixelData::U16((0..n).map(|i| (i * 40503 % 65521) as u16).collect())
+        };
+        let original = ImageBuf::new(16, 16, 3, data, Some(vec![9; 150]), None).unwrap();
+        let meta = fd_io::Metadata {
+            orientation: Some(6),
+            text: vec![(33432, "Copyright test".to_string())],
+            ..fd_io::Metadata::default()
+        };
+        fd_io::encode_with(path, &original, &meta).unwrap();
+        let mut healed = original.clone();
+        let mut mask = vec![false; 256];
+        mask[17] = true;
+        match &mut healed.data {
+            PixelData::U8(v) => v[17 * 3] = v[17 * 3].wrapping_add(50),
+            PixelData::U16(v) => v[17 * 3] = v[17 * 3].wrapping_add(5000),
+        }
+        (original, healed, mask)
+    }
+
+    #[test]
+    fn metadata_of_the_scan_reaches_the_export_in_every_format_and_depth() {
+        let dir = tempfile::tempdir().unwrap();
+        let cases = [("tif", 8), ("tif", 16), ("png", 8), ("png", 16), ("jpg", 8)];
+        for (ext, depth) in cases {
+            let source = dir.path().join(format!("scan{depth}.{ext}"));
+            let (original, healed, mask) = rich_scan(&source, depth);
+            let dest = dir.path().join("out").join(format!("scan{depth}.{ext}"));
+            let options = ExportOptions {
+                source: Some(&source),
+                ..ExportOptions::default()
+            };
+            let sources = [source.clone()];
+            let report = export_healed_with(
+                &original,
+                &healed,
+                &mask,
+                &dest,
+                &sources,
+                Replace::Confirmed,
+                options,
+            )
+            .unwrap();
+            assert_eq!(report.dest, dest);
+            let meta = fd_io::read_metadata(&dest).unwrap();
+            assert_eq!(meta.orientation, Some(6), "{ext} {depth}");
+            let line = (33432, "Copyright test".to_string());
+            assert_eq!(meta.text, [line], "{ext} {depth}");
+            let back = fd_io::decode(&dest).unwrap();
+            assert_eq!(back.icc, healed.icc, "{ext} {depth}");
+            // The tag is carried and the pixels are not rotated.
+            assert_eq!((back.width, back.height), (16, 16));
+            if ext != "jpg" {
+                assert_eq!(back.data, healed.data, "{ext} {depth}");
+            }
+            assert_eq!(temp_files(dest.parent().unwrap()), 0);
+        }
+    }
+
+    #[test]
+    fn a_jpeg_scan_can_be_exported_as_a_lossless_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("scan.jpg");
+        // Decoded as the app would: what the JPEG holds, not what was encoded.
+        let (_, _, mask) = rich_scan(&source, 8);
+        let original = fd_io::decode(&source).unwrap();
+        let mut healed = original.clone();
+        if let PixelData::U8(v) = &mut healed.data {
+            v[17 * 3] = v[17 * 3].wrapping_add(50);
+        }
+        for (format, ext) in [
+            (fd_io::ExportFormat::Tiff, "tif"),
+            (fd_io::ExportFormat::Png, "png"),
+        ] {
+            let dest = dir.path().join("out").join("scan.jpg");
+            let options = ExportOptions {
+                source: Some(&source),
+                format,
+            };
+            let report = export_healed_with(
+                &original,
+                &healed,
+                &mask,
+                &dest,
+                std::slice::from_ref(&source),
+                Replace::Confirmed,
+                options,
+            )
+            .unwrap();
+            assert_eq!(report.dest, dest.with_extension(ext));
+            assert!(!dest.exists());
+            let back = fd_io::decode(&report.dest).unwrap();
+            assert_eq!(back.data, healed.data);
+            assert_eq!(
+                fd_io::probe_orientation(&report.dest).unwrap(),
+                Some(6),
+                "{ext}"
+            );
+        }
+        // Left alone, a JPEG scan is written as a JPEG.
+        let dest = dir.path().join("out").join("kept.jpg");
+        let report = export_healed_with(
+            &original,
+            &healed,
+            &mask,
+            &dest,
+            &[],
+            Replace::Confirmed,
+            ExportOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(report.dest, dest);
+    }
+
+    #[test]
+    fn a_written_file_that_is_not_the_heal_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("w.tif");
+        let (original, healed, mask) = rich_scan(&path, 16);
+        let meta = fd_io::read_metadata(&path).unwrap();
+        // The file holds the scan, not the heal: wrong inside the mask.
+        let err = verify_written(&path, &original, &healed, &mask, &meta).unwrap_err();
+        assert!(err.contains("(1, 1), inside the mask"), "{err}");
+
+        // The file holds the heal: right, until the scan is not what was
+        // meant to be outside the mask.
+        fd_io::encode_with(&path, &healed, &meta).unwrap();
+        verify_written(&path, &original, &healed, &mask, &meta).unwrap();
+        let mut other = original.clone();
+        if let PixelData::U16(v) = &mut other.data {
+            v[40 * 3] ^= 1;
+        }
+        let err = verify_written(&path, &other, &healed, &mask, &meta).unwrap_err();
+        assert!(err.contains("outside the mask"), "{err}");
+
+        // A lost profile or orientation is a mismatch too.
+        let mut bare = healed.clone();
+        bare.icc = None;
+        fd_io::encode_with(&path, &bare, &meta).unwrap();
+        let err = verify_written(&path, &original, &healed, &mask, &meta).unwrap_err();
+        assert!(err.contains("ICC"), "{err}");
+        fd_io::encode_with(&path, &healed, &fd_io::Metadata::default()).unwrap();
+        let err = verify_written(&path, &original, &healed, &mask, &meta).unwrap_err();
+        assert!(err.contains("orientation"), "{err}");
     }
 
     /// Encodes a scan at `path` and returns an export of it with one healed
