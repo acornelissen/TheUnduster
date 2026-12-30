@@ -99,8 +99,8 @@ fn adopt_detector<R: tauri::Runtime>(
 }
 
 /// Scans what the loaded detector has not seen yet; frames of an unknown film
-/// type only get their thumbnails. Called again it starts
-/// over with whatever changed, and a scan that is running makes way.
+/// type only get their thumbnails. Called again it starts over with whatever
+/// changed, and a scan that is running makes way.
 ///
 /// Off the main thread because `models` may wait right after launch.
 #[tauri::command(async)]
@@ -108,11 +108,13 @@ pub(crate) fn scan_roll<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     roll: State<'_, roll::RollState>,
 ) -> Result<(), String> {
-    roll.scan_epoch.fetch_add(1, Ordering::SeqCst);
     let detector = models(&app).detector.id();
     if let Some(detector) = &detector {
         adopt_detector(&app, detector)?;
     }
+    // Only now: a running scan that made way earlier could count a frame anew
+    // before the line above clears its count, and would not come back to it.
+    roll.scan_epoch.fetch_add(1, Ordering::SeqCst);
     if roll
         .scanning
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
