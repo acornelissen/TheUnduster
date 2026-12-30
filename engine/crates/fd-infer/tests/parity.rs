@@ -58,6 +58,22 @@ fn probabilities_match_python_reference() {
     );
 }
 
+/// Detector::load cannot report a missing CoreML EP: by default ort only logs
+/// a failed registration and runs the session on the CPU, which would leave
+/// the parity test below comparing CPU with CPU. Ask ort for the error.
+#[cfg(target_os = "macos")]
+fn coreml_registers() -> Result<(), String> {
+    ort::session::Session::builder()
+        .map_err(|e| e.to_string())?
+        .with_execution_providers(
+            [ort::execution_providers::CoreMLExecutionProvider::default()
+                .build()
+                .error_on_failure()],
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 /// The app loads the detector CoreML-first with a CPU fallback (see
 /// DetectorState::load), so its scans run on the CoreML EP while the parity
 /// guarantee above is only proven for CPU. This asserts the EP swap the app
@@ -77,9 +93,15 @@ fn coreml_matches_the_cpu_ep() {
     // The app tolerates a CoreML load failure by falling back to CPU; a test
     // machine without a usable CoreML EP has nothing to compare, so skip
     // rather than fail (the CPU parity test above still covers correctness).
-    let Ok(mut ml) = Detector::load(&model, Ep::CoreML) else {
-        eprintln!("CoreML EP unavailable on this machine; skipping parity check");
-        return;
+    // CI looks for the "max prob diff" line below to tell a skip from a pass.
+    let loaded = coreml_registers()
+        .and_then(|()| Detector::load(&model, Ep::CoreML).map_err(|e| e.to_string()));
+    let mut ml = match loaded {
+        Ok(ml) => ml,
+        Err(reason) => {
+            eprintln!("CoreML EP unavailable, skipping parity check: {reason}");
+            return;
+        }
     };
     let ml_probs = ml.probabilities(&img).unwrap();
     assert_eq!(ml_probs.len(), (w * h) as usize);
