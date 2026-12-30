@@ -28,6 +28,8 @@ The sensitivity slider controls how much gets flagged. Drag it and the circles a
 
 A count of "2,000+" means there are more defects than the app can show. The 2,000 largest and surest get a circle; all of them are healed. It usually means the number next to the slider is too low: drag to the right to flag less.
 
+The "Smallest mark" slider leaves out marks below a size, counted in pixels of the scan. Grain is often flagged as hundreds of tiny specks; raise the slider until only real dust has a circle. What has no circle isn't healed either. The red tint still shows everything the detector found, so a tinted speck without a circle is one you've chosen to leave. Like the sensitivity, the setting belongs to the frame you're on.
+
 After a frame is detected, the Detect button greys out to "Detected" — there's nothing to re-run; the slider works on the saved results.
 
 Press `m` to toggle the red tint and circles on or off without losing your detection results. Press `z` or `shift-z` to jump the view from one flagged defect to the next. The largest and surest ones come first, so you can stop once only specks are left. The circle you're on turns amber, and the status bar says how big it is and how sure the detector is. Press `delete` or `backspace` to remove it — this paints an erase stroke over the spot (undoable like any other stroke) and drops the circle from view.

@@ -151,7 +151,7 @@ async fn run_job<R: tauri::Runtime>(
     job: jobs::Job,
 ) -> Result<(), String> {
     let index = job.index;
-    let (path, file_name, threshold, strokes) =
+    let (path, file_name, filter, strokes) =
         app.state::<roll::RollState>().export_frame_meta(index)?;
     let image_id = app.state::<roll::RollState>().image_id(index)?;
     let _ = app.emit(
@@ -162,7 +162,7 @@ async fn run_job<R: tauri::Runtime>(
             generation,
         },
     );
-    let inputs = HealInputs { threshold, strokes };
+    let inputs = HealInputs { filter, strokes };
     let roll_dir = path.parent().unwrap_or_else(|| std::path::Path::new(""));
     let cache_paths = CachePaths::of(roll_dir, &file_name);
 
@@ -212,14 +212,14 @@ async fn run_job<R: tauri::Runtime>(
                             cancel_check(&app_for_progress)
                         })?;
                     // Read after the detection; see scan_once.
-                    let threshold = app_for_progress
+                    let filter = app_for_progress
                         .state::<roll::RollState>()
-                        .threshold(generation, index)?;
+                        .mark_filter(generation, index)?;
                     let marks = images::components_from_probs(
                         &probs,
                         frame.image.width,
                         frame.image.height,
-                        threshold,
+                        filter,
                     );
                     let pyramid = level_dims.map(|dims| build_prob_pyramid_u8(&probs, &dims));
                     Ok::<_, String>((probs, hash, frame.stamp, pyramid, marks))

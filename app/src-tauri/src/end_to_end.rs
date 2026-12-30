@@ -351,7 +351,10 @@ fn a_roll_from_open_to_export_and_back() {
         let images = session.app.state::<Mutex<Images>>();
         let images = images.lock().unwrap();
         let inputs = HealInputs {
-            threshold: 0.5,
+            filter: images::MarkFilter {
+                threshold: 0.5,
+                min_area: 0,
+            },
             strokes: third.to_vec(),
         };
         let stamp = images.source_stamp(id).unwrap();
@@ -461,7 +464,11 @@ fn a_rescan_counts_at_the_frames_own_sensitivity() {
     session.scan();
     // Nothing is above 1.0. No image is resident, so the count is unknown.
     let roll = session.app.state::<RollState>();
-    roll.set_threshold_and_components(info.generation, 0, 1.0, None, None)
+    let all = images::MarkFilter {
+        threshold: 1.0,
+        min_area: 0,
+    };
+    roll.set_filter_and_components(info.generation, 0, all, None, None)
         .unwrap();
     session.open();
     let (_, events) = session.scan();

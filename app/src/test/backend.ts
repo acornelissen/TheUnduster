@@ -26,6 +26,7 @@ export function frame(index: number, extra: object = {}) {
     index,
     file_name: `raw${index}.tif`,
     threshold: 0.5,
+    min_area: 0,
     approved: false,
     exported: false,
     defect_count: null,

@@ -864,7 +864,10 @@ mod tests {
         ExportCandidate {
             index: 0,
             file_name: file_name.to_string(),
-            threshold: 0.5,
+            filter: crate::images::MarkFilter {
+                threshold: 0.5,
+                min_area: 0,
+            },
             strokes: Vec::new(),
             exported: export_stamp.is_some(),
             export_provenance: None,

@@ -6,7 +6,7 @@ use tauri::{Emitter, State};
 
 use crate::heal_pipeline::{HealInputs, Models, Origin};
 use crate::image_commands::run_heal;
-use crate::images::Images;
+use crate::images::{Images, MarkFilter};
 use crate::job_worker::{spawn_worker_if_idle, JobEvent};
 use crate::{export, jobs, masks, models, roll, stamp_or_skip};
 
@@ -18,8 +18,8 @@ pub(crate) struct SingleExport {
     rehealed: bool,
 }
 
-/// Exports the single open image. `threshold` and `strokes` are its current
-/// inputs, which only the frontend holds in single-image mode; a resident
+/// Exports the single open image. `threshold`, `min_area` and
+/// `strokes` are its current inputs, which only the frontend holds in single-image mode; a resident
 /// heal made from anything else is replaced by a fresh one, the same rule
 /// the roll's Export job follows.
 #[tauri::command]
@@ -29,6 +29,7 @@ pub(crate) async fn export_frame(
     id: u64,
     dest: String,
     threshold: f32,
+    min_area: u32,
     strokes: Vec<masks::Stroke>,
 ) -> Result<SingleExport, String> {
     let dest = std::path::PathBuf::from(dest);
@@ -41,7 +42,11 @@ pub(crate) async fn export_frame(
     let sources = [source];
     // Refuse before a heal that can take minutes, not only at the write.
     export::SourceScans::identify(&sources).ensure_not_source(&dest)?;
-    let healed = run_heal(&app, id, HealInputs { threshold, strokes }).await?;
+    let filter = MarkFilter {
+        threshold,
+        min_area,
+    };
+    let healed = run_heal(&app, id, HealInputs { filter, strokes }).await?;
     let rehealed = healed.origin != Origin::Registry;
     let report = tauri::async_runtime::spawn_blocking(move || {
         let (original, healed, mask) = &healed.parts;
@@ -149,7 +154,7 @@ pub(crate) fn enqueue_exports<R: tauri::Runtime>(
             &models,
             &roll_dir.join(&candidate.file_name),
             &HealInputs {
-                threshold: candidate.threshold,
+                filter: candidate.filter,
                 strokes: candidate.strokes.clone(),
             },
         );

@@ -15,6 +15,13 @@ import type { Level } from "./viewport";
 /** x0, y0, x1, y1 in image pixels. */
 export type Bbox = [number, number, number, number];
 
+/** Which detected pixels count as marks, on screen and for healing alike. */
+export interface MarkFilter {
+  threshold: number;
+  /** Marks of fewer pixels are left alone; 0 keeps all. */
+  minArea: number;
+}
+
 /** One thing the detector found. */
 export interface Mark {
   bbox: Bbox;
@@ -43,6 +50,7 @@ export interface FrameInfo {
   index: number;
   file_name: string;
   threshold: number;
+  min_area: number;
   approved: boolean;
   exported: boolean;
   defect_count: number | null;
@@ -135,11 +143,12 @@ export const ipc = {
   openImage: (path: string) => invoke<ImageInfo>("open_image", { path }),
   closeImage: (id: number) => invoke<void>("close_image", { id }),
   detect: (id: number) => invoke<{ id: number; components_at_half: number }>("detect", { id }),
-  components: (id: number, threshold: number) => invoke<MarkList>("components", { id, threshold }),
-  healFrame: (id: number, threshold: number, strokes: StrokeData[]) =>
-    invoke<unknown>("heal_frame", { id, threshold, strokes }),
-  exportFrame: (id: number, dest: string, threshold: number, strokes: StrokeData[]) =>
-    invoke<SingleExport>("export_frame", { id, dest, threshold, strokes }),
+  components: (id: number, filter: MarkFilter) =>
+    invoke<MarkList>("components", { id, ...filter }),
+  healFrame: (id: number, filter: MarkFilter, strokes: StrokeData[]) =>
+    invoke<unknown>("heal_frame", { id, ...filter, strokes }),
+  exportFrame: (id: number, dest: string, filter: MarkFilter, strokes: StrokeData[]) =>
+    invoke<SingleExport>("export_frame", { id, dest, ...filter, strokes }),
 
   openRoll: (dir: string) => invoke<RollInfo>("open_roll", { dir }),
   closeRoll: () => invoke<void>("close_roll"),
@@ -151,8 +160,8 @@ export const ipc = {
   activateFrame: (index: number, generation: number) =>
     invoke<ImageInfo | null>("activate_frame", { index, generation }),
   /** Resolves to the new count, null when there was nothing to count. */
-  setFrameThreshold: (index: number, threshold: number, generation: number) =>
-    invoke<number | null>("set_frame_threshold", { index, threshold, generation }),
+  setFrameThreshold: (index: number, filter: MarkFilter, generation: number) =>
+    invoke<number | null>("set_frame_threshold", { index, ...filter, generation }),
   /** `seq` must go up with every call: of two that cross on the way, the
    * higher one stays. */
   setFrameStrokes: (

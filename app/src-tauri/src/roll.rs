@@ -10,6 +10,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::cache::SourceStamp;
+use crate::images::MarkFilter;
 
 /// Roll-relative sidecar and thumbnail directory, e.g. `<roll_dir>/.unduster/`.
 const SIDECAR_SUBDIR: &str = ".unduster";
@@ -21,6 +22,9 @@ pub struct Frame {
     pub file_name: String,
     #[serde(default = "default_threshold")]
     pub threshold: f32,
+    /// Detected marks of fewer pixels are neither shown nor healed.
+    #[serde(default)]
+    pub min_area: u32,
     #[serde(default)]
     pub approved: bool,
     #[serde(default)]
@@ -92,6 +96,7 @@ impl Frame {
         Frame {
             file_name,
             threshold: default_threshold(),
+            min_area: 0,
             approved: false,
             exported: false,
             defect_count: None,
@@ -464,10 +469,10 @@ pub struct PendingSave {
     seq: u64,
 }
 
-/// `(file_name, threshold, strokes)` -- the subset of a frame's fields the
+/// `(file_name, filter, strokes)` -- the subset of a frame's fields the
 /// healed-cache batch probe needs, returned by `RollState::frames_meta_snapshot`.
 /// Named to keep that function's signature clippy-clean (`type_complexity`).
-pub type FrameMeta = (String, f32, Vec<crate::masks::Stroke>);
+pub type FrameMeta = (String, MarkFilter, Vec<crate::masks::Stroke>);
 
 /// One approved frame's export-decision inputs, returned by
 /// `RollState::approved_export_snapshot`: everything `enqueue_exports`
@@ -478,7 +483,7 @@ pub type FrameMeta = (String, f32, Vec<crate::masks::Stroke>);
 pub struct ExportCandidate {
     pub index: usize,
     pub file_name: String,
-    pub threshold: f32,
+    pub filter: MarkFilter,
     pub strokes: Vec<crate::masks::Stroke>,
     pub exported: bool,
     pub export_provenance: Option<String>,
@@ -515,6 +520,7 @@ pub struct FrameInfo {
     pub index: usize,
     pub file_name: String,
     pub threshold: f32,
+    pub min_area: u32,
     pub approved: bool,
     pub exported: bool,
     pub defect_count: Option<usize>,
@@ -524,11 +530,19 @@ pub struct FrameInfo {
 }
 
 impl Frame {
+    fn filter(&self) -> MarkFilter {
+        MarkFilter {
+            threshold: self.threshold,
+            min_area: self.min_area,
+        }
+    }
+
     fn info(&self, index: usize) -> FrameInfo {
         FrameInfo {
             index,
             file_name: self.file_name.clone(),
             threshold: self.threshold,
+            min_area: self.min_area,
             approved: self.approved,
             exported: self.exported,
             defect_count: self.defect_count,
@@ -678,7 +692,7 @@ impl RollState {
         *guard = Some(roll);
         // The generation bump happens INSIDE the roll-lock critical section,
         // before the guard drops: every generation-checked setter
-        // (set_exported, record_scan_result, set_threshold_and_components,
+        // (set_exported, record_scan_result, set_filter_and_components,
         // set_image_id, set_image_id_if_absent) re-checks the generation
         // while holding this same lock, so bumping after the drop would
         // leave a window where a stale setter acquires the lock, reads the
@@ -885,16 +899,16 @@ impl RollState {
         Ok(roll.dir.join(&frame.file_name))
     }
 
-    /// Path, file name, stored threshold, and strokes for a frame, read under
+    /// Path, file name, stored mark filter, and strokes for a frame, read under
     /// a single lock acquisition: the transient export pipeline needs all four
     /// together (path to decode, file name to name the destination file,
-    /// threshold to build the mask, strokes to apply), and reading them
+    /// filter to build the mask, strokes to apply), and reading them
     /// separately would risk observing an inconsistent frame across two lock
     /// windows.
     pub fn export_frame_meta(
         &self,
         index: usize,
-    ) -> Result<(PathBuf, String, f32, Vec<crate::masks::Stroke>), String> {
+    ) -> Result<(PathBuf, String, MarkFilter, Vec<crate::masks::Stroke>), String> {
         let guard = self.roll.lock().map_err(|e| e.to_string())?;
         let roll = guard.as_ref().ok_or("no roll open")?;
         let frame = roll
@@ -904,24 +918,24 @@ impl RollState {
         Ok((
             roll.dir.join(&frame.file_name),
             frame.file_name.clone(),
-            frame.threshold,
+            frame.filter(),
             frame.strokes.clone(),
         ))
     }
 
-    /// Frame `index`'s sensitivity, for counting its defects at the value the
+    /// Frame `index`'s mark filter, for counting its defects at the values the
     /// filmstrip and status bar show beside the count.
-    pub fn threshold(&self, generation: u64, index: usize) -> Result<f32, String> {
+    pub fn mark_filter(&self, generation: u64, index: usize) -> Result<MarkFilter, String> {
         let guard = self.roll.lock().map_err(|e| e.to_string())?;
         if self.generation() != generation {
             return Err("roll changed during detection; result discarded".to_string());
         }
         let roll = guard.as_ref().ok_or("no roll open")?;
         let frame = roll.frames.get(index);
-        Ok(frame.ok_or_else(|| format!("no frame {index}"))?.threshold)
+        Ok(frame.ok_or_else(|| format!("no frame {index}"))?.filter())
     }
 
-    /// Sets a frame's threshold together with the recomputed component count
+    /// Sets a frame's threshold and smallest mark together with the recomputed component count
     /// and boxes, in one sidecar write. The sole setter for a frame's
     /// threshold: the operator's sensitivity slider only has fresh
     /// counts/bboxes to offer when the frame's image is registry-resident
@@ -945,19 +959,15 @@ impl RollState {
     /// whose discards are logged. Returning the discard as data keeps the
     /// caller from string-matching an error message to tell "benign race"
     /// from real failures.
-    pub fn set_threshold_and_components(
+    pub fn set_filter_and_components(
         &self,
         generation: u64,
         index: usize,
-        threshold: f32,
+        filter: MarkFilter,
         count: Option<usize>,
         bboxes: Option<Vec<[u32; 4]>>,
     ) -> Result<bool, String> {
-        if !(0.0..=1.0).contains(&threshold) {
-            return Err(format!(
-                "threshold must be finite and within [0, 1], got {threshold}"
-            ));
-        }
+        filter.validate()?;
         let mut guard = self.roll.lock().map_err(|e| e.to_string())?;
         if self.generation.load(Ordering::SeqCst) != generation {
             return Ok(false);
@@ -967,7 +977,8 @@ impl RollState {
             .frames
             .get_mut(index)
             .ok_or_else(|| format!("no frame {index}"))?;
-        frame.threshold = threshold;
+        frame.threshold = filter.threshold;
+        frame.min_area = filter.min_area;
         frame.defect_count = count;
         frame.bboxes = bboxes;
         let pending = self.snapshot_sidecar(roll)?;
@@ -977,7 +988,7 @@ impl RollState {
     }
 
     /// Does nothing when the roll the operator was looking at is gone; see
-    /// `set_threshold_and_components`.
+    /// `set_filter_and_components`.
     pub fn set_approved(
         &self,
         generation: u64,
@@ -1100,7 +1111,7 @@ impl RollState {
             .map(|(index, f)| ExportCandidate {
                 index,
                 file_name: f.file_name.clone(),
-                threshold: f.threshold,
+                filter: f.filter(),
                 strokes: f.strokes.clone(),
                 exported: f.exported,
                 export_provenance: f.export_provenance.clone(),
@@ -1141,7 +1152,7 @@ impl RollState {
             .collect())
     }
 
-    /// Every frame's `(file_name, threshold, strokes)` plus the roll's own
+    /// Every frame's `(file_name, filter, strokes)` plus the roll's own
     /// directory, read under one lock acquisition -- the healed-cache batch
     /// probe (`healed_cached_all`) needs exactly these fields for
     /// every frame to compute each one's heal provenance, and grabbing them
@@ -1155,7 +1166,7 @@ impl RollState {
         let frames = roll
             .frames
             .iter()
-            .map(|f| (f.file_name.clone(), f.threshold, f.strokes.clone()))
+            .map(|f| (f.file_name.clone(), f.filter(), f.strokes.clone()))
             .collect();
         Ok((roll.dir.clone(), frames))
     }
@@ -1250,9 +1261,9 @@ impl RollState {
         Ok(guard.as_ref().ok_or("no roll open")?.dir.clone())
     }
 
-    /// Clears every frame's operator decisions -- threshold, approval,
+    /// Clears every frame's operator decisions -- threshold, smallest mark, approval,
     /// strokes, exported flag and provenance -- while KEEPING scan results.
-    /// Only a count made at another threshold goes with that threshold; the
+    /// Only a count made with another filter goes with that filter; the
     /// scan on reopening counts again from the cached probabilities. The export
     /// stamp stays too: which file we wrote is a fact, not a decision, and
     /// without it the next export would ask about our own files. Backs the
@@ -1262,8 +1273,9 @@ impl RollState {
         let mut guard = self.roll.lock().map_err(|e| e.to_string())?;
         let roll = guard.as_mut().ok_or("no roll open")?;
         for frame in &mut roll.frames {
-            if frame.threshold != default_threshold() {
+            if (frame.threshold, frame.min_area) != (default_threshold(), 0) {
                 frame.threshold = default_threshold();
+                frame.min_area = 0;
                 frame.defect_count = None;
                 frame.bboxes = None;
             }
@@ -1329,6 +1341,13 @@ impl RollState {
 #[cfg(test)]
 mod state_tests {
     use super::*;
+
+    fn at(threshold: f32) -> MarkFilter {
+        MarkFilter {
+            threshold,
+            min_area: 0,
+        }
+    }
 
     const STAMP: SourceStamp = SourceStamp {
         size: 7,
@@ -1489,7 +1508,7 @@ mod state_tests {
         let dir = tempfile::tempdir().unwrap();
         let state = opened_state(dir.path(), 2);
         state
-            .set_threshold_and_components(state.generation(), 0, 0.33, None, None)
+            .set_filter_and_components(state.generation(), 0, at(0.33), None, None)
             .unwrap();
         state.set_approved(state.generation(), 1, true).unwrap();
         let reopened = Roll::open(dir.path()).unwrap();
@@ -1498,33 +1517,33 @@ mod state_tests {
     }
 
     #[test]
-    fn set_threshold_and_components_rejects_non_finite_or_out_of_range_values() {
+    fn set_filter_and_components_rejects_non_finite_or_out_of_range_values() {
         let dir = tempfile::tempdir().unwrap();
         let state = opened_state(dir.path(), 1);
         for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.01, 1.01] {
             let err = state
-                .set_threshold_and_components(state.generation(), 0, bad, None, None)
+                .set_filter_and_components(state.generation(), 0, at(bad), None, None)
                 .unwrap_err();
             assert!(err.contains("threshold"), "error was: {err}");
         }
         // Valid boundary values are accepted.
         state
-            .set_threshold_and_components(state.generation(), 0, 0.0, None, None)
+            .set_filter_and_components(state.generation(), 0, at(0.0), None, None)
             .unwrap();
         state
-            .set_threshold_and_components(state.generation(), 0, 1.0, None, None)
+            .set_filter_and_components(state.generation(), 0, at(1.0), None, None)
             .unwrap();
     }
 
     #[test]
-    fn set_threshold_and_components_persists_all_three_together() {
+    fn set_filter_and_components_persists_all_three_together() {
         let dir = tempfile::tempdir().unwrap();
         let state = opened_state(dir.path(), 1);
         let written = state
-            .set_threshold_and_components(
+            .set_filter_and_components(
                 state.generation(),
                 0,
-                0.72,
+                at(0.72),
                 Some(2),
                 Some(vec![[1, 2, 3, 4], [5, 6, 7, 8]]),
             )
@@ -1540,7 +1559,7 @@ mod state_tests {
     }
 
     #[test]
-    fn set_threshold_and_components_accepts_none_when_not_resident() {
+    fn set_filter_and_components_accepts_none_when_not_resident() {
         let dir = tempfile::tempdir().unwrap();
         let state = opened_state(dir.path(), 1);
         // Seed a prior count/bboxes, then move the threshold with no fresh
@@ -1548,16 +1567,16 @@ mod state_tests {
         // count and boxes are cleared, not left dangling under the new
         // threshold they no longer match.
         state
-            .set_threshold_and_components(
+            .set_filter_and_components(
                 state.generation(),
                 0,
-                0.4,
+                at(0.4),
                 Some(3),
                 Some(vec![[0, 0, 1, 1]]),
             )
             .unwrap();
         state
-            .set_threshold_and_components(state.generation(), 0, 0.6, None, None)
+            .set_filter_and_components(state.generation(), 0, at(0.6), None, None)
             .unwrap();
         let reopened = Roll::open(dir.path()).unwrap();
         assert_eq!(reopened.frames[0].threshold, 0.6);
@@ -1566,14 +1585,14 @@ mod state_tests {
     }
 
     #[test]
-    fn set_threshold_and_components_discards_a_stale_generation_write() {
+    fn set_filter_and_components_discards_a_stale_generation_write() {
         let dir = tempfile::tempdir().unwrap();
         let state = opened_state(dir.path(), 1);
         state
-            .set_threshold_and_components(
+            .set_filter_and_components(
                 state.generation(),
                 0,
-                0.4,
+                at(0.4),
                 Some(3),
                 Some(vec![[0, 0, 1, 1]]),
             )
@@ -1581,7 +1600,7 @@ mod state_tests {
         let stale = state.generation();
         state.open(dir.path()).unwrap(); // bumps generation, reloads sidecar
         let written = state
-            .set_threshold_and_components(stale, 0, 0.9, Some(9), Some(vec![[9, 9, 9, 9]]))
+            .set_filter_and_components(stale, 0, at(0.9), Some(9), Some(vec![[9, 9, 9, 9]]))
             .unwrap();
         assert!(!written);
         // The stale write left threshold, count, and bboxes all untouched.
@@ -1657,10 +1676,10 @@ mod state_tests {
         state.open(dir.path()).unwrap();
         std::fs::write(sidecar_dir(dir.path()), b"in the way").unwrap();
         assert!(state
-            .set_threshold_and_components(state.generation(), 0, 0.8, None, None)
+            .set_filter_and_components(state.generation(), 0, at(0.8), None, None)
             .is_err());
         let (_, frames) = state.frames_meta_snapshot().unwrap();
-        assert_eq!(frames[0].1, 0.8);
+        assert_eq!(frames[0].1, at(0.8));
     }
 
     #[test]
@@ -1687,7 +1706,7 @@ mod state_tests {
         let state = RollState::default();
         state.open(dir.path()).unwrap();
         state
-            .set_threshold_and_components(state.generation(), 1, 0.75, None, None)
+            .set_filter_and_components(state.generation(), 1, at(0.75), None, None)
             .unwrap();
         let stroke = crate::masks::Stroke {
             erase: false,
@@ -1703,9 +1722,9 @@ mod state_tests {
         assert_eq!(frames.len(), 2);
         assert_eq!(
             frames[0],
-            ("a.png".to_string(), default_threshold(), vec![])
+            ("a.png".to_string(), at(default_threshold()), vec![])
         );
-        assert_eq!(frames[1], ("b.png".to_string(), 0.75, vec![stroke]));
+        assert_eq!(frames[1], ("b.png".to_string(), at(0.75), vec![stroke]));
     }
 
     #[test]
@@ -1758,7 +1777,7 @@ mod state_tests {
         for (index, threshold) in [(0, 0.8), (1, 0.5)] {
             let boxes = Some(vec![[1, 1, 2, 2]]);
             state
-                .set_threshold_and_components(generation, index, threshold, Some(4), boxes)
+                .set_filter_and_components(generation, index, at(threshold), Some(4), boxes)
                 .unwrap();
         }
         state.set_approved(state.generation(), 0, true).unwrap();
@@ -1896,7 +1915,7 @@ mod state_tests {
     fn operations_before_open_error_clearly() {
         let state = RollState::default();
         assert!(state
-            .set_threshold_and_components(state.generation(), 0, 0.5, None, None)
+            .set_filter_and_components(state.generation(), 0, at(0.5), None, None)
             .unwrap_err()
             .contains("no roll"));
         assert!(state

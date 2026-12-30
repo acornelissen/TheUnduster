@@ -2,22 +2,26 @@ import { describe, expect, it } from "vitest";
 import { isHealStale } from "./heal";
 
 describe("isHealStale", () => {
-  const captured = { threshold: 0.5, strokeCount: 2 };
+  const captured = { threshold: 0.5, minArea: 4, strokeCount: 2 };
 
-  it("is not stale when threshold and stroke count both match", () => {
-    expect(isHealStale(captured, 0.5, 2)).toBe(false);
+  it("is not stale when nothing changed", () => {
+    expect(isHealStale(captured, { ...captured })).toBe(false);
   });
 
   it("is stale when the threshold has moved", () => {
-    expect(isHealStale(captured, 0.6, 2)).toBe(true);
+    expect(isHealStale(captured, { ...captured, threshold: 0.6 })).toBe(true);
+  });
+
+  it("is stale when the smallest mark has changed", () => {
+    expect(isHealStale(captured, { ...captured, minArea: 0 })).toBe(true);
   });
 
   it("is stale when the stroke count has changed", () => {
-    expect(isHealStale(captured, 0.5, 3)).toBe(true);
-    expect(isHealStale(captured, 0.5, 1)).toBe(true);
+    expect(isHealStale(captured, { ...captured, strokeCount: 3 })).toBe(true);
+    expect(isHealStale(captured, { ...captured, strokeCount: 1 })).toBe(true);
   });
 
   it("is never stale without a capture (never healed or just re-healed)", () => {
-    expect(isHealStale(undefined, 0.9, 99)).toBe(false);
+    expect(isHealStale(undefined, captured)).toBe(false);
   });
 });

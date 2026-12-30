@@ -1,8 +1,9 @@
-/** One slider value on its way to the sidecar, with the frame and roll it was
- * set for: both can have changed by the time it is written. */
-export interface ThresholdSave {
+import type { MarkFilter } from "./ipc";
+
+/** The slider values on their way to the sidecar, with the frame and roll they
+ * were set for: both can have changed by the time they are written. */
+export interface ThresholdSave extends MarkFilter {
   index: number;
-  threshold: number;
   generation: number;
 }
 

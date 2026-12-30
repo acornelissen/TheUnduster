@@ -398,9 +398,11 @@ const HEAL_HEADER_LEN: usize = 8 + 4 + 4 + 4 + 1 + 1 + 32 + 8;
 /// identical f32 bit patterns, which is exactly the invariant we want).
 /// Hashed in a fixed, documented order: detection and healing algorithm
 /// versions, threshold, dilate radius, strokes, detector hash, inpainter
-/// hash, then the source stamp (size LE, then mtime_nanos LE) last.
+/// hash, then the source stamp (size LE, then mtime_nanos LE), and last the
+/// smallest mark, only when it leaves something out: heals and exports from
+/// before it existed keep their names.
 pub fn heal_provenance(
-    threshold: f32,
+    filter: crate::images::MarkFilter,
     dilate_radius: u32,
     strokes: &[crate::masks::Stroke],
     detector_hash: &[u8; 32],
@@ -410,13 +412,16 @@ pub fn heal_provenance(
     let mut hasher = Sha256::new();
     hasher.update(DETECT_ALGO_VERSION.to_le_bytes());
     hasher.update(HEAL_ALGO_VERSION.to_le_bytes());
-    hasher.update(threshold.to_le_bytes());
+    hasher.update(filter.threshold.to_le_bytes());
     hasher.update(dilate_radius.to_le_bytes());
     hasher.update(serde_json::to_vec(strokes).unwrap_or_default());
     hasher.update(detector_hash);
     hasher.update(inpainter_hash);
     hasher.update(source.size.to_le_bytes());
     hasher.update(source.mtime_nanos.to_le_bytes());
+    if filter.min_area > 1 {
+        hasher.update(filter.min_area.to_le_bytes());
+    }
     hasher.finalize().into()
 }
 
@@ -1099,6 +1104,13 @@ pub fn prune_pyramid_cache(dir: &Path, budget_bytes: u64, keep: &Path) {
 mod tests {
     use super::*;
 
+    fn at(threshold: f32) -> crate::images::MarkFilter {
+        crate::images::MarkFilter {
+            threshold,
+            min_area: 0,
+        }
+    }
+
     #[test]
     fn sweep_removes_only_stale_write_temps() {
         let dir = tempfile::tempdir().unwrap();
@@ -1393,7 +1405,7 @@ mod tests {
                 }
             }
         }
-        let prov = heal_provenance(0.5, 2, &[], &[3u8; 32], &[4u8; 32], &stamp());
+        let prov = heal_provenance(at(0.5), 2, &[], &[3u8; 32], &[4u8; 32], &stamp());
         write_heal(&p, &original, &healed, &mask, &prov).unwrap();
         let (back, back_mask) = read_heal(&p, &original, &prov).expect("cache hit");
         assert_eq!(back_mask, mask);
@@ -1424,7 +1436,7 @@ mod tests {
                 }
             }
         }
-        let prov = heal_provenance(0.5, 2, &[], &[3u8; 32], &[4u8; 32], &stamp());
+        let prov = heal_provenance(at(0.5), 2, &[], &[3u8; 32], &[4u8; 32], &stamp());
         write_heal(&p, &original, &healed, &mask, &prov).unwrap();
         let (back, back_mask) = read_heal(&p, &original, &prov).expect("cache hit");
         assert_eq!(back_mask, mask);
@@ -1443,16 +1455,16 @@ mod tests {
         let original = noisy16(16, 16);
         let healed = original.clone();
         let mask = vec![false; 256];
-        let prov = heal_provenance(0.5, 2, &[], &[3u8; 32], &[4u8; 32], &stamp());
+        let prov = heal_provenance(at(0.5), 2, &[], &[3u8; 32], &[4u8; 32], &stamp());
         write_heal(&p, &original, &healed, &mask, &prov).unwrap();
-        let other = heal_provenance(0.51, 2, &[], &[3u8; 32], &[4u8; 32], &stamp());
+        let other = heal_provenance(at(0.51), 2, &[], &[3u8; 32], &[4u8; 32], &stamp());
         assert!(read_heal(&p, &original, &other).is_none());
         assert!(p.exists(), "provenance miss keeps the file");
     }
 
     #[test]
     fn heal_provenance_distinguishes_every_input() {
-        let base = heal_provenance(0.5, 2, &[], &[0u8; 32], &[0u8; 32], &stamp());
+        let base = heal_provenance(at(0.5), 2, &[], &[0u8; 32], &[0u8; 32], &stamp());
         let stroke = crate::masks::Stroke {
             erase: false,
             radius: 5.0,
@@ -1460,16 +1472,16 @@ mod tests {
         };
         assert_ne!(
             base,
-            heal_provenance(0.6, 2, &[], &[0u8; 32], &[0u8; 32], &stamp())
+            heal_provenance(at(0.6), 2, &[], &[0u8; 32], &[0u8; 32], &stamp())
         );
         assert_ne!(
             base,
-            heal_provenance(0.5, 3, &[], &[0u8; 32], &[0u8; 32], &stamp())
+            heal_provenance(at(0.5), 3, &[], &[0u8; 32], &[0u8; 32], &stamp())
         );
         assert_ne!(
             base,
             heal_provenance(
-                0.5,
+                at(0.5),
                 2,
                 std::slice::from_ref(&stroke),
                 &[0u8; 32],
@@ -1479,11 +1491,11 @@ mod tests {
         );
         assert_ne!(
             base,
-            heal_provenance(0.5, 2, &[], &[1u8; 32], &[0u8; 32], &stamp())
+            heal_provenance(at(0.5), 2, &[], &[1u8; 32], &[0u8; 32], &stamp())
         );
         assert_ne!(
             base,
-            heal_provenance(0.5, 2, &[], &[0u8; 32], &[1u8; 32], &stamp())
+            heal_provenance(at(0.5), 2, &[], &[0u8; 32], &[1u8; 32], &stamp())
         );
         let other_stamp = SourceStamp {
             size: stamp().size + 1,
@@ -1491,8 +1503,20 @@ mod tests {
         };
         assert_ne!(
             base,
-            heal_provenance(0.5, 2, &[], &[0u8; 32], &[0u8; 32], &other_stamp)
+            heal_provenance(at(0.5), 2, &[], &[0u8; 32], &[0u8; 32], &other_stamp)
         );
+        // A smallest mark of 1 px leaves nothing out, so the heals and exports
+        // from before there was one keep their provenance.
+        let at_least = |min_area| {
+            let filter = crate::images::MarkFilter {
+                min_area,
+                ..at(0.5)
+            };
+            heal_provenance(filter, 2, &[], &[0u8; 32], &[0u8; 32], &stamp())
+        };
+        assert_eq!(base, at_least(1));
+        assert_ne!(base, at_least(2));
+        assert_ne!(at_least(2), at_least(3));
     }
 
     #[test]
@@ -1510,7 +1534,7 @@ mod tests {
             hasher.update(stamp().mtime_nanos.to_le_bytes());
             hasher.finalize().into()
         };
-        let now = heal_provenance(0.5, 2, &[], &[3u8; 32], &[4u8; 32], &stamp());
+        let now = heal_provenance(at(0.5), 2, &[], &[3u8; 32], &[4u8; 32], &stamp());
         assert_eq!(now, digest(DETECT_ALGO_VERSION, HEAL_ALGO_VERSION));
         // Bumping either one makes every earlier heal a miss.
         assert_ne!(now, digest(DETECT_ALGO_VERSION + 1, HEAL_ALGO_VERSION));
@@ -1524,7 +1548,7 @@ mod tests {
         let original = noisy16(16, 16);
         let healed = original.clone();
         let mask = vec![false; 256];
-        let prov = heal_provenance(0.5, 2, &[], &[3u8; 32], &[4u8; 32], &stamp());
+        let prov = heal_provenance(at(0.5), 2, &[], &[3u8; 32], &[4u8; 32], &stamp());
         write_heal(&p, &original, &healed, &mask, &prov).unwrap();
 
         // Patch the magic to the pre-stamp value -- a heal file written
@@ -1545,7 +1569,7 @@ mod tests {
         let original = noisy16(16, 16);
         let healed = original.clone();
         let mask = vec![false; 256];
-        let prov = heal_provenance(0.5, 2, &[], &[3u8; 32], &[4u8; 32], &stamp());
+        let prov = heal_provenance(at(0.5), 2, &[], &[3u8; 32], &[4u8; 32], &stamp());
         write_heal(&p, &original, &healed, &mask, &prov).unwrap();
 
         // Header layout: magic(8) version(4) width(4) height(4) channels(1)
@@ -1573,7 +1597,7 @@ mod tests {
         let healed = original.clone();
         let mut mask = vec![false; 256];
         mask[0] = true; // one masked pixel -> expects 1 * 3 * 2 = 6 bytes of values
-        let prov = heal_provenance(0.5, 2, &[], &[3u8; 32], &[4u8; 32], &stamp());
+        let prov = heal_provenance(at(0.5), 2, &[], &[3u8; 32], &[4u8; 32], &stamp());
         write_heal(&p, &original, &healed, &mask, &prov).unwrap();
 
         // Replace the values section with a zstd frame that decompresses to
@@ -1607,7 +1631,7 @@ mod tests {
         let original = noisy16(16, 16);
         let healed = original.clone();
         let mask = vec![false; 256];
-        let prov = heal_provenance(0.5, 2, &[], &[3u8; 32], &[4u8; 32], &stamp());
+        let prov = heal_provenance(at(0.5), 2, &[], &[3u8; 32], &[4u8; 32], &stamp());
         write_heal(&p, &original, &healed, &mask, &prov).unwrap();
 
         assert!(heal_cache_matches(&p, &prov));
@@ -1620,10 +1644,10 @@ mod tests {
         let original = noisy16(16, 16);
         let healed = original.clone();
         let mask = vec![false; 256];
-        let prov = heal_provenance(0.5, 2, &[], &[3u8; 32], &[4u8; 32], &stamp());
+        let prov = heal_provenance(at(0.5), 2, &[], &[3u8; 32], &[4u8; 32], &stamp());
         write_heal(&p, &original, &healed, &mask, &prov).unwrap();
 
-        let drifted = heal_provenance(0.51, 2, &[], &[3u8; 32], &[4u8; 32], &stamp());
+        let drifted = heal_provenance(at(0.51), 2, &[], &[3u8; 32], &[4u8; 32], &stamp());
         assert!(!heal_cache_matches(&p, &drifted));
 
         // Absent file: no cache entry at all is simply not a match, not an
@@ -1646,7 +1670,7 @@ mod tests {
         let original = noisy16(16, 16);
         let healed = original.clone();
         let mask = vec![false; 256];
-        let prov = heal_provenance(0.5, 2, &[], &[3u8; 32], &[4u8; 32], &stamp());
+        let prov = heal_provenance(at(0.5), 2, &[], &[3u8; 32], &[4u8; 32], &stamp());
         write_heal(&p, &original, &healed, &mask, &prov).unwrap();
 
         let mut bytes = std::fs::read(&p).unwrap();
@@ -1667,7 +1691,7 @@ mod tests {
     #[test]
     fn heal_cache_matches_rejects_truncated_or_wrong_magic_files() {
         let dir = tempfile::tempdir().unwrap();
-        let prov = heal_provenance(0.5, 2, &[], &[3u8; 32], &[4u8; 32], &stamp());
+        let prov = heal_provenance(at(0.5), 2, &[], &[3u8; 32], &[4u8; 32], &stamp());
 
         let short = dir.path().join("short.heal");
         std::fs::write(&short, vec![0u8; HEAL_HEADER_LEN - 1]).unwrap();
@@ -1987,7 +2011,7 @@ mod tests {
         let p = dir.path().join("a.heal");
         let original = noisy8(64, 64);
         let mask = vec![true; 64 * 64];
-        let prov = heal_provenance(0.5, 2, &[], &[3u8; 32], &[4u8; 32], &stamp());
+        let prov = heal_provenance(at(0.5), 2, &[], &[3u8; 32], &[4u8; 32], &stamp());
         write_heal(&p, &original, &original, &mask, &prov).unwrap();
         flip_byte(&p, 1000);
         assert!(read_heal(&p, &original, &prov).is_none());

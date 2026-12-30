@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import Icon from "./Icon.svelte";
-  import { ipc, type Bbox, type ImageInfo, type Mark, type MarkList } from "./ipc";
-  import { describeMark } from "./marks";
+  import { ipc, type Bbox, type ImageInfo, type Mark, type MarkFilter, type MarkList } from "./ipc";
+  import { describeMark, sameFilter } from "./marks";
   import { fitZoom, visibleTiles, ringsFor, ringForBbox, wheelZoomFactor, TILE } from "./viewport";
   import { TileRenderer, type StrokeSegment } from "./renderer";
   import { healedTilePath, originalTilePath, probTilePath, type TileRevs } from "./tilerevs";
@@ -18,9 +18,8 @@
   import { watchPixelRatio } from "./pixelratio";
   import { eraseStrokeForBbox, nextCurrentAfterRemoval } from "./detections";
 
-  interface Overlay {
+  interface Overlay extends MarkFilter {
     enabled: boolean;
-    threshold: number;
   }
 
   let {
@@ -87,24 +86,24 @@
   let wipeHover = $state(false);
   /** Grab tolerance around the divider, canvas px. */
   const WIPE_GRAB = 8;
-  // The threshold `detections` was last populated for -- via a fresh
+  // The slider values `detections` was last populated for -- via a fresh
   // `components` fetch (refreshDetections) or a caller-supplied result
-  // (setDetections). Lets the slider $effect below tell "the threshold
-  // actually changed" apart from "detected flipped true/false at the same
-  // threshold", so a probe-driven detected flip doesn't schedule a redundant
+  // (setDetections). Lets the slider $effect below tell "a slider
+  // actually moved" apart from "detected flipped true/false at the same
+  // values", so a probe-driven detected flip doesn't schedule a redundant
   // refetch of data it was just handed.
   //
   // $state, deliberately: the slider $effect's equality gate reads this, so
-  // a refetch that RESOLVES at a threshold the slider has since left (drag
+  // a refetch that RESOLVES at a value the slider has since left (drag
   // A -> B, B's fetch lands after a return to A) reruns the effect, which
   // sees the mismatch and schedules the corrective refetch. As a plain
   // variable the resolve-time write would be invisible and B's boxes would
   // sit undimmed under an A slider with nothing left to fix them.
-  let lastFetchedThreshold: number | null = $state(null);
+  let lastFetched: MarkFilter | null = $state.raw(null);
   // True from the moment a slider-driven refetch is (re)scheduled until
   // refreshDetections resolves; drives the dimmed defect-ring paint below so
   // the operator can see the rings are stale rather than trusting circles
-  // that no longer match the current threshold.
+  // that no longer match the current sliders.
   let refreshPending = $state(false);
 
   let brushMode: "off" | "paint" | "erase" = $state("off");
@@ -144,7 +143,7 @@
     lastInfoId = info.id;
     detections = [];
     current = -1;
-    lastFetchedThreshold = null;
+    lastFetched = null;
     showHealed = false;
     wipeActive = false;
     wipeDragging = false;
@@ -187,17 +186,17 @@
     requestFrame();
   });
 
-  export async function refreshDetections(threshold: number) {
+  export async function refreshDetections(filter: MarkFilter) {
     const { id } = info;
     let list: MarkList | null = null;
     try {
-      list = await ipc.components(id, threshold);
+      list = await ipc.components(id, filter);
     } catch {
       // no detection run yet; leave detections empty until `detect` succeeds
     }
     if (info.id !== id) return; // another frame's marks
     refreshPending = false;
-    if (list) setDetections(list, threshold);
+    if (list) setDetections(list, filter);
     else {
       detections = [];
       current = -1;
@@ -208,18 +207,18 @@
   /** Feeds detections the caller already fetched (the activation probe's own
    * `components` call) straight into the viewer, instead of App awaiting a
    * second `refreshDetections` call that would re-invoke `components` with
-   * the identical id+threshold. Same net effect as `refreshDetections` on
+   * the identical arguments. Same net effect as `refreshDetections` on
    * success -- detections replace, cycling resets, the live count updates,
-   * a redraw is requested -- minus the invoke. `threshold` records as
-   * `lastFetchedThreshold` so the slider $effect below recognizes these
-   * detections are already current for that threshold and, when the caller
+   * a redraw is requested -- minus the invoke. `filter` records as
+   * `lastFetched` so the slider $effect below recognizes these
+   * detections are already current for that filter and, when the caller
    * flips `detected` right after this call, does not schedule a redundant
    * debounced refetch. */
-  export function setDetections(list: MarkList, threshold: number) {
+  export function setDetections(list: MarkList, filter: MarkFilter) {
     detections = list.marks;
     detectedTotal = list.total;
     current = -1;
-    lastFetchedThreshold = threshold;
+    lastFetched = filter;
     onDetectionsChange?.(detectedTotal);
     requestFrame();
   }
@@ -273,25 +272,25 @@
     // Viewer mount doesn't fire a doomed `components` call before `detect`
     // has ever run.
     //
-    // This effect also reruns when `detected` flips true with the threshold
+    // This effect also reruns when `detected` flips true with the sliders
     // unchanged (the activation probe's detected-flip): `setDetections`
-    // recorded that threshold as `lastFetchedThreshold`, so the refetch below
+    // recorded those values as `lastFetched`, so the refetch below
     // is skipped -- the detections it would fetch are already in hand. A
-    // genuine threshold change never matches `lastFetchedThreshold` and still
+    // genuine change never matches `lastFetched` and still
     // refetches, keeping the slider live.
-    const threshold = overlay.threshold;
+    const filter = { threshold: overlay.threshold, minArea: overlay.minArea };
     void overlay.enabled;
     requestFrame();
     clearTimeout(refreshTimer);
-    if (detected && threshold !== lastFetchedThreshold) {
+    if (detected && !(lastFetched && sameFilter(filter, lastFetched))) {
       refreshPending = true;
       refreshTimer = setTimeout(() => {
-        refreshDetections(threshold);
+        refreshDetections(filter);
       }, 250);
     } else {
-      // A slider wiggle back to the fetched threshold within the debounce
+      // A slider wiggle back to the fetched value within the debounce
       // (A -> B -> A) lands here having cleared B's timer above; the rings
-      // aren't stale -- detections match this threshold -- so undim them.
+      // aren't stale -- detections match this value -- so undim them.
       // Without this the dimmed paint would persist until the next real
       // refetch resolved.
       refreshPending = false;
@@ -461,7 +460,7 @@
       const source = markerBoxes();
       const ringsVisible = overlay.enabled;
       if (ringsVisible && source.length > 0) {
-        // Dimmed while a threshold refetch is in flight, for both colors
+        // Dimmed while a slider refetch is in flight, for both colors
         // below, so the operator can see the drawn circles are stale rather
         // than trusting them at full strength.
         const alpha = refreshPending ? 0.35 : 1.0;

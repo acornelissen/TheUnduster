@@ -52,8 +52,10 @@ function rustArguments(command: string): string[] {
 }
 
 describe("ipc", () => {
+  // Any argument will do, but a filter's fields are sent one by one.
+  const args = Array(6).fill({ threshold: 0.5, minArea: 0 });
   for (const send of Object.values(ipc)) {
-    (send as (...args: unknown[]) => unknown)();
+    (send as (...args: unknown[]) => unknown)(...args);
   }
 
   it("covers exactly the commands lib.rs registers", () => {

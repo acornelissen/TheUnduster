@@ -234,14 +234,14 @@ async fn scan_once<R: tauri::Runtime>(app: &tauri::AppHandle<R>, plan: &roll::Sc
             })?;
             // Read after the detection, which takes seconds in which the
             // operator can move the slider.
-            let threshold = app_for_task
+            let filter = app_for_task
                 .state::<roll::RollState>()
-                .threshold(generation, index)?;
+                .mark_filter(generation, index)?;
             let marks = images::components_from_probs(
                 &probs,
                 frame.image.width,
                 frame.image.height,
-                threshold,
+                filter,
             );
             let counted_from = frame
                 .stamp

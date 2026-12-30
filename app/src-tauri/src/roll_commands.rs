@@ -7,7 +7,7 @@ use tauri::State;
 
 use crate::heal_pipeline::{CachePaths, HealInputs, Models};
 use crate::image_commands::compute_components;
-use crate::images::Images;
+use crate::images::{Images, MarkFilter};
 use crate::{cache, jobs, masks, models, roll, stamp_or_skip};
 
 /// Probes whether frame `index`'s on-disk heal cache matches its CURRENT
@@ -34,8 +34,8 @@ pub(crate) fn heal_cached<R: tauri::Runtime>(
     roll: State<'_, roll::RollState>,
     index: usize,
 ) -> Result<bool, String> {
-    let (path, file_name, threshold, strokes) = roll.export_frame_meta(index)?;
-    let inputs = HealInputs { threshold, strokes };
+    let (path, file_name, filter, strokes) = roll.export_frame_meta(index)?;
+    let inputs = HealInputs { filter, strokes };
     Ok(path
         .parent()
         .is_some_and(|dir| is_heal_cached(&models(&app), dir, &file_name, &inputs)))
@@ -76,13 +76,8 @@ pub(crate) async fn healed_cached_all<R: tauri::Runtime>(
     tauri::async_runtime::spawn_blocking(move || {
         frames
             .into_iter()
-            .map(|(file_name, threshold, strokes)| {
-                is_heal_cached(
-                    &models,
-                    &dir,
-                    &file_name,
-                    &HealInputs { threshold, strokes },
-                )
+            .map(|(file_name, filter, strokes)| {
+                is_heal_cached(&models, &dir, &file_name, &HealInputs { filter, strokes })
             })
             .collect()
     })
@@ -187,7 +182,7 @@ pub(crate) fn delete_roll_data(
     Ok(dir.to_string_lossy().into_owned())
 }
 
-/// Sets a frame's threshold and, when the frame's image is registry-resident
+/// Sets a frame's threshold and smallest mark and, when the frame's image is registry-resident
 /// with probabilities, recomputes and persists its component count and boxes
 /// alongside it -- so the filmstrip's defect-count chip (sourced from the
 /// sidecar) follows the sensitivity slider. Returns the new count: `None` when the
@@ -211,16 +206,21 @@ pub(crate) async fn set_frame_threshold(
     images: State<'_, Mutex<Images>>,
     index: usize,
     threshold: f32,
+    min_area: u32,
     generation: u64,
 ) -> Result<Option<usize>, String> {
+    let filter = MarkFilter {
+        threshold,
+        min_area,
+    };
     let (count, bboxes) = match roll.image_id(index)? {
-        Some(id) => match compute_components(&images, id, threshold).await? {
+        Some(id) => match compute_components(&images, id, filter).await? {
             Some(marks) => (Some(marks.total), Some(marks.bboxes())),
             None => (None, None),
         },
         None => (None, None),
     };
-    if roll.set_threshold_and_components(generation, index, threshold, count, bboxes)? {
+    if roll.set_filter_and_components(generation, index, filter, count, bboxes)? {
         Ok(count)
     } else {
         Ok(None)

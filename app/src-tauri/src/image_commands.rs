@@ -8,7 +8,9 @@ use tauri::{Emitter, Manager, State};
 use crate::heal_pipeline::{
     detect_probs, ensure_healed, CachePaths, HealInputs, Healed, Origin, SourceFrame, Step,
 };
-use crate::images::{self, build_prob_pyramid_u8, ImageInfo, Images, MarkList, Prepared};
+use crate::images::{
+    self, build_prob_pyramid_u8, ImageInfo, Images, MarkFilter, MarkList, Prepared,
+};
 use crate::{emit_tiles_revised, masks, models, roll, stamp_or_skip, Progress};
 
 #[tauri::command]
@@ -135,7 +137,11 @@ async fn run_detect(
     // as the components/set_frame_threshold commands: this was the last sync
     // CCL under the Images lock (TheUnduster-u98). Still primes the memo for
     // the threshold slider's first render.
-    let components_at_half = compute_components(images, id, 0.5)
+    let half = MarkFilter {
+        threshold: 0.5,
+        min_area: 0,
+    };
+    let components_at_half = compute_components(images, id, half)
         .await?
         .unwrap_or_default()
         .total;
@@ -256,6 +262,7 @@ pub(crate) async fn heal_frame(
     app: tauri::AppHandle,
     id: u64,
     threshold: f32,
+    min_area: u32,
     strokes: Vec<masks::Stroke>,
 ) -> Result<HealSummary, String> {
     let _ = app.emit(
@@ -265,7 +272,11 @@ pub(crate) async fn heal_frame(
             stage: "healing",
         },
     );
-    let result = run_heal(&app, id, HealInputs { threshold, strokes }).await;
+    let filter = MarkFilter {
+        threshold,
+        min_area,
+    };
+    let result = run_heal(&app, id, HealInputs { filter, strokes }).await;
     let _ = app.emit("app-progress", Progress { id, stage: "ready" });
     result.map(|healed| HealSummary {
         id,
@@ -276,7 +287,7 @@ pub(crate) async fn heal_frame(
     })
 }
 
-/// Runs the connected-component walk for `(id, threshold)` for a caller that
+/// Runs the connected-component walk for `(id, filter)` for a caller that
 /// wants it OFF the registry lock: a memo hit returns without ever touching
 /// the probs, and a miss clones the probs `Arc` under a brief lock, walks
 /// the CCL in a blocking-pool thread (so it holds neither the lock nor --
@@ -288,11 +299,11 @@ pub(crate) async fn heal_frame(
 pub(crate) async fn compute_components(
     images: &State<'_, Mutex<Images>>,
     id: u64,
-    threshold: f32,
+    filter: MarkFilter,
 ) -> Result<Option<MarkList>, String> {
     let snapshot = {
         let images = images.lock().map_err(|e| e.to_string())?;
-        if let Some(hit) = images.components_memo_hit(id, threshold) {
+        if let Some(hit) = images.components_memo_hit(id, filter) {
             return Ok(Some(hit));
         }
         images.probs_snapshot(id)
@@ -302,13 +313,13 @@ pub(crate) async fn compute_components(
     };
     let probs_for_walk = probs.clone();
     let marks = tauri::async_runtime::spawn_blocking(move || {
-        images::components_from_probs(&probs_for_walk, width, height, threshold)
+        images::components_from_probs(&probs_for_walk, width, height, filter)
     })
     .await
     .map_err(|e| e.to_string())?;
     {
         let mut images = images.lock().map_err(|e| e.to_string())?;
-        images.store_components_memo(id, &probs, threshold, marks.clone());
+        images.store_components_memo(id, &probs, filter, marks.clone());
     }
     Ok(Some(marks))
 }
@@ -318,8 +329,13 @@ pub(crate) async fn components(
     images: State<'_, Mutex<Images>>,
     id: u64,
     threshold: f32,
+    min_area: u32,
 ) -> Result<MarkList, String> {
-    compute_components(&images, id, threshold)
+    let filter = MarkFilter {
+        threshold,
+        min_area,
+    };
+    compute_components(&images, id, filter)
         .await?
         .ok_or_else(|| format!("no detection for image {id}"))
 }

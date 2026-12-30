@@ -3,7 +3,7 @@
  * the component) so the composition logic -- activity priority order in
  * particular -- has direct test coverage without mounting Svelte. */
 
-import { formatCount } from "./marks";
+import { formatCount, minAreaLabel } from "./marks";
 
 export interface ActivityInput {
   modelStatus: "loaded" | "available" | "missing" | "downloading" | "fixture";
@@ -51,6 +51,7 @@ export interface LeftZoneInput {
   position: { index: number; total: number } | null;
   defectCount: number | null;
   threshold: number;
+  minArea: number;
   /** The registry holds live healed tiles for this frame right now -- SPACE
    * has something to toggle. */
   healed: boolean;
@@ -90,7 +91,8 @@ export function composeLeft(input: LeftZoneInput): string {
   }
   if (input.defectCount !== null) {
     const noun = input.defectCount === 1 ? "defect" : "defects";
-    parts.push(`${formatCount(input.defectCount)} ${noun} at ${input.threshold.toFixed(2)}`);
+    const size = input.minArea > 1 ? `, ${minAreaLabel(input.minArea)} and up` : "";
+    parts.push(`${formatCount(input.defectCount)} ${noun} at ${input.threshold.toFixed(2)}${size}`);
   } else {
     parts.push("not yet detected");
   }

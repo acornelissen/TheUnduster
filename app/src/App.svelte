@@ -18,10 +18,19 @@
     runningKindAt,
     type JobStates,
   } from "./lib/jobstate";
-  import { isHealStale } from "./lib/heal";
+  import { MIN_AREAS, minAreaLabel, minAreaStop } from "./lib/marks";
+  import { isHealStale, type HealCapture } from "./lib/heal";
   import { enqueueExport, healedFileName } from "./lib/export";
   import { routeDrop, type PathKind } from "./lib/drop";
-  import { ipc, onEvent, type FrameInfo, type ImageInfo, type JobId, type RollInfo } from "./lib/ipc";
+  import {
+    ipc,
+    onEvent,
+    type FrameInfo,
+    type ImageInfo,
+    type JobId,
+    type MarkFilter,
+    type RollInfo,
+  } from "./lib/ipc";
   import {
     downloadCancelling,
     downloadEnded,
@@ -116,7 +125,12 @@
 
   let loading: string | null = $state(null);
   let viewer: Viewer | undefined = $state();
-  let overlay = $state({ enabled: true, threshold: 0.5 });
+  let overlay = $state({ enabled: true, threshold: 0.5, minArea: 0 });
+
+  /** The marks that count on the frame on screen, as the sliders are now. */
+  function markFilter(): MarkFilter {
+    return { threshold: overlay.threshold, minArea: overlay.minArea };
+  }
   let detected = $state(false);
   // Live defect count at the current slider threshold, fed by the Viewer's
   // `onDetectionsChange` callback once probabilities exist (either via probe
@@ -263,7 +277,7 @@
   // is only a display hint. Entries are never removed -- the map is
   // session-scoped and tiny (one entry per frame ever healed), so there is
   // nothing worth the complexity of cleaning up.
-  let healInputs: Record<string, { threshold: number; strokeCount: number }> = $state({});
+  let healInputs: Record<string, HealCapture> = $state({});
   // Roll-mode only: frame index -> whether the on-disk heal cache matches
   // that frame's CURRENT inputs, i.e. whether reactivating it would replay
   // an existing heal instantly. Distinct from `revs.healed` (live registry
@@ -378,6 +392,7 @@
       if (e.kind === "heal" && frame) {
         healInputs[`roll:${e.index}`] = {
           threshold: frame.threshold,
+          minArea: frame.min_area,
           strokeCount: frame.strokes.length,
         };
       }
@@ -418,7 +433,7 @@
       if (e.index === currentIndex) {
         if (e.kind === "detect") {
           detected = true;
-          void viewer?.refreshDetections(overlay.threshold);
+          void viewer?.refreshDetections(markFilter());
         }
       }
     });
@@ -711,7 +726,7 @@
     }
     const dir = roll.dir;
     const ok = await confirm(
-      "Clear thresholds, approvals, brush strokes, and exported flags for every frame in this roll? Detection caches and thumbnails are kept, so re-detecting is instant.",
+      "Clear sensitivity, smallest mark, approvals, brush strokes, and exported flags for every frame in this roll? Detection caches and thumbnails are kept, so re-detecting is instant.",
       { title: "Reset roll decisions", kind: "warning" },
     );
     if (!ok) return;
@@ -954,12 +969,12 @@
       }
       const dest = await save(saveOptions);
       if (!dest) return;
-      const threshold = overlay.threshold;
+      const filter = markFilter();
       const strokes = currentStrokes();
       const key = strokeKey();
-      const { changed_pixels, rehealed } = await ipc.exportFrame(info.id, dest, threshold, strokes);
+      const { changed_pixels, rehealed } = await ipc.exportFrame(info.id, dest, filter, strokes);
       // What is on disk, and now in the registry, was healed from these.
-      if (key) healInputs[key] = { threshold, strokeCount: strokes.length };
+      if (key) healInputs[key] = { ...filter, strokeCount: strokes.length };
       const reason = rehealed ? "; healed again first because the settings had changed" : "";
       pushInfo(`exported ${changed_pixels} changed pixel${changed_pixels === 1 ? "" : "s"}${reason}`);
     } catch (e) {
@@ -980,10 +995,10 @@
    * populate immediately.
    *
    * This is the only CCL walk an activation triggers: `setDetections` records
-   * `overlay.threshold` as the Viewer's `lastFetchedThreshold`, so the
+   * the slider values as the Viewer's `lastFetched`, so the
    * `detected` flip below -- which reruns the Viewer's slider $effect --
-   * finds the threshold unchanged and skips its debounced refetch instead of
-   * re-invoking `components` with the identical id+threshold.
+   * finds them unchanged and skips its debounced refetch instead of
+   * re-invoking `components` with the identical arguments.
    *
    * The registry's own probs restore is a fire-and-forget background task on
    * the Rust side, so a probe taken right at activation can race it and miss.
@@ -994,17 +1009,17 @@
    * frame. */
   function probeDetected(id: number) {
     async function attempt(): Promise<boolean> {
-      // Captured ONCE, before the await: these boxes are the answer for THIS
-      // threshold. Reading overlay.threshold again after the await would,
+      // Captured ONCE, before the await: these marks are the answer for THIS
+      // filter. Reading the sliders again after the await would,
       // if the operator moved the slider mid-probe, record T1's boxes as
-      // current for T2 -- and the slider effect's lastFetchedThreshold
+      // current for T2 -- and the slider effect's lastFetched
       // equality check would then suppress the corrective refetch forever.
-      // Recording the true fetch threshold keeps that check honest: a
-      // mid-await slider move leaves it different from the live threshold,
+      // Recording the fetched filter keeps that check honest: a
+      // mid-await slider move leaves it different from the live one,
       // so the effect refetches as it should.
-      const threshold = overlay.threshold;
+      const filter = markFilter();
       try {
-        const marks = await ipc.components(id, threshold);
+        const marks = await ipc.components(id, filter);
         if (info?.id !== id) return true; // stale: a newer frame is active, but not a miss
         // Fill the Viewer's live detections BEFORE flipping `detected`:
         // markerBoxes switches sources on the flip, and the frame-switch
@@ -1013,7 +1028,7 @@
         // also feeds liveDefectCount via onDetectionsChange.) Synchronous --
         // no invoke, so no stale-frame check needed between this and the
         // flip below.
-        viewer?.setDetections(marks, threshold);
+        viewer?.setDetections(marks, filter);
         detected = true;
         liveDefectCount = marks.total;
         return true;
@@ -1101,11 +1116,12 @@
     const index = currentIndex;
     loading = "Opening frame";
     overlay.threshold = roll.frames[index].threshold;
+    overlay.minArea = roll.frames[index].min_area;
     // Snapshot for the restore-case heal-inputs capture below: the slider
     // stays live during the activation await and mutates the same frame
     // object in place, so reading it post-await could record a live edit
     // instead of the persisted values the cached heal actually matched.
-    const persistedThreshold = roll.frames[index].threshold;
+    const persistedFilter = markFilter();
     const persistedStrokeCount = roll.frames[index].strokes.length;
     // Captured now, schedule-time, same shape as the threshold-save debounce:
     // the backend re-checks this against the live roll under the same lock
@@ -1152,7 +1168,7 @@
     // capture point (heal job-done) always overwrites this if one exists.
     if (result.revs.healed > 0 && !(`roll:${index}` in healInputs)) {
       healInputs[`roll:${index}`] = {
-        threshold: persistedThreshold,
+        ...persistedFilter,
         strokeCount: persistedStrokeCount,
       };
     }
@@ -1234,13 +1250,13 @@
     void saveDecision(ipc.unapproveFrame(currentIndex, roll.generation));
   }
 
-  const thresholds = new ThresholdSaver(async ({ index, threshold, generation }) => {
+  const thresholds = new ThresholdSaver(async ({ index, generation, ...filter }) => {
     // Set for a roll that is gone: nothing to write, and failing would make
     // the saver retry it against the roll that replaced it.
     if (generation !== rollGeneration) return;
     let count: number | null;
     try {
-      count = await ipc.setFrameThreshold(index, threshold, generation);
+      count = await ipc.setFrameThreshold(index, filter, generation);
     } catch (e) {
       if (generation !== rollGeneration) return;
       pushError(String(e));
@@ -1281,9 +1297,10 @@
 
   function onThresholdInput() {
     if (!roll || rollGeneration === null) return;
-    const threshold = overlay.threshold;
-    roll.frames[currentIndex].threshold = threshold;
-    thresholds.schedule({ index: currentIndex, threshold, generation: rollGeneration });
+    const filter = markFilter();
+    roll.frames[currentIndex].threshold = filter.threshold;
+    roll.frames[currentIndex].min_area = filter.minArea;
+    thresholds.schedule({ index: currentIndex, ...filter, generation: rollGeneration });
   }
 
   async function requestDetect() {
@@ -1315,7 +1332,7 @@
       // The Viewer's `{#key info.id}` only remounts on an image swap, never
       // on a detect (loading no longer gates on "detecting"), so this handle
       // stays stable across the call.
-      await viewer?.refreshDetections(overlay.threshold);
+      await viewer?.refreshDetections(markFilter());
     } catch (e) {
       pushError(String(e));
       // Belt and braces: the backend now guarantees a terminal "ready" emit
@@ -1365,13 +1382,13 @@
     // Snapshot BEFORE the await: the slider and brush stay live during a
     // long heal, and the capture must record what was actually sent, not
     // whatever the inputs drifted to by the time the invoke resolved.
-    const healThreshold = overlay.threshold;
+    const healFilter = markFilter();
     const healStrokes = currentStrokes();
     try {
-      await ipc.healFrame(info.id, healThreshold, healStrokes);
+      await ipc.healFrame(info.id, healFilter, healStrokes);
       const key = strokeKey();
       if (key) {
-        healInputs[key] = { threshold: healThreshold, strokeCount: healStrokes.length };
+        healInputs[key] = { ...healFilter, strokeCount: healStrokes.length };
       }
     } catch (e) {
       pushError(String(e));
@@ -1439,7 +1456,10 @@
     if (!key) return false;
     // Comparison lives in lib/heal.ts (tested there); this resolves the
     // frame key and reads the live stroke store, then defers the decision.
-    return isHealStale(healInputs[key], overlay.threshold, strokeStore[key]?.strokes.length ?? 0);
+    return isHealStale(healInputs[key], {
+      ...markFilter(),
+      strokeCount: strokeStore[key]?.strokes.length ?? 0,
+    });
   });
 
   // Three-zone status bar strings. Pure composition lives in lib/status.ts
@@ -1462,7 +1482,7 @@
           : r
             ? r.frames[currentIndex].defect_count
             : null,
-      threshold: overlay.threshold,
+      ...markFilter(),
       healed: revs.healed > 0,
       // Roll-only (single-image mode has no heal-cache probe -- `revs.healed`
       // already covers it there). Absent entry reads as false, same as
@@ -1798,6 +1818,21 @@
           />
           <span class="threshold-value">{overlay.threshold.toFixed(2)}</span>
         </label>
+        <label title="Detected marks smaller than this are neither shown nor healed">
+          Smallest mark
+          <input
+            type="range"
+            min="0"
+            max={MIN_AREAS.length - 1}
+            step="1"
+            aria-valuetext={minAreaLabel(overlay.minArea)}
+            bind:value={
+              () => minAreaStop(overlay.minArea), (stop) => (overlay.minArea = MIN_AREAS[stop])
+            }
+            oninput={onThresholdInput}
+          />
+          <span class="threshold-value min-area-value">{minAreaLabel(overlay.minArea)}</span>
+        </label>
       </div>
     {/if}
 
@@ -2062,5 +2097,9 @@
     font-size: var(--text-sm);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
+  }
+  /* As wide as its longest text, so the toolbar holds still while dragging. */
+  .min-area-value {
+    min-width: 7ch;
   }
 </style>

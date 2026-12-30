@@ -10,7 +10,7 @@ use fd_io::ImageBuf;
 
 use crate::cache::{self, SourceStamp};
 use crate::detect::{DetectorState, InpainterState};
-use crate::images::{self, quantize_prob, HealedParts, Images};
+use crate::images::{self, quantize_prob, HealedParts, Images, MarkFilter};
 use crate::masks::{self, Stroke};
 use crate::{roll, stamp_or_skip};
 
@@ -79,7 +79,7 @@ impl CachePaths {
 
 /// What the operator decides about a frame's heal.
 pub(crate) struct HealInputs {
-    pub(crate) threshold: f32,
+    pub(crate) filter: MarkFilter,
     pub(crate) strokes: Vec<Stroke>,
 }
 
@@ -106,7 +106,7 @@ fn digest(
     stamp: &SourceStamp,
 ) -> [u8; 32] {
     cache::heal_provenance(
-        inputs.threshold,
+        inputs.filter,
         HEAL_DILATE_RADIUS,
         &inputs.strokes,
         &detector_hash.unwrap_or([0u8; 32]),
@@ -248,10 +248,7 @@ pub(crate) fn ensure_healed(
     cache: Option<&CachePaths>,
     progress: OnStep,
 ) -> Result<Healed, String> {
-    let threshold = inputs.threshold;
-    if !(0.0..=1.0).contains(&threshold) {
-        return Err(format!("threshold {threshold} out of range"));
-    }
+    inputs.filter.validate()?;
     masks::validate_strokes(&inputs.strokes)?;
 
     // Right unless this heal ends up running a detector loaded since, which
@@ -303,8 +300,8 @@ pub(crate) fn ensure_healed(
         }
 
         let probs_cache = cache.map(|c| c.probs.as_path());
-        let from_probs = |probs: &[u8]| images::threshold_mask_from_probs(probs, threshold);
         let (width, height) = (frame.image.width, frame.image.height);
+        let from_probs = |probs: &[u8]| images::marked_pixels(probs, width, height, inputs.filter);
         let (detected, detector_hash) = if detector_hash.is_none() {
             (vec![false; width as usize * height as usize], None)
         } else if let Some((probs, hash)) = resident_probs {
@@ -449,7 +446,10 @@ mod tests {
 
     fn inputs(strokes: Vec<Stroke>) -> HealInputs {
         HealInputs {
-            threshold: 0.5,
+            filter: MarkFilter {
+                threshold: 0.5,
+                min_area: 0,
+            },
             strokes,
         }
     }
@@ -512,6 +512,30 @@ mod tests {
         assert!(Arc::ptr_eq(&same.parts.1, &image));
         let (other, _) = setup.heal(&frame, &inputs(vec![dab(50.0, 40.0)]));
         assert_eq!(other.origin, Origin::Fresh);
+    }
+
+    #[test]
+    fn marks_below_the_smallest_size_do_not_heal() {
+        let setup = Setup::new();
+        let frame = setup.activate();
+        // Detected: pixel 0, all on its own.
+        let detector = setup.models.detector.hash().unwrap();
+        setup.set_probs(frame.resident.unwrap(), detector);
+        let all = inputs(vec![]);
+        let (healed, _) = setup.heal(&frame, &all);
+        assert!(healed.parts.2[0]);
+        let larger = HealInputs {
+            filter: MarkFilter {
+                min_area: 2,
+                ..all.filter
+            },
+            ..all
+        };
+        let (left_alone, _) = setup.heal(&frame, &larger);
+        assert_eq!(left_alone.origin, Origin::Fresh);
+        assert_ne!(left_alone.provenance, healed.provenance);
+        assert!(!left_alone.parts.2.contains(&true));
+        assert_eq!(left_alone.parts.0.data, left_alone.parts.1.data);
     }
 
     #[test]
@@ -589,7 +613,10 @@ mod tests {
                 &setup.models,
                 &setup.decode(),
                 &HealInputs {
-                    threshold,
+                    filter: MarkFilter {
+                        threshold,
+                        min_area: 0,
+                    },
                     strokes: vec![],
                 },
                 None,

@@ -4,6 +4,7 @@ import { ThresholdSaver, type ThresholdSave } from "./threshold";
 const at = (index: number, threshold: number): ThresholdSave => ({
   index,
   threshold,
+  minArea: 0,
   generation: 4,
 });
 
@@ -31,7 +32,7 @@ describe("ThresholdSaver", () => {
     const { save, thresholds } = saver();
     thresholds.schedule(at(2, 0.7));
     await thresholds.flush();
-    expect(save.mock.calls).toEqual([[{ index: 2, threshold: 0.7, generation: 4 }]]);
+    expect(save.mock.calls).toEqual([[{ index: 2, threshold: 0.7, minArea: 0, generation: 4 }]]);
     await vi.advanceTimersByTimeAsync(1000);
     await thresholds.flush();
     expect(save).toHaveBeenCalledTimes(1);

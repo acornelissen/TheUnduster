@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeMark, formatCount } from "./marks";
+import { describeMark, formatCount, minAreaLabel, MIN_AREAS, minAreaStop } from "./marks";
 
 describe("formatCount", () => {
   it("is exact up to what the app lists and open-ended beyond", () => {
@@ -11,6 +11,17 @@ describe("formatCount", () => {
       "2,000+",
       "2,000+",
     ]);
+  });
+});
+
+describe("the smallest mark", () => {
+  it("finds the stop for a stored size", () => {
+    expect(MIN_AREAS.map(minAreaStop)).toEqual(MIN_AREAS.map((_, stop) => stop));
+    expect([1, 3, 9999].map(minAreaStop)).toEqual([0, 1, MIN_AREAS.length - 1]);
+  });
+
+  it("is named for what it leaves out", () => {
+    expect([0, 1, 2, 512].map(minAreaLabel)).toEqual(["any size", "any size", "2 px", "512 px"]);
   });
 });
 

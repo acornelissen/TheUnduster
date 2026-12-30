@@ -122,6 +122,7 @@ describe("composeLeft", () => {
     position: null as { index: number; total: number } | null,
     defectCount: null as number | null,
     threshold: 0.5,
+    minArea: 0,
     healed: false,
     healedCached: false,
     healStale: false,
@@ -147,6 +148,12 @@ describe("composeLeft", () => {
 
   it("uses singular defect wording for exactly one defect", () => {
     expect(composeLeft({ ...base, defectCount: 1 })).toBe("raw0002.jpg  1 defect at 0.50");
+  });
+
+  it("says which marks the count leaves out", () => {
+    expect(composeLeft({ ...base, defectCount: 7, minArea: 8 })).toContain(
+      "7 defects at 0.50, 8 px and up",
+    );
   });
 
   it("renders the defect count at the live threshold value, not a fixed 0.50", () => {
@@ -202,6 +209,7 @@ describe("composeLeft", () => {
         position: { index: 2, total: 4 },
         defectCount: 11,
         threshold: 0.5,
+        minArea: 0,
         healed: true,
         healedCached: true,
         healStale: true,

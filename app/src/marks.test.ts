@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-import { screen } from "@testing-library/svelte";
+import { fireEvent, screen, waitFor } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mark } from "./lib/ipc";
 import { openRoll, press, settled } from "./test/app";
-import { startBackend, type FakeBackend } from "./test/backend";
+import { GENERATION, startBackend, type FakeBackend } from "./test/backend";
 
 vi.mock("./lib/renderer");
 
@@ -27,6 +27,37 @@ async function openDetectedRoll() {
 }
 
 const status = () => document.querySelector(".zone-left")!.textContent;
+
+describe("the smallest mark", () => {
+  const slider = () => screen.getByRole<HTMLInputElement>("slider", { name: /Smallest mark/ });
+
+  it("is sent for the frame, applied to its marks, and named", async () => {
+    await openDetectedRoll();
+    expect(slider().getAttribute("aria-valuetext")).toBe("any size");
+    await fireEvent.input(slider(), { target: { value: "3" } });
+    expect(slider().getAttribute("aria-valuetext")).toBe("8 px");
+    await waitFor(() => expect(backend.callsTo("set_frame_threshold")).toHaveLength(1));
+    expect(backend.callsTo("set_frame_threshold")[0]).toEqual({
+      index: 0,
+      threshold: 0.5,
+      minArea: 8,
+      generation: GENERATION,
+    });
+    expect(backend.callsTo("components").at(-1)).toMatchObject({ threshold: 0.5, minArea: 8 });
+    expect(status()).toContain("8 px and up");
+  });
+
+  it("belongs to the frame", async () => {
+    await openDetectedRoll();
+    await fireEvent.input(slider(), { target: { value: "3" } });
+    await press(".");
+    await settled();
+    expect(slider().getAttribute("aria-valuetext")).toBe("any size");
+    await press(",");
+    await settled();
+    expect(slider().getAttribute("aria-valuetext")).toBe("8 px");
+  });
+});
 
 describe("going through the marks", () => {
   it("says there are more than it lists", async () => {
