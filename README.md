@@ -47,7 +47,7 @@ See [docs/user-manual.md](docs/user-manual.md) for how to use the app.
   - `fd-io` — decode/encode TIFF, PNG, JPEG at 8/16 bit into native-depth pixel buffers.
   - `fd-tiles` — display pyramids and the tiles cut from them.
   - `fd-infer` — tiled ONNX defect detection (512px tiles, 64px overlap, probability averaging).
-  - `fd-heal` — tiered healing: classical median fill for small defects, ONNX inpainting plus grain re-synthesis for larger ones, with a bit-exactness guarantee outside the healed mask.
+  - `fd-heal` — tiered healing: narrow defects are filled from the film around them (smooth tone plus real grain copied from a nearby patch), larger ones by ONNX inpainting topped up with the same kind of grain, with a bit-exactness guarantee outside the healed mask.
 - `training/` — a separate Python/uv pipeline that harvests real defects, trains the detector, exports it to ONNX, and benchmarks it against a labelled roll. Nothing here ships in the app except the exported `.onnx` files.
 - `docs/superpowers/` — design docs and implementation plans.
 
@@ -98,7 +98,7 @@ uv run pytest
 
 ## Models
 
-The healing model (LaMa, ONNX) is not bundled. The app downloads it on first use from a pinned Hugging Face revision and verifies it against a pinned SHA-256 before it's used (`app/src-tauri/src/models.rs`). Until it's downloaded, healing falls back to a classical fill with no neural inpainting.
+The healing model (LaMa, ONNX) is not bundled. The app downloads it on first use from a pinned Hugging Face revision and verifies it against a pinned SHA-256 before it's used (`app/src-tauri/src/models.rs`). Until it's downloaded, every defect is filled from the film around it, with no neural inpainting. That works for dust and scratches; large holes over detail come out approximate.
 
 **The defect detector is not trained yet.** It currently ships as a fixture model for development, not a model trained on real film — see `training/DATA.md` for the data collection plan and `training/README.md` for the training pipeline. Detection quality is expected to improve once a model is trained on real data and passes the benchmark gate described there.
 

@@ -12,11 +12,19 @@ Rust workspace with the four core crates the desktop app is built on.
   replicate padding, probability averaging. This must match
   training/src/unduster_training/detectors.py exactly; the parity test
   against committed fixtures is the proof.
-- fd-heal: defect components, tiered healing (classical median fill for
-  defects up to 5px, ONNX inpaint plus grain re-synthesis above that),
-  and the bit-exactness guarantee: pixels outside the mask are
-  integer-identical after healing. Healing is deterministic: grain noise
-  is seeded from the defect's position.
+- fd-heal: defect components, tiered healing, and the bit-exactness
+  guarantee: pixels outside the mask are integer-identical after healing.
+  Defects up to 12px wide are filled from the film around them: a smooth
+  tone plus real grain copied from the nearby patch that fits best. Wider
+  ones, and those no patch fits, go to the ONNX inpainter if one is
+  loaded, topped up with nearby grain. Healing is deterministic.
+
+  Quality is measured on synthetic film with known truth:
+
+      cargo run --release -p fd-heal --example heal_bench -- sheet.png
+
+  prints the numbers and draws a contact sheet. Add the path of an
+  inpainting model to score that tier too.
 
 ## Build and test
 
