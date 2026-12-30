@@ -11,6 +11,7 @@ from unduster_training.detectors import (
     OnnxDetector,
     blend_weights,
     classical_detect,
+    demote_faint,
     implied_mask,
     quantize,
     tile_starts,
@@ -109,9 +110,23 @@ def test_film_dust_detector_matches_the_committed_fixture():
     """Rust is tested against this file, so it must be what this code gives."""
     samples = np.fromfile(FIXTURES / "film-parity-input.bin", np.uint8).reshape(300, 530, 3)
     expected = np.fromfile(FIXTURES / "film-parity-expected.bin", np.uint8).reshape(300, 530)
-    det = FilmDustDetector(FIXTURES / "film-detector.onnx", dust="light")
+    det = FilmDustDetector(FIXTURES / "film-detector.onnx", dust="light", min_contrast=4.0)
     got = quantize(det.probabilities(samples.astype(np.float32) / 255))
     assert np.abs(got.astype(int) - expected).max() <= 1
+
+
+def test_faint_detections_drop_just_below_the_threshold():
+    rng = np.random.default_rng(3)
+    light = 0.5 + rng.normal(0, 0.01, (90, 120))
+    light[20:24, 20:24] = 0.3  # dust
+    light[60:64, 60:64] = 0.49  # a clump of grain
+    probs = np.zeros(light.shape, np.uint8)
+    probs[20:24, 20:24] = probs[60:64, 60:64] = 240
+    probs[24, 24] = 200  # touches the dust at a corner: same detection
+    out = demote_faint(probs, light, threshold=0.5, min_contrast=4.0)
+    assert (out[20:24, 20:24] == 240).all() and out[24, 24] == 200
+    assert (out[60:64, 60:64] == quantize(0.49)).all()
+    assert (demote_faint(probs * 0, light, 0.5, 4.0) == 0).all()
 
 
 def test_film_dust_detector_refuses_what_it_cannot_run():

@@ -333,6 +333,8 @@ fn output_that_is_not_a_number_fails_the_detect() {
 const FILM_SPEC: DetectorSpec = DetectorSpec {
     input: InputMapping::FilmTransmission { floor: 0.03 },
     output: OutputKind::Probability,
+    threshold: 0.5,
+    min_contrast: Some(4.0),
 };
 
 fn film_detector() -> Detector {
@@ -351,7 +353,8 @@ fn go_on(_done: usize, _total: usize) -> ControlFlow<()> {
 }
 
 /// The whole path of a film detector against the Python reference: three
-/// channels, the input mapping, a model with its own sigmoid.
+/// channels, the input mapping, a model with its own sigmoid, faint detections
+/// lowered.
 #[test]
 fn film_detection_matches_the_python_reference() {
     let map = film_detector()
@@ -365,6 +368,54 @@ fn film_detection_matches_the_python_reference() {
         "off by {max_diff:?} of 255 from the Python reference"
     );
     assert!(map.iter().filter(|&&q| q > 128).count() > 500);
+}
+
+/// The scan has 16 patches that hardly stand out of the grain. They are hidden
+/// at the default threshold and come back when the slider goes down.
+#[test]
+fn faint_detections_are_one_step_of_the_slider_away() {
+    let count = |min_contrast, threshold: u8| {
+        let spec = DetectorSpec {
+            min_contrast,
+            ..FILM_SPEC
+        };
+        let path = fixtures().join("film-detector.onnx");
+        let map = Detector::load_with_spec(test_env(), &path, Ep::Cpu, None, spec)
+            .unwrap()
+            .detect(&film_scan(), Dust::Light, &mut go_on)
+            .unwrap();
+        map.iter().filter(|&&q| q > threshold).count()
+    };
+    let (half, forty_percent) = (128, 102);
+    assert!(count(Some(4.0), half) < count(None, half));
+    assert_eq!(count(Some(4.0), forty_percent), count(None, forty_percent));
+}
+
+/// Cancel works after the last tile too, while faint detections are looked for.
+#[test]
+fn break_after_the_last_tile_cancels_the_detect() {
+    let mut calls = Vec::new();
+    let result = film_detector().detect(&film_scan(), Dust::Light, &mut |done, total| {
+        calls.push((done, total));
+        match calls.len() {
+            3 => ControlFlow::Break(()),
+            _ => ControlFlow::Continue(()),
+        }
+    });
+    assert!(matches!(result, Err(fd_infer::InferError::Cancelled)));
+    assert_eq!(calls, [(1, 2), (2, 2), (2, 2)]);
+}
+
+/// Without knowing how the dust stands out, the filter would hide real dust.
+#[test]
+fn a_contrast_filter_needs_a_film_spec() {
+    let spec = DetectorSpec {
+        min_contrast: Some(2.5),
+        ..DetectorSpec::default()
+    };
+    let path = fixtures().join("tiny-detector.onnx");
+    let loaded = Detector::load_with_spec(test_env(), &path, Ep::Cpu, None, spec);
+    assert!(loaded.is_err_and(|e| e.to_string().contains("contrast filter")));
 }
 
 /// The same dust on a slide is dark. Told the wrong way round, the model finds

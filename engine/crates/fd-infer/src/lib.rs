@@ -12,6 +12,7 @@ use ort::session::builder::GraphOptimizationLevel;
 use ort::session::Session;
 use ort::value::{TensorElementType, ValueType};
 
+mod contrast;
 mod session;
 mod spec;
 mod tiles;
@@ -169,6 +170,11 @@ impl Detector {
             // would be a guess.
             return Err(InferError::Channels(in_ch as i64));
         }
+        if spec.input == InputMapping::Byte255 && spec.min_contrast.is_some() {
+            return Err(mk_err(
+                "a contrast filter needs film transmission as input".into(),
+            ));
+        }
         let input = &probe.inputs()[0];
         let input_name = input.name().to_string();
 
@@ -253,11 +259,12 @@ impl Detector {
     }
 
     /// The defect map of a scan: one probability per pixel, quantized by
-    /// `fd_tiles::quantize_prob`. `dust` matters only to a detector that is fed
-    /// film transmission.
+    /// `fd_tiles::quantize_prob`, with faint detections lowered as the spec
+    /// says. `dust` matters only to a detector that is fed film transmission.
     ///
     /// `progress` gets `(done, total)` after every tile. A 168 MP frame has
-    /// about 870 tiles and takes several seconds even on CoreML. Returning
+    /// about 870 tiles and takes several seconds even on CoreML. While faint
+    /// detections are looked for, `(total, total)` is repeated. Returning
     /// `Break` stops there with `InferError::Cancelled`, like
     /// `fd_heal::heal_with_progress`.
     pub fn detect(
@@ -266,19 +273,41 @@ impl Detector {
         dust: Dust,
         progress: &mut dyn FnMut(usize, usize) -> ControlFlow<()>,
     ) -> Result<Vec<u8>, InferError> {
-        let mut out = Vec::with_capacity(img.width as usize * img.height as usize);
-        self.stream_rows(img, dust, progress, &mut |row| {
-            out.extend(row.iter().map(|&p| fd_tiles::quantize_prob(p)))
-        })?;
-        Ok(out)
+        let quantize_prob = fd_tiles::quantize_prob;
+        let mut map = Vec::with_capacity(img.width as usize * img.height as usize);
+        let mut tiles = 0;
+        self.stream_rows(
+            img,
+            dust,
+            &mut |done, total| {
+                tiles = total;
+                progress(done, total)
+            },
+            &mut |row| map.extend(row.iter().map(|&p| quantize_prob(p))),
+        )?;
+        if let Some(min_contrast) = self.spec.min_contrast {
+            let demoted = contrast::demote_faint(
+                &mut map,
+                img,
+                &self.spec.input.table(img, dust),
+                quantize_prob(self.spec.threshold),
+                quantize_prob(self.spec.threshold - 0.01),
+                min_contrast,
+                &mut || progress(tiles, tiles),
+            );
+            if demoted.is_break() {
+                return Err(InferError::Cancelled);
+            }
+        }
+        Ok(map)
     }
 
     pub fn probabilities(&mut self, img: &ImageBuf) -> Result<Vec<f32>, InferError> {
         self.probabilities_with_progress(img, &mut |_, _| ControlFlow::Continue(()))
     }
 
-    /// `detect` before quantizing, for a detector that does not need to know how
-    /// the dust stands out.
+    /// The bare probabilities, neither lowered nor quantized, of a detector that
+    /// does not need to know how the dust stands out.
     pub fn probabilities_with_progress(
         &mut self,
         img: &ImageBuf,

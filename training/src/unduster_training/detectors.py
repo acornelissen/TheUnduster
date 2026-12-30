@@ -17,6 +17,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import onnxruntime as ort
+import scipy.ndimage as ndi
 
 from .io import to_gray
 
@@ -64,6 +65,29 @@ def blend_weights(starts: list[int]) -> np.ndarray:
 def quantize(probs: np.ndarray) -> np.ndarray:
     """Probabilities as the app stores them. Mirrors fd_tiles::quantize_prob."""
     return np.floor(np.clip(probs, 0, 1) * 255 + 0.5).astype(np.uint8)
+
+
+def demote_faint(
+    probs: np.ndarray, light: np.ndarray, threshold: float, min_contrast: float
+) -> np.ndarray:
+    """Lower detections that hardly stand out of the film grain.
+
+    probs is quantized; light is the light that passed the film, dust dark. A
+    detection (pixels above threshold that touch, diagonally too) whose strongest
+    pixel has less contrast than min_contrast ends up just below threshold, where
+    the app's slider can still bring it back. The reference for fd-infer's
+    contrast.rs; the contrast is film-dust's (MIT, Copyright 2026 Wojciech
+    Gradkowski and contributors).
+    """
+    background = ndi.median_filter(light, size=15)
+    residual = light - ndi.gaussian_filter(light, 3)
+    grain = np.sqrt(ndi.gaussian_filter(residual**2, 8)) + 1e-9
+    contrast = (background - light) / grain
+    labels, n = ndi.label(probs > quantize(threshold), np.ones((3, 3)))
+    if n == 0:
+        return probs
+    faint = ndi.maximum(contrast, labels, np.arange(1, n + 1)) < min_contrast
+    return np.where(np.r_[False, faint][labels], quantize(threshold - 0.01), probs)
 
 
 class OnnxDetector:
@@ -115,7 +139,14 @@ class FilmDustDetector(OnnxDetector):
     """film-dust and models with its contract. Mirrors fd-infer's
     InputMapping::FilmTransmission with OutputKind::Probability."""
 
-    def __init__(self, path: str | Path, dust: str, threshold: float = 0.5, floor: float = 0.03):
+    def __init__(
+        self,
+        path: str | Path,
+        dust: str,
+        threshold: float = 0.5,
+        floor: float = 0.03,
+        min_contrast: float | None = None,
+    ):
         """dust: "light" on an inverted negative, "dark" on a slide or raw negative."""
         if dust not in ("light", "dark"):
             raise ValueError(f"dust is 'light' or 'dark', not {dust!r}")
@@ -124,6 +155,7 @@ class FilmDustDetector(OnnxDetector):
             raise ValueError(f"model {path} has {self.in_ch} input channel, not 3")
         self.dust = dust
         self.floor = floor
+        self.min_contrast = min_contrast
 
     def _prep(self, img: np.ndarray) -> np.ndarray:
         v = super()._prep(img).astype(np.float64)
@@ -134,3 +166,11 @@ class FilmDustDetector(OnnxDetector):
 
     def _to_probability(self, out: np.ndarray) -> np.ndarray:
         return out
+
+    def probabilities(self, img: np.ndarray) -> np.ndarray:
+        """What the app shows: quantized, with faint detections lowered."""
+        probs = quantize(super().probabilities(img))
+        if self.min_contrast is not None:
+            light = self._prep(img).mean(axis=0)
+            probs = demote_faint(probs, light, self.threshold, self.min_contrast)
+        return probs.astype(np.float32) / 255

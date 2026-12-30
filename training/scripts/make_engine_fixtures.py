@@ -178,11 +178,11 @@ def make_film_parity() -> None:
             else:
                 lift[y : y + 5, x : x + 5] = 13
                 grain[y : y + 5, x : x + 5] = 0
-    for t in range(60):  # a diagonal hair, one pixel wide
-        lift[215 + t // 2, 300 + t] = 90
+    for t in range(60):  # a diagonal hair, one pixel wide, across the engine's 256-row band
+        lift[240 + t // 2, 300 + t] = 90
     img = np.clip(np.round(img + grain + lift), 0, 255).astype(np.uint8)
     (OUT / "film-parity-input.bin").write_bytes(img.tobytes())
-    det = FilmDustDetector(OUT / "film-detector.onnx", dust="light")
+    det = FilmDustDetector(OUT / "film-detector.onnx", dust="light", min_contrast=4.0)
     probs = det.probabilities(img.astype(np.float32) / 255)
     (OUT / "film-parity-expected.bin").write_bytes(quantize(probs).tobytes())
 

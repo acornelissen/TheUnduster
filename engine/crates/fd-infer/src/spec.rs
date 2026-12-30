@@ -5,17 +5,35 @@ use fd_io::{ImageBuf, PixelData};
 
 /// How to feed one particular detector and read its answer. The default is what
 /// this repo's own training pipeline exports.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DetectorSpec {
     pub input: InputMapping,
     pub output: OutputKind,
+    /// A pixel is part of a defect above this probability, unless the operator
+    /// moves the slider.
+    pub threshold: f32,
+    /// Detections with less contrast than this, in standard deviations of the
+    /// grain around them, are lowered to just below `threshold`: hidden at
+    /// first, but one step of the slider away. Needs `FilmTransmission`, the
+    /// only mapping that says which way dust stands out.
+    pub min_contrast: Option<f32>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+impl Default for DetectorSpec {
+    fn default() -> Self {
+        DetectorSpec {
+            input: InputMapping::Byte255,
+            output: OutputKind::Logits,
+            threshold: 0.5,
+            min_contrast: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum InputMapping {
     /// The scan's own values from 0 to 1 (a byte divided by 255), whichever way
     /// the dust stands out.
-    #[default]
     Byte255,
     /// The light that passed the film, linear and with dust always dark, as
     /// film-dust was trained on: `floor + (1 - floor) * srgb_to_linear(v)`.
@@ -24,9 +42,8 @@ pub enum InputMapping {
     FilmTransmission { floor: f32 },
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OutputKind {
-    #[default]
     Logits,
     /// The model ends in a sigmoid of its own.
     Probability,
