@@ -28,6 +28,10 @@ packages = ["src/unduster_training"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 
+[tool.uv]
+# Cooling-off period: resolve only to releases at least a week old.
+exclude-newer = "7 days"
+
 # CI runs on linux and only needs CPU inference; the default PyPI torch
 # wheel drags the full CUDA stack (multi-GB) with it there. macOS wheels
 # are already CPU/MPS-only, so this pin is linux-scoped.

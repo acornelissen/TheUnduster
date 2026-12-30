@@ -1,0 +1,5 @@
+# Cooling-off period: cargo resolves to releases that are at least a week old,
+# so a freshly published bad version is not picked up. To take a newer release
+# that fixes an advisory, see the pull request section of CONTRIBUTING.md.
+[registry]
+global-min-publish-age = "7 days"
