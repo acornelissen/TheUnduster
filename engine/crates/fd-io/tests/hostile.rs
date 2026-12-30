@@ -132,7 +132,7 @@ fn a_small_file_claiming_a_big_image_is_refused() {
 #[test]
 fn blank_frames_that_compress_extremely_well_still_open() {
     let (w, h) = (3000u32, 2000u32);
-    for compression in [common::LZW, common::DEFLATE] {
+    for compression in [common::LZW, common::DEFLATE, common::PACKBITS] {
         let file = Tiff {
             compression,
             rows_per_strip: h,

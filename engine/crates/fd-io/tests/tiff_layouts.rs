@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{decode_bytes, samples_of, write_temp, Tiff, DEFLATE, LZW, NONE};
+use common::{decode_bytes, samples_of, write_temp, Tiff, DEFLATE, LZW, NONE, PACKBITS};
 use fd_io::{probe_extra_sample, ExtraSample};
 
 /// What decode should return for `file`: extra samples dropped.
@@ -44,6 +44,7 @@ fn supported_layouts_decode_exactly() {
             for bits in [8, 16] {
                 for (compression, predictor) in [
                     (NONE, false),
+                    (PACKBITS, false),
                     (LZW, false),
                     (LZW, true),
                     (DEFLATE, false),

@@ -12,6 +12,7 @@ use fd_io::{decode, ImageBuf, IoError, PixelData};
 pub const NONE: u16 = 1;
 pub const LZW: u16 = 5;
 pub const DEFLATE: u16 = 8;
+pub const PACKBITS: u16 = 32773;
 
 #[derive(Clone)]
 pub struct Tiff {
@@ -250,6 +251,16 @@ impl Tiff {
                 z.write_all(&raw).unwrap();
                 z.finish().unwrap()
             }
+            // Runs of three or more as (1 - length, value), the rest as single
+            // bytes: (0, value). Wasteful, but it uses both kinds of packet.
+            PACKBITS => raw
+                .chunk_by(|a, b| a == b)
+                .flat_map(|run| run.chunks(128))
+                .flat_map(|run| match run.len() {
+                    1 | 2 => run.iter().flat_map(|&v| [0, v]).collect(),
+                    n => vec![(1 - n as i32) as u8, run[0]],
+                })
+                .collect(),
             _ => raw,
         }
     }
