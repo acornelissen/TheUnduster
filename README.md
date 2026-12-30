@@ -3,17 +3,17 @@
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 ![Platform: Apple Silicon macOS](https://img.shields.io/badge/platform-Apple%20Silicon%20macOS-black.svg)
 
-TheUnduster is a macOS desktop app that finds and removes dust and scratches from scanned film. It's a Tauri 2 + Svelte 5 frontend over a Rust engine. Defect detection runs a neural network through ONNX Runtime, using CoreML on Apple Silicon with a CPU fallback. Healing uses LaMa inpainting, downloaded on first run (207 MB). The app targets Apple Silicon Macs first.
+TheUnduster is a macOS desktop app that finds and removes dust and scratches from scanned film. It's a Tauri 2 + Svelte 5 frontend over a Rust engine. Defect detection runs a neural network through ONNX Runtime, using CoreML on Apple Silicon with a CPU fallback. Healing uses LaMa inpainting. Both models are downloaded from inside the app, on a click. The app targets Apple Silicon Macs first.
 
 See [docs/user-manual.md](docs/user-manual.md) for how to use the app.
 
-> **Project status: the defect detector is not trained yet.**
-> The app currently ships with a small *fixture* detector model used for
-> development, not a model trained on real film. Detection will miss real dust
-> and scratches until a proper model is trained on real data and passes the
-> benchmark gate. Training that model is the biggest open piece of work — see
-> [Models](#models) and [`training/`](training/README.md) below. Contributions
-> of labelled scans and training help are especially welcome.
+> **Project status: the dust detector suggests marks that need a look.**
+> The app uses film-dust, a third-party model. On eight public test frames it
+> covered about two thirds of the dust. It misses long, thin scratches most of
+> all, and takes some bright edges, lettering and grain for dust. A model of our
+> own is still open work — see [Models](#models) and
+> [`training/`](training/README.md) below. Contributions of labelled scans and
+> training help are especially welcome.
 
 ## Screenshots
 
@@ -98,9 +98,11 @@ uv run pytest
 
 ## Models
 
-The healing model (LaMa, ONNX) is not bundled. The app downloads it on first use from a pinned Hugging Face revision and verifies it against a pinned SHA-256, then and at every start, before it's used (`app/src-tauri/src/models.rs`). Until it's downloaded, every defect is filled from the film around it, with no neural inpainting. That works for dust and scratches; large holes over detail come out approximate.
+Neither model is bundled, and nothing is downloaded without a click. The app fetches each from a pinned address and verifies it against a pinned SHA-256, then and at every start, before it's used (`app/src-tauri/src/models.rs`).
 
-**The defect detector is not trained yet.** It currently ships as a fixture model for development, not a model trained on real film — see `training/DATA.md` for the data collection plan and `training/README.md` for the training pipeline. Detection quality is expected to improve once a model is trained on real data and passes the benchmark gate described there.
+**Healing: LaMa** (ONNX, 208 MB, Apache-2.0). Until it's downloaded, every defect is filled from the film around it, with no neural inpainting. That works for dust and scratches; large holes over detail come out approximate.
+
+**Detection: film-dust** (ONNX, 12 MB, MIT). It has to be told whether dust shows light (an inverted negative) or dark (a slide, a raw negative), so the app asks for the film type before it looks. Without it you can paint over marks and heal them. Debug builds fall back to small fixture detectors that fire on noise. `training/` holds the pipeline for a model of our own; `training/DATA.md` is the data collection plan.
 
 ## Working state per roll
 
@@ -120,9 +122,10 @@ issues and discussion shape it, and help on any of it is welcome.
 
 ### Highest priority — needed before the app is genuinely useful
 
-- **Train the real defect detector.** Replace the development fixture model with
-  one trained on real film scans that passes the benchmark gate. This is the
-  single biggest gap; see [`training/`](training/README.md) and `training/DATA.md`.
+- **Check the detector on a labelled roll, and train a better one.** film-dust was
+  only measured on small public scans. A model trained on real film scans has to
+  beat it at the benchmark gate; see [`training/`](training/README.md) and
+  `training/DATA.md`.
 
 ### Near-term
 

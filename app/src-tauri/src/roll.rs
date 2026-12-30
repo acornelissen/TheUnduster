@@ -532,8 +532,9 @@ pub type FrameMeta = (String, HealInputs);
 
 /// One approved frame's export-decision inputs, returned by
 /// `RollState::approved_export_snapshot`: everything `enqueue_exports`
-/// needs to compute the frame's current heal provenance (inputs, file name for the stamp) and compare it against what the last
-/// successful export recorded (exported + export_provenance).
+/// needs to compute the frame's current heal provenance (inputs, file name
+/// for the stamp) and compare it against what the last successful export
+/// recorded (exported + export_provenance).
 #[derive(Clone, Debug)]
 pub struct ExportCandidate {
     pub index: usize,
@@ -1198,8 +1199,9 @@ impl RollState {
     }
 
     /// Hands the open roll over to `detector` (see `Frame::adopt`), apart from
-    /// frames of an unknown film type. Returns the roll's generation and the frames that changed. What is in the registry
-    /// has to follow, and the sidecar has to be saved with `commit_sidecar`.
+    /// frames of an unknown film type. Returns the roll's generation and the
+    /// frames that changed. What is in the registry has to follow, and the
+    /// sidecar has to be saved with `commit_sidecar`.
     pub fn adopt_detector(
         &self,
         detector: &DetectorId,
