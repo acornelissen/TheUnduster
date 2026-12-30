@@ -72,7 +72,11 @@ function defaults(): Record<string, Handler> {
 
 /** jsdom lays nothing out and lacks these; the app needs them to exist. */
 function fillBrowserGaps() {
-  vi.stubGlobal("matchMedia", () => ({ matches: false }));
+  vi.stubGlobal("matchMedia", () => ({
+    matches: false,
+    addEventListener() {},
+    removeEventListener() {},
+  }));
   vi.stubGlobal(
     "ResizeObserver",
     class {

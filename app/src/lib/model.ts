@@ -46,3 +46,24 @@ export function downloadEnded(state: ModelState): ModelState {
 export function installedReported(state: ModelState, installed: InstalledModel): ModelState {
   return { ...state, installed };
 }
+
+/** One row of the backend's asset table. */
+export type ModelAsset = {
+  id: string;
+  name: string;
+  size: number;
+  licence: string;
+  licence_url: string;
+  attribution: string;
+} & (
+  | { state: "missing" | "ready" }
+  | { state: "downloading"; received: number; total: number }
+  | { state: "damaged" | "failed"; reason: string }
+);
+
+/** The backend's `model_status`. */
+export interface ModelReport {
+  assets: ModelAsset[];
+  /** What the loaded detector runs on, null without a detector. */
+  detector: { name: "CoreML" | "CPU"; summary: string; fallback_reason: string | null } | null;
+}

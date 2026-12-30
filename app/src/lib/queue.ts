@@ -3,6 +3,8 @@
  * open roll's frames); kept here so the running-first, snapshot-ordered,
  * dedupe-by-key logic has direct test coverage without mounting Svelte. */
 
+import type { JobKind } from "./ipc";
+
 /** Progress for the single running job, attached only to its entry (see
  * `composeQueueEntries`). `{ done, total }` for a job reporting numeric
  * progress (heal jobs, and export jobs during their heal stage); `{ stage }`
@@ -15,7 +17,7 @@ export interface QueueEntry {
   key: string;
   /** Kind and index ride along so a row's cancel action can call the
    * cancel_job command directly instead of parsing them back out of `key`. */
-  kind: "detect" | "heal" | "export" | "prefetch";
+  kind: JobKind;
   index: number;
   label: string;
   state: "running" | "queued";
@@ -29,12 +31,12 @@ export interface QueueEntry {
 
 export interface RunningJob {
   index: number;
-  kind: "detect" | "heal" | "export" | "prefetch";
+  kind: JobKind;
 }
 
 export interface SnapshotJob {
   index: number;
-  kind: "detect" | "heal" | "export" | "prefetch";
+  kind: JobKind;
 }
 
 /** Composes the queue panel's rows: running jobs first (from `jobStates`),

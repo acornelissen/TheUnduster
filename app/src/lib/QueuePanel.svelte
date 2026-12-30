@@ -1,17 +1,6 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
-
-  type QueueProgress = { done: number; total: number } | { stage: string };
-
-  interface QueueEntry {
-    key: string;
-    kind: "detect" | "heal" | "export" | "prefetch";
-    index: number;
-    label: string;
-    state: "running" | "queued";
-    progress?: QueueProgress;
-    cancelling?: true;
-  }
+  import type { QueueEntry, QueueProgress } from "./queue";
 
   let {
     entries,

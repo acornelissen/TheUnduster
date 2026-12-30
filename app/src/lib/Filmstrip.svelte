@@ -1,15 +1,6 @@
 <script lang="ts">
-  interface FrameInfo {
-    index: number;
-    file_name: string;
-    threshold: number;
-    approved: boolean;
-    exported: boolean;
-    defect_count: number | null;
-    bboxes: [number, number, number, number][] | null;
-    /** Why the scan could not check this frame. */
-    error?: string;
-  }
+  import type { FrameInfo } from "./ipc";
+  import type { JobStates } from "./jobstate";
 
   let {
     frames,
@@ -23,10 +14,7 @@
     frames: FrameInfo[];
     currentIndex: number;
     thumbVersions?: Record<number, number>;
-    jobStates?: Record<
-      number,
-      { state: "queued" | "running"; kind: "detect" | "heal" | "export" | "prefetch" }
-    >;
+    jobStates?: JobStates;
     /** Frame index -> true when the on-disk heal cache matches this frame's
      * current inputs (see App.svelte's `healedCached`). Absent/false entries
      * render no pip -- the common case (never healed, or the registry

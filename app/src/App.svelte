@@ -1,6 +1,4 @@
 <script lang="ts">
-  import { invoke } from "@tauri-apps/api/core";
-  import { listen } from "@tauri-apps/api/event";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { confirm, open, save } from "@tauri-apps/plugin-dialog";
   import Viewer from "./lib/Viewer.svelte";
@@ -12,11 +10,11 @@
   import QueuePanel from "./lib/QueuePanel.svelte";
   import ShortcutsPanel from "./lib/ShortcutsPanel.svelte";
   import { composeQueueEntries, type QueueEntry, type QueueProgress } from "./lib/queue";
-  import { countQueuedJobs, isExportRunning, runningKindAt } from "./lib/jobstate";
+  import { countQueuedJobs, isExportRunning, runningKindAt, type JobStates } from "./lib/jobstate";
   import { isHealStale } from "./lib/heal";
-  import { enqueueExport, healedFileName, type ExportOutcome } from "./lib/export";
+  import { enqueueExport, healedFileName } from "./lib/export";
   import { routeDrop, type PathKind } from "./lib/drop";
-  import type { Level } from "./lib/viewport";
+  import { ipc, onEvent, type ImageInfo, type JobId, type RollInfo } from "./lib/ipc";
   import {
     downloadCancelling,
     downloadEnded,
@@ -25,7 +23,6 @@
     installedReported,
     HEALING_MODEL,
     modelStatusOf,
-    type InstalledModel,
     type ModelState,
   } from "./lib/model";
   import { ThresholdSaver } from "./lib/threshold";
@@ -49,37 +46,6 @@
   // reversed-array index, so entries keep their identity across pushes.
   let nextLogId = 0;
 
-  interface ImageInfo {
-    id: number;
-    width: number;
-    height: number;
-    levels: Level[];
-    revs: TileRevs;
-  }
-
-  interface FrameInfo {
-    index: number;
-    file_name: string;
-    threshold: number;
-    approved: boolean;
-    exported: boolean;
-    defect_count: number | null;
-    bboxes: [number, number, number, number][] | null;
-    strokes: StrokeData[];
-    redo_strokes: StrokeData[];
-    /** Why the scan could not check this frame. Lives here only: the backend
-     * tries such a frame again each time the roll is opened. */
-    error?: string;
-  }
-
-  interface RollInfo {
-    dir: string;
-    frames: FrameInfo[];
-    generation: number;
-    /** Some of the remembered decisions could not be read. */
-    notice: string | null;
-  }
-
   let info: ImageInfo | null = $state(null);
   // Newest known tile revisions by image id. Separate from `info` because a
   // heal can land, and be reported, before the activation that shows the
@@ -90,12 +56,9 @@
   );
 
   $effect(() => {
-    const un = listen<{ id: number; revs: TileRevs }>("tiles-revised", (e) => {
-      tileRevs[e.payload.id] = latestRevs(tileRevs[e.payload.id], e.payload.revs);
+    return onEvent("tiles-revised", (e) => {
+      tileRevs[e.id] = latestRevs(tileRevs[e.id], e.revs);
     });
-    return () => {
-      un.then((f) => f());
-    };
   });
 
   let toastList: Toast[] = $state([]);
@@ -108,16 +71,11 @@
   // queue panel opens and on every job event while it stays open; filtered
   // to the open roll's generation and index bounds in `queueEntries` below
   // so a stale fetch can never show another roll's jobs.
-  interface QueueJob {
-    kind: "detect" | "heal" | "export" | "prefetch";
-    index: number;
-    generation: number;
-  }
-  let queueSnapshot: QueueJob[] = $state([]);
+  let queueSnapshot: JobId[] = $state([]);
 
   async function refreshQueueSnapshot() {
     try {
-      queueSnapshot = await invoke<QueueJob[]>("queue_snapshot");
+      queueSnapshot = await ipc.queueSnapshot();
     } catch (e) {
       pushError(String(e));
     }
@@ -175,10 +133,7 @@
   // `runningKindAt`) so it self-corrects when the operator navigates to a
   // different frame mid-job instead of latching on the index that happened
   // to be current when the job started.
-  let jobStates: Record<
-    number,
-    { state: "queued" | "running"; kind: "detect" | "heal" | "export" | "prefetch" }
-  > = $state({});
+  let jobStates: JobStates = $state({});
   // Progress for the currently running queue job, attributed by "currently
   // running" since the worker is single-flight (see lib/queue.ts's
   // QueueProgress doc comment). One slot, not keyed by index: only one job
@@ -207,33 +162,27 @@
   let rollGeneration: number | null = $state(null);
 
   $effect(() => {
-    const un = listen<{ id: number; done: number; total: number }>("heal-progress", (e) => {
-      if (info && e.payload.id === info.id) {
-        healProgress = { done: e.payload.done, total: e.payload.total };
+    return onEvent("heal-progress", (e) => {
+      if (info && e.id === info.id) {
+        healProgress = { done: e.done, total: e.total };
       }
       // Queue attribution: the worker is single-flight, so this event always
       // belongs to whichever job is currently running -- no id/index guard
       // needed here (unlike the displayed-frame branch above).
-      queueProgress = { done: e.payload.done, total: e.payload.total };
+      queueProgress = { done: e.done, total: e.total };
     });
-    return () => {
-      un.then((f) => f());
-    };
   });
 
   $effect(() => {
-    const un = listen<{ id: number; done: number; total: number }>("detect-progress", (e) => {
-      if (info && e.payload.id === info.id) {
-        detectProgress = { done: e.payload.done, total: e.payload.total };
+    return onEvent("detect-progress", (e) => {
+      if (info && e.id === info.id) {
+        detectProgress = { done: e.done, total: e.total };
       }
       // Queue attribution: the worker is single-flight, so this event always
       // belongs to whichever job is currently running -- no id/index guard
       // needed here (unlike the displayed-frame branch above).
-      queueProgress = { done: e.payload.done, total: e.payload.total };
+      queueProgress = { done: e.done, total: e.total };
     });
-    return () => {
-      un.then((f) => f());
-    };
   });
 
   // Healing model lifecycle. Starts "loaded" (not "missing") so the header
@@ -248,7 +197,7 @@
 
   async function refreshInstalledModel() {
     try {
-      const installed = await invoke<InstalledModel>("inpainter_status");
+      const installed = await ipc.inpainterStatus();
       model = installedReported(model, installed);
     } catch (e) {
       pushError(String(e));
@@ -331,64 +280,47 @@
   let activating = false;
 
   $effect(() => {
-    const un = listen<{ id: number; stage: string }>("app-progress", (e) => {
+    return onEvent("app-progress", (e) => {
       // "detecting" must NOT gate the loader: the Viewer stays mounted and
       // usable (zoom/pan survive) while a detect runs, surfaced instead via
       // the `detecting` status flag below. Only the open-scan stages gate
       // `loading`, and "ready" always clears it, regardless of the path
       // (success or error) that produced it.
-      if (e.payload.stage === "decoding") loading = "Decoding scan";
-      else if (e.payload.stage === "building-pyramid") loading = "Building preview";
-      else if (e.payload.stage === "ready") loading = null;
+      if (e.stage === "decoding") loading = "Decoding scan";
+      else if (e.stage === "building-pyramid") loading = "Building preview";
+      else if (e.stage === "ready") loading = null;
     });
-    return () => {
-      un.then((f) => f());
-    };
   });
 
   $effect(() => {
-    const un = listen<{
-      index: number;
-      count: number | null;
-      bboxes: [number, number, number, number][] | null;
-      generation: number;
-    }>("roll-progress", (e) => {
-      if (!roll || e.payload.generation !== rollGeneration) return;
-      const frame = roll.frames[e.payload.index];
-      frame.defect_count = e.payload.count;
+    return onEvent("roll-progress", (e) => {
+      if (!roll || e.generation !== rollGeneration) return;
+      const frame = roll.frames[e.index];
+      frame.defect_count = e.count;
       frame.error = undefined;
       // Rings for a freshly scanned frame appear immediately; without this
       // the viewer only learns bboxes when the roll is reopened.
-      if (e.payload.bboxes) {
-        frame.bboxes = e.payload.bboxes;
+      if (e.bboxes) {
+        frame.bboxes = e.bboxes;
       }
     });
-    return () => {
-      un.then((f) => f());
-    };
   });
 
   $effect(() => {
-    const un = listen<{ index: number; message: string; generation: number }>(
-      "roll-frame-error",
-      (e) => {
-        if (!roll || e.payload.generation !== rollGeneration) return;
-        const frame = roll.frames[e.payload.index];
-        frame.defect_count = null;
-        frame.error = e.payload.message;
-        pushError(`Frame ${frame.file_name}: ${e.payload.message}`);
-      },
-    );
-    return () => {
-      un.then((f) => f());
-    };
+    return onEvent("roll-frame-error", (e) => {
+      if (!roll || e.generation !== rollGeneration) return;
+      const frame = roll.frames[e.index];
+      frame.defect_count = null;
+      frame.error = e.message;
+      pushError(`Frame ${frame.file_name}: ${e.message}`);
+    });
   });
 
   $effect(() => {
-    const un = listen<{ generation: number; detector_problem: string | null }>("roll-done", (e) => {
-      if (e.payload.generation !== rollGeneration) return; // the replaced roll's scan
+    return onEvent("roll-done", (e) => {
+      if (e.generation !== rollGeneration) return; // the replaced roll's scan
       scanDone = true;
-      if (e.payload.detector_problem) pushError(e.payload.detector_problem);
+      if (e.detector_problem) pushError(e.detector_problem);
       // Queue-idle re-probe: catches any heal caches that came to exist
       // (e.g. from a previous session, or an operator-triggered heal that
       // raced the open-time batch probe) without waiting for the operator
@@ -396,139 +328,98 @@
       // if the roll has since closed.
       void probeHealedCachedAll();
     });
-    return () => {
-      un.then((f) => f());
-    };
   });
 
   $effect(() => {
-    const un = listen<{
-      index: number;
-      kind: "detect" | "heal" | "export" | "prefetch";
-      generation: number;
-    }>(
-      "job-queued",
-      (e) => {
-        // Generation is the primary guard: a job event belongs to this
-        // session's open roll only if it was enqueued/run against the same
-        // generation `open_roll` handed back. Without this, a job queued
-        // just before a roll swap can land after the swap and be mistaken
-        // for a job against the NEW roll's same-index frame.
-        if (e.payload.generation !== rollGeneration) return;
-        if (queueOpen) void refreshQueueSnapshot();
-        jobStates[e.payload.index] = { state: "queued", kind: e.payload.kind };
-      },
-    );
-    return () => {
-      un.then((f) => f());
-    };
-  });
-
-  $effect(() => {
-    const un = listen<{
-      index: number;
-      kind: "detect" | "heal" | "export" | "prefetch";
-      generation: number;
-    }>(
-      "job-started",
-      (e) => {
-        if (e.payload.generation !== rollGeneration) return;
-        if (queueOpen) void refreshQueueSnapshot();
-        // Index-in-jobStates guard stays as belt-and-braces: generation is
-        // the primary check above, but this also covers pre-generation
-        // edges (e.g. an event racing a listener re-subscribe) where an
-        // index was never actually queued this session.
-        if (!(e.payload.index in jobStates)) return;
-        jobStates[e.payload.index] = { state: "running", kind: e.payload.kind };
-        queueProgress = null; // a newly started job's progress starts fresh
-        // Heal-inputs capture happens at job START, not completion: the worker
-        // reads the frame's persisted threshold/strokes moments before this
-        // event fires, so these are the values the heal will actually use --
-        // input drift during a minutes-long heal must not be recorded as the
-        // heal's provenance. Keyed by the JOB's index (not currentIndex) so
-        // Heal-approved batch frames get proper captures too.
-        if (e.payload.kind === "heal" && roll) {
-          const frame = roll.frames[e.payload.index];
-          healInputs[`roll:${e.payload.index}`] = {
-            threshold: frame.threshold,
-            strokeCount: frame.strokes.length,
-          };
-        }
-      },
-    );
-    return () => {
-      un.then((f) => f());
-    };
-  });
-
-  $effect(() => {
-    const un = listen<{
-      index: number;
-      kind: "detect" | "heal" | "export" | "prefetch";
-      generation: number;
-    }>(
-      "job-done",
-      (e) => {
-        if (e.payload.generation !== rollGeneration) return;
-        if (queueOpen) void refreshQueueSnapshot();
-        // The job the operator was cancelling finished first: the race is
-        // benign, the "cancelling" tag just must not outlive the row.
-        if (cancellingKey === `${e.payload.kind}:${e.payload.index}`) cancellingKey = null;
-        // Index-in-jobStates guard stays as belt-and-braces: see the
-        // job-started listener's comment.
-        if (!(e.payload.index in jobStates)) return;
-        delete jobStates[e.payload.index];
-        queueProgress = null;
-        if (e.payload.kind === "heal") {
-          // Unconditional on index, unlike the current-frame block below:
-          // `healApproved` queues a heal for every approved frame in the
-          // roll, and each one's own filmstrip badge must reflect its own
-          // completion -- the registry says this frame's cache now matches,
-          // full stop, whether or not it's the frame on screen.
-          healedCached[e.payload.index] = true;
-        }
-        // Index-guarded on purpose: only refresh detections when the
-        // completed job belongs to the frame still on screen (healed tiles
-        // announce themselves through tiles-revised). Activity
-        // flags themselves are derived (see `rollDetecting`/`rollHealing`), so
-        // there is nothing to clear here for a stale/navigated-away index.
-        if (e.payload.index === currentIndex) {
-          if (e.payload.kind === "detect") {
-            detected = true;
-            void viewer?.refreshDetections(overlay.threshold);
-          }
-        }
-      },
-    );
-    return () => {
-      un.then((f) => f());
-    };
-  });
-
-  $effect(() => {
-    const un = listen<{
-      index: number;
-      kind: "detect" | "heal" | "export" | "prefetch";
-      message: string;
-      generation: number;
-    }>("job-error", (e) => {
-      if (e.payload.generation !== rollGeneration) return;
+    return onEvent("job-queued", (e) => {
+      // Generation is the primary guard: a job event belongs to this
+      // session's open roll only if it was enqueued/run against the same
+      // generation `open_roll` handed back. Without this, a job queued
+      // just before a roll swap can land after the swap and be mistaken
+      // for a job against the NEW roll's same-index frame.
+      if (e.generation !== rollGeneration) return;
       if (queueOpen) void refreshQueueSnapshot();
-      if (cancellingKey === `${e.payload.kind}:${e.payload.index}`) cancellingKey = null;
+      jobStates[e.index] = { state: "queued", kind: e.kind };
+    });
+  });
+
+  $effect(() => {
+    return onEvent("job-started", (e) => {
+      if (e.generation !== rollGeneration) return;
+      if (queueOpen) void refreshQueueSnapshot();
+      // Index-in-jobStates guard stays as belt-and-braces: generation is
+      // the primary check above, but this also covers pre-generation
+      // edges (e.g. an event racing a listener re-subscribe) where an
+      // index was never actually queued this session.
+      if (!(e.index in jobStates)) return;
+      jobStates[e.index] = { state: "running", kind: e.kind };
+      queueProgress = null; // a newly started job's progress starts fresh
+      // Heal-inputs capture happens at job START, not completion: the worker
+      // reads the frame's persisted threshold/strokes moments before this
+      // event fires, so these are the values the heal will actually use --
+      // input drift during a minutes-long heal must not be recorded as the
+      // heal's provenance. Keyed by the JOB's index (not currentIndex) so
+      // Heal-approved batch frames get proper captures too.
+      if (e.kind === "heal" && roll) {
+        const frame = roll.frames[e.index];
+        healInputs[`roll:${e.index}`] = {
+          threshold: frame.threshold,
+          strokeCount: frame.strokes.length,
+        };
+      }
+    });
+  });
+
+  $effect(() => {
+    return onEvent("job-done", (e) => {
+      if (e.generation !== rollGeneration) return;
+      if (queueOpen) void refreshQueueSnapshot();
+      // The job the operator was cancelling finished first: the race is
+      // benign, the "cancelling" tag just must not outlive the row.
+      if (cancellingKey === `${e.kind}:${e.index}`) cancellingKey = null;
       // Index-in-jobStates guard stays as belt-and-braces: see the
       // job-started listener's comment.
-      if (!(e.payload.index in jobStates)) return;
-      delete jobStates[e.payload.index];
+      if (!(e.index in jobStates)) return;
+      delete jobStates[e.index];
+      queueProgress = null;
+      if (e.kind === "heal") {
+        // Unconditional on index, unlike the current-frame block below:
+        // `healApproved` queues a heal for every approved frame in the
+        // roll, and each one's own filmstrip badge must reflect its own
+        // completion -- the registry says this frame's cache now matches,
+        // full stop, whether or not it's the frame on screen.
+        healedCached[e.index] = true;
+      }
+      // Index-guarded on purpose: only refresh detections when the
+      // completed job belongs to the frame still on screen (healed tiles
+      // announce themselves through tiles-revised). Activity
+      // flags themselves are derived (see `rollDetecting`/`rollHealing`), so
+      // there is nothing to clear here for a stale/navigated-away index.
+      if (e.index === currentIndex) {
+        if (e.kind === "detect") {
+          detected = true;
+          void viewer?.refreshDetections(overlay.threshold);
+        }
+      }
+    });
+  });
+
+  $effect(() => {
+    return onEvent("job-error", (e) => {
+      if (e.generation !== rollGeneration) return;
+      if (queueOpen) void refreshQueueSnapshot();
+      if (cancellingKey === `${e.kind}:${e.index}`) cancellingKey = null;
+      // Index-in-jobStates guard stays as belt-and-braces: see the
+      // job-started listener's comment.
+      if (!(e.index in jobStates)) return;
+      delete jobStates[e.index];
       queueProgress = null;
       // A failed export frame's narration must not linger once the job is
       // gone -- export-progress won't fire to clear it for this frame.
-      if (e.payload.kind === "export") exportDetail = null;
-      const fileName = roll?.frames[e.payload.index]?.file_name ?? `frame ${e.payload.index}`;
-      pushError(`Frame ${fileName}: ${e.payload.message}`);
+      if (e.kind === "export") exportDetail = null;
+      const fileName = roll?.frames[e.index]?.file_name ?? `frame ${e.index}`;
+      pushError(`Frame ${fileName}: ${e.message}`);
     });
-    return () => {
-      un.then((f) => f());
-    };
   });
 
   $effect(() => {
@@ -537,37 +428,30 @@
     // instead. Fires both for queued jobs removed synchronously by
     // cancel_job/cancel_all_jobs and for the running job once its
     // cooperative abort actually lands.
-    const un = listen<{
-      index: number;
-      kind: "detect" | "heal" | "export" | "prefetch";
-      generation: number;
-    }>("job-cancelled", (e) => {
-      if (e.payload.generation !== rollGeneration) return;
+    return onEvent("job-cancelled", (e) => {
+      if (e.generation !== rollGeneration) return;
       if (queueOpen) void refreshQueueSnapshot();
-      if (cancellingKey === `${e.payload.kind}:${e.payload.index}`) cancellingKey = null;
+      if (cancellingKey === `${e.kind}:${e.index}`) cancellingKey = null;
       // Index-in-jobStates guard stays as belt-and-braces: see the
       // job-started listener's comment.
-      if (!(e.payload.index in jobStates)) return;
+      if (!(e.index in jobStates)) return;
       // Only a running job's cancellation clears the shared progress slot: a
       // queued job being removed says nothing about the job that is running.
-      if (jobStates[e.payload.index].state === "running") queueProgress = null;
-      delete jobStates[e.payload.index];
-      if (e.payload.kind === "export") exportDetail = null;
-      const fileName = roll?.frames[e.payload.index]?.file_name ?? `frame ${e.payload.index}`;
+      if (jobStates[e.index].state === "running") queueProgress = null;
+      delete jobStates[e.index];
+      if (e.kind === "export") exportDetail = null;
+      const fileName = roll?.frames[e.index]?.file_name ?? `frame ${e.index}`;
       activityLog = pushLog(
         activityLog,
         {
           id: nextLogId++,
           time: new Date().toLocaleTimeString(),
           level: "info",
-          message: `Cancelled ${e.payload.kind} for ${fileName}`,
+          message: `Cancelled ${e.kind} for ${fileName}`,
         },
         100,
       );
     });
-    return () => {
-      un.then((f) => f());
-    };
   });
 
   $effect(() => {
@@ -577,8 +461,8 @@
     // (e.g. jobs dropped mid-drain by a generation bump on roll close).
     // Generation is the primary guard: ignore idles from stale workers that
     // may have raced a roll swap (see job-queued listener's comment).
-    const un = listen<{ generation: number }>("queue-idle", (e) => {
-      if (e.payload.generation !== rollGeneration) return;
+    return onEvent("queue-idle", (e) => {
+      if (e.generation !== rollGeneration) return;
       if (queueOpen) void refreshQueueSnapshot();
       queueProgress = null; // the worker stopped, so nothing is running now
       cancellingKey = null; // ...so there is nothing left to be cancelling
@@ -606,32 +490,25 @@
         }
       }, 2000);
     });
-    return () => {
-      un.then((f) => f());
-    };
   });
 
   $effect(() => {
-    const un = listen<{
-      index: number;
-      generation: number;
-      engine: "lama" | "placeholder" | "classical";
-    }>("export-progress", (e) => {
+    return onEvent("export-progress", (e) => {
       if (!roll) return;
       // Same guard shape as the job-* listeners: generation is the primary
       // check (a swap mid-export must not badge the new roll's same-index
       // frame), and the bounds check is belt-and-braces against a shorter
       // new roll -- without it this indexing would throw a TypeError.
-      if (e.payload.generation !== rollGeneration) return;
-      if (e.payload.index < 0 || e.payload.index >= roll.frames.length) return;
-      roll.frames[e.payload.index].exported = true;
+      if (e.generation !== rollGeneration) return;
+      if (e.index < 0 || e.index >= roll.frames.length) return;
+      roll.frames[e.index].exported = true;
       exportDetail = null; // this frame is done; the next one narrates itself
       // Per-frame receipt of what healed the shipped file (TheUnduster-80i):
       // a quiet log line each, plus ONE toast per export batch when the
       // engine is the placeholder -- shipping stub-quality fills is worth a
       // toast, but not thirty of them.
       const engineName = { lama: "LaMa", placeholder: "placeholder model", classical: "classical only" }[
-        e.payload.engine
+        e.engine
       ];
       activityLog = pushLog(
         activityLog,
@@ -639,20 +516,17 @@
           id: nextLogId++,
           time: new Date().toLocaleTimeString(),
           level: "info",
-          message: `Exported ${roll.frames[e.payload.index].file_name} (healing: ${engineName})`,
+          message: `Exported ${roll.frames[e.index].file_name} (healing: ${engineName})`,
         },
         100,
       );
-      if (e.payload.engine === "placeholder" && !placeholderExportWarned) {
+      if (e.engine === "placeholder" && !placeholderExportWarned) {
         placeholderExportWarned = true;
         pushError(
           "Exporting with the placeholder healing model: download the real one and re-export",
         );
       }
     });
-    return () => {
-      un.then((f) => f());
-    };
   });
 
   // Un-healed approved frames re-run detect + heal during export -- minutes
@@ -661,39 +535,27 @@
   let exportDetail: string | null = $state(null);
 
   $effect(() => {
-    const un = listen<{ index: number; stage: string; generation: number }>(
-      "export-frame-stage",
-      (e) => {
-        if (!roll) return;
-        // Same guard shape as the export-progress listener: a stale event
-        // from a roll swapped mid-export must not narrate against (or index
-        // past the end of) the new roll's frames.
-        if (e.payload.generation !== rollGeneration) return;
-        if (e.payload.index < 0 || e.payload.index >= roll.frames.length) return;
-        exportDetail = `${roll.frames[e.payload.index].file_name}: ${e.payload.stage}`;
-        queueProgress = { stage: e.payload.stage };
-      },
-    );
-    return () => {
-      un.then((f) => f());
-    };
+    return onEvent("export-frame-stage", (e) => {
+      if (!roll) return;
+      // Same guard shape as the export-progress listener: a stale event
+      // from a roll swapped mid-export must not narrate against (or index
+      // past the end of) the new roll's frames.
+      if (e.generation !== rollGeneration) return;
+      if (e.index < 0 || e.index >= roll.frames.length) return;
+      exportDetail = `${roll.frames[e.index].file_name}: ${e.stage}`;
+      queueProgress = { stage: e.stage };
+    });
   });
 
   $effect(() => {
-    const un = listen<{ index: number; done: number; total: number; generation: number }>(
-      "export-heal-progress",
-      (e) => {
-        if (!roll) return;
-        // Same guard shape as export-frame-stage above.
-        if (e.payload.generation !== rollGeneration) return;
-        if (e.payload.index < 0 || e.payload.index >= roll.frames.length) return;
-        exportDetail = `${roll.frames[e.payload.index].file_name}: healing ${e.payload.done}/${e.payload.total}`;
-        queueProgress = { done: e.payload.done, total: e.payload.total };
-      },
-    );
-    return () => {
-      un.then((f) => f());
-    };
+    return onEvent("export-heal-progress", (e) => {
+      if (!roll) return;
+      // Same guard shape as export-frame-stage above.
+      if (e.generation !== rollGeneration) return;
+      if (e.index < 0 || e.index >= roll.frames.length) return;
+      exportDetail = `${roll.frames[e.index].file_name}: healing ${e.done}/${e.total}`;
+      queueProgress = { done: e.done, total: e.total };
+    });
   });
 
   // Bumped when the queue reports a freshly written thumbnail; the filmstrip
@@ -739,7 +601,7 @@
       const paths = payload.paths;
       let kinds: PathKind[];
       try {
-        kinds = await Promise.all(paths.map((path) => invoke<PathKind>("path_kind", { path })));
+        kinds = await Promise.all(paths.map((path) => ipc.pathKind(path)));
       } catch (e) {
         pushError(String(e));
         return;
@@ -761,19 +623,16 @@
   });
 
   $effect(() => {
-    const un = listen<{ index: number; generation: number }>("roll-thumb", (e) => {
-      if (e.payload.generation !== rollGeneration) return;
-      thumbVersions[e.payload.index] = (thumbVersions[e.payload.index] ?? 0) + 1;
+    return onEvent("roll-thumb", (e) => {
+      if (e.generation !== rollGeneration) return;
+      thumbVersions[e.index] = (thumbVersions[e.index] ?? 0) + 1;
     });
-    return () => {
-      un.then((f) => f());
-    };
   });
 
   $effect(() => {
     (async () => {
       try {
-        const installed = await invoke<InstalledModel>("inpainter_status");
+        const installed = await ipc.inpainterStatus();
         model = installedReported(model, installed);
       } catch (e) {
         pushError(String(e));
@@ -796,7 +655,7 @@
       // recorded error toasts exactly once -- no "already shown" guard
       // needed.
       try {
-        const loadError = await invoke<string | null>("inpainter_load_error");
+        const loadError = await ipc.inpainterLoadError();
         if (loadError) pushError(`healing model failed to load: ${loadError}`);
       } catch (e) {
         pushError(String(e));
@@ -805,31 +664,25 @@
   });
 
   $effect(() => {
-    const un = listen<{ asset: string; received: number; total: number }>("model-progress", (e) => {
-      if (e.payload.asset !== HEALING_MODEL) return;
-      model = downloadProgressed(model, e.payload.received, e.payload.total);
+    return onEvent("model-progress", (e) => {
+      if (e.asset !== HEALING_MODEL) return;
+      model = downloadProgressed(model, e.received, e.total);
     });
-    return () => {
-      un.then((f) => f());
-    };
   });
 
   $effect(() => {
-    const un = listen<{ asset: string }>("model-done", (e) => {
-      if (e.payload.asset !== HEALING_MODEL) return;
+    return onEvent("model-done", (e) => {
+      if (e.asset !== HEALING_MODEL) return;
       // Also when a cancel raced completion: the model made it, better outcome.
       model = installedReported(downloadEnded(model), "loaded");
     });
-    return () => {
-      un.then((f) => f());
-    };
   });
 
   $effect(() => {
     // The operator's own cancel: same state reset as model-error, but a
     // quiet activity-log line instead of an error toast.
-    const un = listen<{ asset: string }>("model-cancelled", (e) => {
-      if (e.payload.asset !== HEALING_MODEL) return;
+    return onEvent("model-cancelled", (e) => {
+      if (e.asset !== HEALING_MODEL) return;
       model = downloadEnded(model);
       activityLog = pushLog(
         activityLog,
@@ -843,21 +696,15 @@
       );
       void refreshInstalledModel();
     });
-    return () => {
-      un.then((f) => f());
-    };
   });
 
   $effect(() => {
-    const un = listen<{ asset: string; message: string }>("model-error", (e) => {
-      if (e.payload.asset !== HEALING_MODEL) return;
-      pushError(e.payload.message);
+    return onEvent("model-error", (e) => {
+      if (e.asset !== HEALING_MODEL) return;
+      pushError(e.message);
       model = downloadEnded(model);
       void refreshInstalledModel();
     });
-    return () => {
-      un.then((f) => f());
-    };
   });
 
   // Native File menu items emit these instead of invoking a command
@@ -865,39 +712,27 @@
   // the webview exactly as it is from the toolbar buttons -- the menu only
   // triggers the same picker functions a click would.
   $effect(() => {
-    const un = listen("menu-open-scan", () => {
+    return onEvent("menu-open-scan", () => {
       void openScan();
     });
-    return () => {
-      un.then((f) => f());
-    };
   });
 
   $effect(() => {
-    const un = listen("menu-open-roll", () => {
+    return onEvent("menu-open-roll", () => {
       void openRoll();
     });
-    return () => {
-      un.then((f) => f());
-    };
   });
 
   $effect(() => {
-    const un = listen("menu-reset-roll-decisions", () => {
+    return onEvent("menu-reset-roll-decisions", () => {
       void resetRollDecisions();
     });
-    return () => {
-      un.then((f) => f());
-    };
   });
 
   $effect(() => {
-    const un = listen("menu-delete-roll-data", () => {
+    return onEvent("menu-delete-roll-data", () => {
       void deleteRollData();
     });
-    return () => {
-      un.then((f) => f());
-    };
   });
 
   // The destructive File-menu pair (TheUnduster-vem). Both confirm before
@@ -916,7 +751,7 @@
     );
     if (!ok) return;
     try {
-      await invoke("reset_roll_decisions");
+      await ipc.resetRollDecisions();
       await openRollPath(dir);
       pushInfo("Roll decisions reset");
     } catch (e) {
@@ -935,7 +770,7 @@
     );
     if (!ok) return;
     try {
-      const dir = await invoke<string>("delete_roll_data");
+      const dir = await ipc.deleteRollData();
       await openRollPath(dir);
       pushInfo("Roll data deleted; rescanning");
     } catch (e) {
@@ -970,7 +805,7 @@
     loading = "Opening scan";
     if (hadRoll) {
       try {
-        await invoke("close_roll", {});
+        await ipc.closeRoll();
       } catch {
         // best effort cleanup; any activated roll frames just linger in the
         // registry rather than blocking the scan the operator asked to open
@@ -992,7 +827,7 @@
       healedCached = {};
     }
     try {
-      info = await invoke<ImageInfo>("open_image", { path });
+      info = await ipc.openImage(path);
     } catch (e) {
       pushError(String(e));
       loading = null;
@@ -1017,7 +852,7 @@
     probeDetected(info.id);
     if (previousId !== undefined) {
       try {
-        await invoke("close_image", { id: previousId });
+        await ipc.closeImage(previousId);
       } catch {
         // best effort cleanup; the replaced image just lingers in the cache
       }
@@ -1036,7 +871,7 @@
   async function openRollPath(dir: string) {
     info = null;
     try {
-      roll = await invoke<RollInfo>("open_roll", { dir });
+      roll = await ipc.openRoll(dir);
     } catch (e) {
       pushError(String(e));
       return;
@@ -1081,7 +916,7 @@
     // whole roll right away.
     void probeHealedCachedAll();
     try {
-      await invoke("scan_roll");
+      await ipc.scanRoll();
     } catch (e) {
       pushError(String(e));
     }
@@ -1105,7 +940,7 @@
           // The dialogs leave time for a roll swap (a dropped folder, the
           // menu); the answers given were about the roll that is gone.
           if (generation !== rollGeneration) return Promise.reject("roll changed; nothing exported");
-          return invoke<ExportOutcome>("enqueue_exports", { destDir, force, replace });
+          return ipc.enqueueExports(destDir, force, replace);
         },
         ({ title, message, okLabel }) => confirm(message, { title, okLabel, kind: "warning" }),
       );
@@ -1132,7 +967,7 @@
     for (const frame of roll.frames) {
       if (!frame.approved) continue;
       try {
-        await invoke("enqueue_job", { kind: "heal", index: frame.index, front: false });
+        await ipc.enqueueJob("heal", frame.index, false);
       } catch (e) {
         pushError(String(e));
       }
@@ -1161,10 +996,7 @@
       const threshold = overlay.threshold;
       const strokes = currentStrokes();
       const key = strokeKey();
-      const { changed_pixels, rehealed } = await invoke<{
-        changed_pixels: number;
-        rehealed: boolean;
-      }>("export_frame", { id: info.id, dest, threshold, strokes });
+      const { changed_pixels, rehealed } = await ipc.exportFrame(info.id, dest, threshold, strokes);
       // What is on disk, and now in the registry, was healed from these.
       if (key) healInputs[key] = { threshold, strokeCount: strokes.length };
       const reason = rehealed ? "; healed again first because the settings had changed" : "";
@@ -1211,10 +1043,7 @@
       // so the effect refetches as it should.
       const threshold = overlay.threshold;
       try {
-        const components = await invoke<[number, number, number, number][]>("components", {
-          id,
-          threshold,
-        });
+        const components = await ipc.components(id, threshold);
         if (info?.id !== id) return true; // stale: a newer frame is active, but not a miss
         // Fill the Viewer's live detections BEFORE flipping `detected`:
         // markerSource switches sources on the flip, and the frame-switch
@@ -1255,7 +1084,8 @@
   function probeHealedCached(index: number) {
     if (!roll || rollGeneration === null) return;
     const gen = rollGeneration;
-    invoke<boolean>("heal_cached", { index })
+    ipc
+      .healCached(index)
       .then((cached) => {
         if (rollGeneration !== gen) return; // stale: roll swapped mid-probe
         healedCached[index] = cached;
@@ -1287,7 +1117,7 @@
     if (!roll || rollGeneration === null) return;
     const gen = rollGeneration;
     try {
-      const results = await invoke<boolean[]>("healed_cached_all");
+      const results = await ipc.healedCachedAll();
       if (rollGeneration !== gen) return; // stale: roll swapped mid-probe
       const next: Record<number, boolean> = {};
       results.forEach((cached, i) => {
@@ -1325,7 +1155,7 @@
     activating = true;
     let result: ImageInfo | null;
     try {
-      result = await invoke<ImageInfo | null>("activate_frame", { index, generation });
+      result = await ipc.activateFrame(index, generation);
     } catch (e) {
       if (seq !== activationSeq) return; // stale: a newer activation is in flight
       activating = false;
@@ -1397,9 +1227,7 @@
     if (!roll) return; // roll mode only
     for (const neighbor of [index + 1, index - 1]) {
       if (neighbor < 0 || neighbor >= roll.frames.length) continue;
-      invoke("enqueue_job", { kind: "prefetch", index: neighbor, front: false }).catch((e) =>
-        pushError(String(e)),
-      );
+      ipc.enqueueJob("prefetch", neighbor, false).catch((e) => pushError(String(e)));
     }
   }
 
@@ -1424,7 +1252,7 @@
     const frame = roll.frames[currentIndex];
     frame.approved = true;
     try {
-      await invoke("approve_frame", { index: currentIndex, approved: true });
+      await ipc.approveFrame(currentIndex, true);
     } catch (e) {
       pushError(String(e));
     }
@@ -1436,7 +1264,7 @@
     const frame = roll.frames[currentIndex];
     frame.approved = false;
     try {
-      await invoke("unapprove_frame", { index: currentIndex });
+      await ipc.unapproveFrame(currentIndex);
     } catch (e) {
       pushError(String(e));
     }
@@ -1448,7 +1276,7 @@
     if (generation !== rollGeneration) return;
     let count: number | null;
     try {
-      count = await invoke<number | null>("set_frame_threshold", { index, threshold, generation });
+      count = await ipc.setFrameThreshold(index, threshold, generation);
     } catch (e) {
       if (generation !== rollGeneration) return;
       pushError(String(e));
@@ -1504,7 +1332,7 @@
     // direct-invoke path below.
     if (roll) {
       try {
-        await invoke("enqueue_job", { kind: "detect", index: currentIndex, front: true });
+        await ipc.enqueueJob("detect", currentIndex, true);
       } catch (e) {
         pushError(String(e));
       }
@@ -1517,9 +1345,7 @@
       // the backend's own bookkeeping; the immediately following
       // `refreshDetections` call fetches the live count at the current
       // slider threshold via `onDetectionsChange`, so it is not read here.
-      await invoke<{ id: number; components_at_half: number }>("detect", {
-        id: info.id,
-      });
+      await ipc.detect(info.id);
       detected = true;
       // The Viewer's `{#key info.id}` only remounts on an image swap, never
       // on a detect (loading no longer gates on "detecting"), so this handle
@@ -1561,7 +1387,7 @@
       await thresholdsSent();
       if (generation !== rollGeneration) return;
       try {
-        await invoke("enqueue_job", { kind: "heal", index, front: true });
+        await ipc.enqueueJob("heal", index, true);
       } catch (e) {
         pushError(String(e));
       }
@@ -1577,11 +1403,7 @@
     const healThreshold = overlay.threshold;
     const healStrokes = currentStrokes();
     try {
-      await invoke("heal_frame", {
-        id: info.id,
-        threshold: healThreshold,
-        strokes: healStrokes,
-      });
+      await ipc.healFrame(info.id, healThreshold, healStrokes);
       const key = strokeKey();
       if (key) {
         healInputs[key] = { threshold: healThreshold, strokeCount: healStrokes.length };
@@ -1597,7 +1419,7 @@
     if (modelStatus === "downloading" || modelStatus === "loaded") return;
     model = downloadStarted(model);
     try {
-      await invoke("download_model", { asset: HEALING_MODEL });
+      await ipc.downloadModel(HEALING_MODEL);
     } catch (e) {
       // A rejected invoke never started a download, so no terminal event
       // will come to end it.
@@ -1614,7 +1436,7 @@
   async function cancelModelDownload() {
     model = downloadCancelling(model, true);
     try {
-      await invoke("cancel_model_download", { asset: HEALING_MODEL });
+      await ipc.cancelModelDownload(HEALING_MODEL);
     } catch (e) {
       model = downloadCancelling(model, false);
       pushError(String(e));
@@ -1750,7 +1572,7 @@
   async function cancelQueueEntry(entry: QueueEntry) {
     if (entry.state === "running") cancellingKey = entry.key;
     try {
-      await invoke("cancel_job", { kind: entry.kind, index: entry.index });
+      await ipc.cancelJob(entry.kind, entry.index);
     } catch (e) {
       if (cancellingKey === entry.key) cancellingKey = null;
       pushError(String(e));
@@ -1761,7 +1583,7 @@
     const running = queueEntries.find((e) => e.state === "running");
     if (running) cancellingKey = running.key;
     try {
-      await invoke("cancel_all_jobs", {});
+      await ipc.cancelAllJobs();
     } catch (e) {
       cancellingKey = null;
       pushError(String(e));
@@ -1782,7 +1604,8 @@
       // sidecar entry for the frame actually on screen, not whichever frame
       // navigation may already be mid-switch towards.
       const index = displayedIndex;
-      invoke("set_frame_strokes", { index, strokes, redoStrokes: redo })
+      ipc
+        .setFrameStrokes(index, strokes, redo)
         .then(() => {
           // Re-probe AFTER the persist lands: `heal_cached` reads the
           // frame's SIDECAR-persisted strokes, not the live edit, so probing

@@ -1,0 +1,162 @@
+/** The whole boundary with the Rust side: one typed function per command and
+ * one payload type per event. Nothing else calls `invoke` or `listen`, so a
+ * wrong name or a forgotten argument is a type error or a failing test
+ * (ipc.test.ts compares this file with the Rust source). */
+
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import type { StrokeData } from "./brush";
+import type { PathKind } from "./drop";
+import type { ExportOutcome } from "./export";
+import type { InstalledModel, ModelReport } from "./model";
+import type { TileRevs } from "./tilerevs";
+import type { Level } from "./viewport";
+
+/** x0, y0, x1, y1 in image pixels. */
+export type Bbox = [number, number, number, number];
+
+export interface ImageInfo {
+  id: number;
+  width: number;
+  height: number;
+  levels: Level[];
+  revs: TileRevs;
+}
+
+export interface FrameInfo {
+  index: number;
+  file_name: string;
+  threshold: number;
+  approved: boolean;
+  exported: boolean;
+  defect_count: number | null;
+  bboxes: Bbox[] | null;
+  strokes: StrokeData[];
+  redo_strokes: StrokeData[];
+  /** Why the scan could not check this frame. Not from the Rust side, which
+   * tries such a frame again each time the roll is opened. */
+  error?: string;
+}
+
+export interface RollInfo {
+  dir: string;
+  frames: FrameInfo[];
+  /** Goes up with every roll opened or closed. Comes back on every roll and
+   * job event, which is how one from a roll that is gone gets dropped. */
+  generation: number;
+  /** Some of the remembered decisions could not be read. */
+  notice: string | null;
+}
+
+export type JobKind = "detect" | "heal" | "export" | "prefetch";
+
+/** One background job. Frame indices mean nothing without the generation. */
+export interface JobId {
+  kind: JobKind;
+  index: number;
+  generation: number;
+}
+
+export type HealingEngine = "lama" | "placeholder" | "classical";
+
+export interface SingleExport {
+  changed_pixels: number;
+  /** The heal on screen no longer matched the settings, so the scan was
+   * healed again before writing. */
+  rehealed: boolean;
+}
+
+/** Every event the Rust side emits, and what it carries. */
+export interface AppEvents {
+  "app-progress": { id: number; stage: string };
+  "tiles-revised": { id: number; revs: TileRevs };
+  "detect-progress": { id: number; done: number; total: number };
+  "heal-progress": { id: number; done: number; total: number };
+  "roll-thumb": { index: number; generation: number };
+  "roll-progress": {
+    index: number;
+    count: number | null;
+    bboxes: Bbox[] | null;
+    generation: number;
+  };
+  "roll-frame-error": { index: number; message: string; generation: number };
+  "roll-done": { generation: number; detector_problem: string | null };
+  "job-queued": JobId;
+  "job-started": JobId;
+  "job-done": JobId;
+  "job-cancelled": JobId;
+  "job-error": JobId & { message: string };
+  "queue-idle": { generation: number };
+  "export-frame-stage": { index: number; stage: string; generation: number };
+  "export-heal-progress": { index: number; done: number; total: number; generation: number };
+  "export-progress": { index: number; generation: number; engine: HealingEngine };
+  "model-progress": { asset: string; received: number; total: number };
+  "model-done": { asset: string };
+  "model-cancelled": { asset: string };
+  "model-error": { asset: string; message: string };
+  "menu-open-scan": null;
+  "menu-open-roll": null;
+  "menu-reset-roll-decisions": null;
+  "menu-delete-roll-data": null;
+}
+
+/** Subscribes until the returned function is called, which is the shape
+ * `$effect` wants. */
+export function onEvent<K extends keyof AppEvents>(
+  name: K,
+  handler: (payload: AppEvents[K]) => void,
+): () => void {
+  const unlisten = listen<AppEvents[K]>(name, (e) => handler(e.payload));
+  return () => {
+    void unlisten.then((stop) => stop());
+  };
+}
+
+export const ipc = {
+  logJsError: (message: string) => invoke<void>("log_js_error", { message }),
+  pathKind: (path: string) => invoke<PathKind>("path_kind", { path }),
+
+  openImage: (path: string) => invoke<ImageInfo>("open_image", { path }),
+  closeImage: (id: number) => invoke<void>("close_image", { id }),
+  detect: (id: number) => invoke<{ id: number; components_at_half: number }>("detect", { id }),
+  components: (id: number, threshold: number) => invoke<Bbox[]>("components", { id, threshold }),
+  healFrame: (id: number, threshold: number, strokes: StrokeData[]) =>
+    invoke<unknown>("heal_frame", { id, threshold, strokes }),
+  exportFrame: (id: number, dest: string, threshold: number, strokes: StrokeData[]) =>
+    invoke<SingleExport>("export_frame", { id, dest, threshold, strokes }),
+
+  openRoll: (dir: string) => invoke<RollInfo>("open_roll", { dir }),
+  closeRoll: () => invoke<void>("close_roll"),
+  resetRollDecisions: () => invoke<void>("reset_roll_decisions"),
+  deleteRollData: () => invoke<string>("delete_roll_data"),
+  scanRoll: () => invoke<void>("scan_roll"),
+
+  /** Null when the roll was replaced while the frame was opening. */
+  activateFrame: (index: number, generation: number) =>
+    invoke<ImageInfo | null>("activate_frame", { index, generation }),
+  /** Resolves to the new count, null when there was nothing to count. */
+  setFrameThreshold: (index: number, threshold: number, generation: number) =>
+    invoke<number | null>("set_frame_threshold", { index, threshold, generation }),
+  setFrameStrokes: (index: number, strokes: StrokeData[], redoStrokes: StrokeData[]) =>
+    invoke<void>("set_frame_strokes", { index, strokes, redoStrokes }),
+  approveFrame: (index: number, approved: boolean) =>
+    invoke<void>("approve_frame", { index, approved }),
+  unapproveFrame: (index: number) => invoke<void>("unapprove_frame", { index }),
+  healCached: (index: number) => invoke<boolean>("heal_cached", { index }),
+  healedCachedAll: () => invoke<boolean[]>("healed_cached_all"),
+
+  /** `front`: ahead of everything that is waiting. */
+  enqueueJob: (kind: JobKind, index: number, front: boolean) =>
+    invoke<void>("enqueue_job", { kind, index, front }),
+  enqueueExports: (destDir: string, force: boolean, replace: string[]) =>
+    invoke<ExportOutcome>("enqueue_exports", { destDir, force, replace }),
+  queueSnapshot: () => invoke<JobId[]>("queue_snapshot"),
+  cancelJob: (kind: JobKind, index: number) => invoke<void>("cancel_job", { kind, index }),
+  cancelAllJobs: () => invoke<void>("cancel_all_jobs"),
+
+  modelStatus: () => invoke<ModelReport>("model_status"),
+  inpainterStatus: () => invoke<InstalledModel>("inpainter_status"),
+  inpainterLoadError: () => invoke<string | null>("inpainter_load_error"),
+  downloadModel: (asset: string) => invoke<void>("download_model", { asset }),
+  cancelModelDownload: (asset: string) => invoke<void>("cancel_model_download", { asset }),
+};

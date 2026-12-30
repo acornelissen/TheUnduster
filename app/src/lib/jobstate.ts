@@ -5,7 +5,7 @@
  * running-vs-queued, the per-index lookup -- have direct test coverage
  * without mounting Svelte. */
 
-export type JobKind = "detect" | "heal" | "export" | "prefetch";
+import type { JobKind } from "./ipc";
 
 /** The shape App holds in `jobStates`: frame index -> its one live job. */
 export type JobStates = Record<number, { state: "queued" | "running"; kind: JobKind }>;

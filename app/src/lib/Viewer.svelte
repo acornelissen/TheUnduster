@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { invoke } from "@tauri-apps/api/core";
   import Icon from "./Icon.svelte";
-  import { fitZoom, visibleTiles, ringsFor, ringForBbox, wheelZoomFactor, TILE, type Level } from "./viewport";
+  import { ipc, type Bbox, type ImageInfo } from "./ipc";
+  import { fitZoom, visibleTiles, ringsFor, ringForBbox, wheelZoomFactor, TILE } from "./viewport";
   import { TileRenderer, type StrokeSegment } from "./renderer";
   import { healedTilePath, originalTilePath, probTilePath, type TileRevs } from "./tilerevs";
   import {
@@ -16,13 +16,6 @@
   } from "./brush";
   import { watchPixelRatio } from "./pixelratio";
   import { eraseStrokeForBbox, nextCurrentAfterRemoval } from "./detections";
-
-  interface ImageInfo {
-    id: number;
-    width: number;
-    height: number;
-    levels: Level[];
-  }
 
   interface Overlay {
     enabled: boolean;
@@ -49,7 +42,7 @@
     revs: TileRevs;
     onRequestDetect: () => void;
     onRequestHeal: () => void;
-    bboxes?: [number, number, number, number][] | null;
+    bboxes?: Bbox[] | null;
     strokes?: StrokeData[];
     redoStrokes?: StrokeData[];
     onStrokesChange?: (strokes: StrokeData[], redo: StrokeData[]) => void;
@@ -71,7 +64,7 @@
   let running = true;
   let rafId = 0;
 
-  let detections: [number, number, number, number][] = $state([]);
+  let detections: Bbox[] = $state([]);
   let current = -1;
   let showHealed = $state(false);
   // Wipe compare (c): a draggable vertical divider, original left, healed
@@ -184,7 +177,7 @@
 
   export async function refreshDetections(threshold: number) {
     try {
-      detections = await invoke("components", { id: info.id, threshold });
+      detections = await ipc.components(info.id, threshold);
       // Only on success: a failed fetch (no probabilities yet) must not
       // report a count, so the status bar's fallback copy stays in charge.
       lastFetchedThreshold = threshold;
@@ -213,7 +206,7 @@
    * flips `detected` right after this call, does not schedule a redundant
    * debounced refetch. */
   export function setDetections(
-    boxes: [number, number, number, number][],
+    boxes: Bbox[],
     threshold: number,
   ) {
     detections = boxes;
@@ -227,7 +220,7 @@
    * the ring pass: live detections once a detect has run (even when empty --
    * raising the threshold to zero components must not resurrect stale
    * boxes), otherwise the bboxes the roll scan stored. */
-  function markerSource(): [number, number, number, number][] {
+  function markerSource(): Bbox[] {
     return detected ? detections : (bboxes ?? []);
   }
 
