@@ -77,17 +77,16 @@ pub(crate) fn scan_roll<R: tauri::Runtime>(
     };
     tauri::async_runtime::spawn(async move {
         let _scan_flag_guard = ScanFlagGuard(app.clone());
-        // Bounded re-arm loop, closing the lost-wakeup window between the
+        // Re-arm loop, closing the lost-wakeup window between the
         // final frame of a drain and the scanning flag actually clearing: if
         // `open_roll` swaps in roll B while roll A's scan is still draining,
         // B's own `scan_roll` call sees `scanning == true`, returns its
         // idempotent Ok, and never scans -- unless this task notices the new
-        // roll after it finishes A's and re-arms itself. Capped at 3 re-arms
-        // against a pathological caller that keeps swapping rolls faster
-        // than a single re-arm can drain.
-        const MAX_REARMS: u32 = 3;
+        // roll after it finishes A's and re-arms itself. Each round needs
+        // another roll opened, so the operator bounds it; a cap would leave
+        // the roll opened after the last round unscanned.
         let mut plan = plan;
-        for rearm in 0..=MAX_REARMS {
+        loop {
             scan_once(&app, &plan).await;
 
             // Clear-then-recheck handshake, mirroring the job worker's. Clear
@@ -98,11 +97,6 @@ pub(crate) fn scan_roll<R: tauri::Runtime>(
             let roll_state = app.state::<roll::RollState>();
             roll_state.clear_scanning();
 
-            if rearm == MAX_REARMS {
-                #[cfg(debug_assertions)]
-                eprintln!("[scan] re-arm cap ({MAX_REARMS}) reached; not re-arming further");
-                break;
-            }
             // Only for a roll swapped in meanwhile. The same roll was just
             // scanned: what is still listed failed, or could not be cached
             // (a read-only folder), and would only do so again. A new roll

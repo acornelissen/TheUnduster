@@ -384,3 +384,29 @@ fn a_roll_without_a_detector_heals_what_is_painted() {
     };
     assert_eq!(error["message"], problem);
 }
+
+#[test]
+fn the_last_of_many_rolls_opened_during_scans_is_scanned() {
+    // Each scan_roll below finds the scan before it still running and is
+    // turned away, so the running one has to pick up every new roll. The
+    // listener is called by the scan itself, which cannot end first.
+    let session = Session::with_detector();
+    let app = session.app.handle().clone();
+    let dir = session.roll.path().display().to_string();
+    let reopened = std::sync::atomic::AtomicU64::new(0);
+    session.app.listen("roll-done", move |_| {
+        if reopened.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 6 {
+            roll_commands::open_roll(app.state(), app.state(), app.state(), dir.clone()).unwrap();
+            scan::scan_roll(app.clone(), app.state()).unwrap();
+        }
+    });
+    let first = session.open().generation;
+    for generation in first..=first + 6 {
+        let (done, _) = if generation == first {
+            session.scan()
+        } else {
+            session.wait_for("roll-done")
+        };
+        assert_eq!(done["generation"], generation);
+    }
+}
