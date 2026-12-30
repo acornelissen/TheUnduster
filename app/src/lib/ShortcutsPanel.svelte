@@ -104,7 +104,7 @@
     justify-content: center;
     background: var(--bg-2);
     color: var(--text-1);
-    border: 1px solid var(--border);
+    border: 1px solid var(--control);
     border-radius: var(--radius-1);
     font-size: var(--text-lg);
     line-height: 1;

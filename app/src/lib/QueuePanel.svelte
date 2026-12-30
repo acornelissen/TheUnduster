@@ -120,7 +120,7 @@
     font-size: var(--text-sm);
     color: var(--text-2);
     background: var(--bg-2);
-    border: 1px solid var(--border);
+    border: 1px solid var(--control);
     border-radius: var(--radius-1);
     min-height: 24px;
     padding: 0 var(--space-2);

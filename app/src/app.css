@@ -1,6 +1,7 @@
 /* Darkroom design tokens: graphite chrome, safelight amber accent.
    Every later UI task in this pass consumes this sheet -- do not rename
-   tokens without checking downstream usage. */
+   tokens without checking downstream usage. contrast.test.ts holds the
+   colours to WCAG AA; a new pair of text and background goes in there. */
 :root {
   /* Darkroom palette: graphite chrome, safelight amber accent. */
   --bg-0: #141414; /* app background */
@@ -8,17 +9,20 @@
   --bg-2: #272727; /* raised: buttons, inputs, thumbs */
   --bg-3: #323232; /* hover on raised */
   --surround: #3d3d3d; /* neutral grey around images (spec) */
-  --border: #3a3a3a;
-  --text-1: #e8e6e3; /* primary: 13.5:1 on --bg-1 */
-  --text-2: #a8a5a0; /* secondary: 6.9:1 on --bg-1 */
-  --text-3: #7c7a76; /* hints/disabled labels: 3.9:1 -- large/AA-nontext only, never body copy */
-  --accent: #e8a33d; /* safelight amber: 7.8:1 on --bg-1 */
+  --border: #3a3a3a; /* between areas, decoration only */
+  --control: #7a7a7a; /* outline of a button, track of a slider */
+  --text-1: #e8e6e3; /* primary */
+  --text-2: #a8a5a0; /* secondary */
+  --text-3: #929089; /* labels of disabled controls */
+  --accent: #e8a33d; /* safelight amber */
   --accent-hover: #f4b658;
-  --on-accent: #141414; /* 8.5:1 on --accent */
+  --on-accent: #141414;
   --accent-soft: rgba(232, 163, 61, 0.16);
-  --ok: #8fbf7f; /* muted green: 8.0:1 on --bg-1 */
-  --err: #e08379; /* muted red: 6.2:1 on --bg-1 */
-  --info: #8fb8e8; /* 8.2:1 on --bg-1 */
+  --badge: rgba(0, 0, 0, 0.8); /* behind marks on a thumbnail */
+  --scrim: rgba(20, 20, 20, 0.85); /* over an image that is still loading */
+  --ok: #8fbf7f; /* muted green */
+  --err: #e08379; /* muted red */
+  --info: #8fb8e8;
   --focus: #ffc46b; /* focus ring, 3px, offset 1px */
   --detect: #ff0d0d; /* defect ring/tint red (operator preference): 4.7:1 on --bg-0, 2.8:1 on --surround -- non-text markers over image content; renderer.ts uColor/tile shader is the GL-side mirror */
 
@@ -74,6 +78,8 @@ body {
   background: var(--bg-2);
   color: var(--text-1);
   border: none;
+  /* Inset, so that it takes no room. */
+  box-shadow: inset 0 0 0 1px var(--control);
   border-radius: var(--radius-1);
   padding: var(--space-1) var(--space-3);
   min-height: 26px;
@@ -90,14 +96,16 @@ body {
 .btn:disabled {
   /* Designed disabled state, not an opacity wash: sunk to the chrome
      background with the muted-label token and a hairline inset border so
-     the control's footprint stays visible. --text-3 sits below body-copy AA
-     on purpose -- disabled controls are exempt, and receding is the point. */
+     the control's footprint stays visible. */
   background: var(--bg-1);
   color: var(--text-3);
   box-shadow: inset 0 0 0 1px var(--border);
   cursor: default;
 }
 
+.btn-primary:enabled {
+  box-shadow: none;
+}
 .btn-primary {
   background: var(--accent);
   color: var(--on-accent);
@@ -109,6 +117,7 @@ body {
 .btn-toggle-on {
   background: var(--accent-soft);
   color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 
 /* Toolbar */
@@ -139,7 +148,7 @@ input[type="range"] {
 input[type="range"]::-webkit-slider-runnable-track {
   height: 4px;
   border-radius: var(--radius-1);
-  background: var(--bg-3);
+  background: var(--control);
 }
 input[type="range"]::-webkit-slider-thumb {
   -webkit-appearance: none;

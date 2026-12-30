@@ -33,16 +33,18 @@
   // Follows the frame on screen; the arrow keys move it away from there.
   let focusIndex = $derived(currentIndex);
 
-  // Read once at component init, not per keypress/scroll.
-  const prefersReducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const scrollBehavior: ScrollBehavior = prefersReducedMotion ? "auto" : "smooth";
-
   $effect(() => {
     // Scroll the current frame into view whenever it changes (keyboard
     // navigation via ,/. at the App level, or a filmstrip click).
     void currentIndex;
     const el = listEl?.querySelector(`[data-index="${currentIndex}"]`);
-    el?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: scrollBehavior });
+    // Asked each time: the setting can change while the app is open.
+    const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    el?.scrollIntoView({
+      block: "nearest",
+      inline: "nearest",
+      behavior: still ? "auto" : "smooth",
+    });
   });
 
   function moveFocus(delta: number) {
@@ -224,7 +226,7 @@
     position: absolute;
     top: 2px;
     left: 2px;
-    background: rgba(0, 0, 0, 0.75);
+    background: var(--badge);
     color: var(--ok);
     line-height: 1;
   }
@@ -232,7 +234,7 @@
     position: absolute;
     top: 2px;
     right: 2px;
-    background: rgba(0, 0, 0, 0.75);
+    background: var(--badge);
     color: var(--info);
     font-weight: 600;
     letter-spacing: 0.02em;
@@ -242,7 +244,7 @@
     position: absolute;
     bottom: 2px;
     right: 2px;
-    background: rgba(0, 0, 0, 0.8);
+    background: var(--badge);
     color: var(--err);
     font-weight: 700;
     line-height: 1;
@@ -254,11 +256,7 @@
     display: flex;
     align-items: center;
     gap: 2px;
-    /* Near-black at 80%, matching the approved/exported badges: the old
-       --bg-2 @ 85% backdrop left --text-1 at a borderline ~4.2:1 over
-       bright thumbnail content; this floors the effective contrast well
-       above AA regardless of the image underneath. */
-    background: rgba(0, 0, 0, 0.8);
+    background: var(--badge);
     color: var(--text-1);
   }
   /* Paired with the defect chip rather than a fifth corner (all four are
@@ -276,9 +274,7 @@
     bottom: 2px;
     left: 2px;
     line-height: 1;
-    background: transparent;
-    padding: 0;
-    text-shadow: 0 0 2px rgba(0, 0, 0, 0.9);
+    background: var(--badge);
   }
   .job-running {
     animation: pulse 1.2s ease-in-out infinite;

@@ -2148,7 +2148,7 @@
     align-items: center;
     justify-content: center;
     gap: var(--space-2);
-    background: rgba(20, 20, 20, 0.75);
+    background: var(--scrim);
     pointer-events: none;
   }
   .stage-overlay img {
@@ -2211,6 +2211,7 @@
     border-radius: var(--radius-1);
     background: var(--bg-3);
     overflow: hidden;
+    box-shadow: inset 0 0 0 1px var(--control);
   }
   .model-progress-fill {
     height: 100%;

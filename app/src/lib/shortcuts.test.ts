@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
+import { readFile } from "../test/files";
 import {
   findShortcut,
   isSingleCharacter,
@@ -81,11 +82,7 @@ describe("the list", () => {
   });
 
   it("is the one in the manual", async () => {
-    // Vite serves nothing from outside app/, and there are no Node types here.
-    const fs = await vi.importActual<{ readFileSync(path: string, encoding: "utf8"): string }>(
-      "node:fs",
-    );
-    const manual = fs.readFileSync("../docs/user-manual.md", "utf8");
+    const manual = await readFile("../docs/user-manual.md");
     for (const { section, lines } of panelSections()) {
       const rows = lines.map(({ keys, text }) => `| ${keys.map((k) => `\`${k}\``).join(" ")} | ${text} |`);
       const table = [`**${section}**`, "", "| Key | Action |", "| --- | --- |", ...rows].join("\n");
