@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
   import Icon from "./Icon.svelte";
-  import { ipc, type Bbox, type ImageInfo, type Mark, type MarkFilter, type MarkList } from "./ipc";
+  import { ipc, type Bbox, type ImageInfo, type Mark, type MarkFilter, type MarkList, type MarkPlace } from "./ipc";
   import { describeMark, describeRegion, MAX_LISTED, sameFilter } from "./marks";
   import { groupMarks, GROUP_RADIUS, RING_RADIUS } from "./rings";
   import {
@@ -93,7 +93,7 @@
    * stale boxes), otherwise the bboxes the roll scan stored; either way
    * without the ones the operator removed. The largest and surest come first,
    * which is the order z goes through them. */
-  const listed: (Partial<Mark> & { bbox: Bbox })[] = $derived(
+  const listed: (Partial<Mark> & MarkPlace)[] = $derived(
     detected ? detections : (bboxes ?? []).map((bbox) => ({ bbox })),
   );
   const shown = $derived(withoutErased(listed, strokes));
@@ -122,10 +122,7 @@
 
   const plainRings = $derived.by(() => {
     const amber = new Set(removable);
-    return groupMarks(
-      shown.filter((m) => !amber.has(m)).map((m) => m.bbox),
-      zoom,
-    );
+    return groupMarks(shown.filter((m) => !amber.has(m)), zoom);
   });
   let showHealed = $state(false);
   // Wipe compare (c): a draggable vertical divider, original left, healed
@@ -529,7 +526,7 @@
         // below, so the operator can see the drawn circles are stale rather
         // than trusting them at full strength.
         const alpha = refreshPending ? 0.35 : 1.0;
-        const project = (boxes: Bbox[], minR: number) => ringsFor(boxes, view(), minR);
+        const project = (marks: MarkPlace[], minR: number) => ringsFor(marks, view(), minR);
         const { single, groups } = plainRings;
         const rings = [
           ...project(single, RING_RADIUS),
@@ -543,7 +540,7 @@
         // amber used for brush strokes below. A few px larger than the plain
         // ring, so that the highlight is visible even where it sits right
         // beside a red one.
-        const amber = project(removable.map((m) => m.bbox), RING_RADIUS);
+        const amber = project(removable, RING_RADIUS);
         renderer.drawRings(
           amber.map((ring) => ({ ...ring, r: ring.r + 4 })),
           [1.0, 0.72, 0.24, alpha],

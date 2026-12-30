@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
+import type { MarkPlace, Outline } from "./ipc";
 import {
   boxOf,
   fitZoom,
   imageInView,
   imageToScreen,
   pickLevel,
-  ringForBbox,
+  ringForMark,
   ringsFor,
   screenToImage,
   toDisplay,
@@ -184,7 +185,7 @@ describe("ringsFor", () => {
   it("maps a centered bbox to the canvas center", () => {
     // canvas 800x600, viewport centered at image (1000, 600), zoom 1:
     // a bbox centered exactly at (1000, 600) maps to screen (400, 300).
-    const rings = ringsFor([[980, 580, 1020, 620]], view(), 12);
+    const rings = ringsFor([{ bbox: [980, 580, 1020, 620] }], view(), 12);
     expect(rings).toHaveLength(1);
     expect(rings[0].x).toBeCloseTo(400);
     expect(rings[0].y).toBeCloseTo(300);
@@ -193,15 +194,15 @@ describe("ringsFor", () => {
   });
 
   it("enforces the minimum radius for small defects", () => {
-    const rings = ringsFor([[998, 598, 1002, 602]], view(), 12);
+    const rings = ringsFor([{ bbox: [998, 598, 1002, 602] }], view(), 12);
     expect(rings[0].r).toBeCloseTo(12);
   });
 
   it("scales radius with zoom", () => {
-    const rings = ringsFor([[980, 580, 1020, 620]], view({ zoom: 0.5 }), 12);
+    const rings = ringsFor([{ bbox: [980, 580, 1020, 620] }], view({ zoom: 0.5 }), 12);
     // extent 40 image px * zoom 0.5 / 2 = 10, below minR -> clamped to 12
     expect(rings[0].r).toBeCloseTo(12);
-    const rings2 = ringsFor([[900, 500, 1100, 700]], view({ zoom: 0.5 }), 12);
+    const rings2 = ringsFor([{ bbox: [900, 500, 1100, 700] }], view({ zoom: 0.5 }), 12);
     // extent 200 image px * zoom 0.5 / 2 = 50
     expect(rings2[0].r).toBeCloseTo(50);
   });
@@ -209,8 +210,8 @@ describe("ringsFor", () => {
   it("filters bboxes fully offscreen", () => {
     const rings = ringsFor(
       [
-        [980, 580, 1020, 620], // centered, onscreen
-        [10000, 10000, 10010, 10010], // far offscreen
+        { bbox: [980, 580, 1020, 620] }, // centered, onscreen
+        { bbox: [10000, 10000, 10010, 10010] }, // far offscreen
       ],
       view(),
       12,
@@ -218,27 +219,43 @@ describe("ringsFor", () => {
     expect(rings).toHaveLength(1);
   });
 
+  it("keeps a long ring whose middle is out of view", () => {
+    const outline = { from: [1390, 600], to: [3000, 600], radius: 2 } as Outline;
+    expect(ringsFor([{ bbox: [1390, 598, 3000, 602], outline }], view(), 12)).toHaveLength(1);
+  });
+
   it("keeps a ring whose circle still overlaps the canvas edge", () => {
     // bbox center maps just past the right edge, but its radius reaches back in
-    const rings = ringsFor([[1390, 580, 1430, 620]], view(), 12);
+    const rings = ringsFor([{ bbox: [1390, 580, 1430, 620] }], view(), 12);
     // screen x = (1410 - 1000) * 1 + 400 = 810, r = max(20, 12) = 20;
     // circle spans 790..830, canvas right edge is 800 -> still overlaps
     expect(rings).toHaveLength(1);
   });
 });
 
-describe("ringForBbox", () => {
+describe("ringForMark", () => {
   it("matches what ringsFor computes for the same box", () => {
-    const ring = ringForBbox([980, 580, 1020, 620], view(), 12);
+    const ring = ringForMark({ bbox: [980, 580, 1020, 620] }, view(), 12);
     expect(ring.x).toBeCloseTo(400);
     expect(ring.y).toBeCloseTo(300);
     expect(ring.r).toBeCloseTo(20);
   });
 
+  it("goes along a long mark, and turns with the picture", () => {
+    const scratch: MarkPlace = {
+      bbox: [900, 500, 1100, 700],
+      outline: { from: [900, 700], to: [1100, 500], radius: 3 },
+    };
+    const ring = ringForMark(scratch, view({ zoom: 0.5 }), 12);
+    expect(ring).toEqual({ x: 400, y: 300, r: 12, arm: [50, -50] });
+    const turned = ringForMark(scratch, view({ orientation: 6 }), 2);
+    expect(turned).toEqual({ x: 400, y: 300, r: 3, arm: [100, 100] });
+  });
+
   it("does not filter offscreen boxes, unlike ringsFor", () => {
-    const offscreen: [number, number, number, number] = [10000, 10000, 10010, 10010];
+    const offscreen: MarkPlace = { bbox: [10000, 10000, 10010, 10010] };
     expect(ringsFor([offscreen], view(), 12)).toHaveLength(0);
-    const ring = ringForBbox(offscreen, view(), 12);
+    const ring = ringForMark(offscreen, view(), 12);
     expect(ring.x).toBeGreaterThan(800);
     expect(ring.y).toBeGreaterThan(600);
   });

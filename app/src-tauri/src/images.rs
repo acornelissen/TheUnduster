@@ -49,11 +49,22 @@ impl MarkFilter {
 /// which would take seconds to send. The rest is still counted, and healed.
 pub const MAX_COMPONENTS: usize = 2000;
 
+/// See [`fd_heal::Outline`].
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct MarkOutline {
+    pub from: [f32; 2],
+    pub to: [f32; 2],
+    pub radius: f32,
+}
+
 /// One mark as the UI gets it.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct MarkInfo {
     /// x0, y0, x1, y1; the far edges are exclusive.
     pub bbox: [u32; 4],
+    /// Only of a long mark.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outline: Option<MarkOutline>,
     /// In pixels.
     pub area: u32,
     /// The detector's highest probability in it, 0 to 1.
@@ -260,8 +271,14 @@ pub fn components_from_probs(
         marks: found
             .top
             .iter()
-            .map(|mark| MarkInfo {
+            .zip(found.outlines)
+            .map(|(mark, outline)| MarkInfo {
                 bbox: mark.bbox,
+                outline: outline.map(|o| MarkOutline {
+                    from: o.from,
+                    to: o.to,
+                    radius: o.radius,
+                }),
                 area: mark.area,
                 confidence: mark.peak as f32 / 255.0,
             })

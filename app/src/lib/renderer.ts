@@ -1,4 +1,4 @@
-import type { TileRef } from "./viewport";
+import type { Ring, TileRef } from "./viewport";
 import { isOutdatedTile, type TileRevs } from "./tilerevs";
 
 const VERT = `#version 300 es
@@ -41,26 +41,29 @@ const RING_VERT = `#version 300 es
 in vec2 corner;
 uniform vec2 viewport;
 uniform vec2 center;
+uniform vec2 arm; // see Ring in viewport.ts; zero for a circle
 uniform float radius;
-out vec2 vCorner;
+out vec2 vPix;    // screen px from the center
 void main() {
-  vCorner = corner;
-  vec2 pos = center + corner * (radius + 3.0);
+  vPix = corner * (abs(arm) + radius + 3.0);
+  vec2 pos = center + vPix;
   vec2 clip = (pos / viewport) * 2.0 - 1.0;
   gl_Position = vec4(clip.x, -clip.y, 0.0, 1.0);
 }`;
 
 const RING_FRAG = `#version 300 es
-// highp to match the vertex stage: 'radius' is declared in both shaders and
-// GLSL ES 300 requires identical precision, or the program fails to link
+// highp to match the vertex stage: 'radius' and 'arm' are declared in both
+// and GLSL ES 300 requires identical precision, or the program fails to link
 // (vertex-stage floats default to highp). WebGL2 guarantees fragment highp.
 precision highp float;
-in vec2 vCorner;
+in vec2 vPix;
 out vec4 color;
+uniform vec2 arm;
 uniform float radius;
 uniform vec4 uColor;
 void main() {
-  float d = length(vCorner) * (radius + 3.0);
+  float t = clamp(dot(vPix, arm) / max(dot(arm, arm), 1e-6), -1.0, 1.0);
+  float d = length(vPix - t * arm);
   // Soft 2px annulus at the ring radius: smoothstep in from both sides so
   // the edge anti-aliases instead of stair-stepping.
   float outer = 1.0 - smoothstep(radius - 1.0, radius + 1.0, d);
@@ -417,7 +420,7 @@ export class TileRenderer {
    * returning so the next tile pass (which does not itself touch blend
    * state) renders opaquely as before. */
   drawRings(
-    rings: { x: number; y: number; r: number }[],
+    rings: Ring[],
     color: [number, number, number, number],
     canvasW: number,
     canvasH: number,
@@ -430,6 +433,7 @@ export class TileRenderer {
     gl.uniform2f(gl.getUniformLocation(this.ringProgram, "viewport"), canvasW, canvasH);
     gl.uniform4fv(gl.getUniformLocation(this.ringProgram, "uColor"), color);
     const centerLoc = gl.getUniformLocation(this.ringProgram, "center");
+    const armLoc = gl.getUniformLocation(this.ringProgram, "arm");
     const radiusLoc = gl.getUniformLocation(this.ringProgram, "radius");
     const cornerLoc = gl.getAttribLocation(this.ringProgram, "corner");
     gl.bindBuffer(gl.ARRAY_BUFFER, this.ringBuf);
@@ -437,6 +441,7 @@ export class TileRenderer {
     gl.vertexAttribPointer(cornerLoc, 2, gl.FLOAT, false, 8, 0);
     for (const ring of rings) {
       gl.uniform2f(centerLoc, ring.x, ring.y);
+      gl.uniform2f(armLoc, ...(ring.arm ?? [0, 0]));
       gl.uniform1f(radiusLoc, ring.r);
       gl.drawArrays(gl.TRIANGLES, 0, 6);
     }

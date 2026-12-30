@@ -18,9 +18,22 @@ pub struct Mark {
     pub peak: u8,
 }
 
+/// A line with round ends that holds every pixel of a long mark. The box of a
+/// slanted scratch is nearly all clean picture; this is not.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Outline {
+    /// The ends of the line, x and y.
+    pub from: [f32; 2],
+    pub to: [f32; 2],
+    /// Half its thickness.
+    pub radius: f32,
+}
+
 pub struct Marks {
     /// The most prominent marks, at most as many as asked for.
     pub top: Vec<Mark>,
+    /// For each of `top`, unless the mark is about as wide as it is long.
+    pub outlines: Vec<Option<Outline>>,
     /// How many there are in all.
     pub total: usize,
 }
@@ -51,8 +64,11 @@ pub fn find_marks(
             area: 0,
             peak: 0,
         };
-        take_component(&mut left, width, height, start, &mut stack, |i| {
+        let mut spread = Spread::default();
+        let take = |i: usize| std::mem::take(&mut left[i]);
+        walk_component(width, height, start, &mut stack, take, |i| {
             let (x, y) = (i as u32 % width, i as u32 / width);
+            spread.add(x, y);
             let b = &mut mark.bbox;
             *b = [b[0].min(x), b[1].min(y), b[2].max(x + 1), b[3].max(y + 1)];
             mark.area += 1;
@@ -63,15 +79,130 @@ pub fn find_marks(
         }
         total += 1;
         let prominence = mark.area as u64 * mark.peak as u64;
-        best.push(Reverse((prominence, Reverse(start), mark)));
+        best.push(Reverse((prominence, Reverse(start), mark, spread)));
         if best.len() > limit {
             best.pop();
         }
     }
-    let top = best.into_sorted_vec();
+    let mut top = Vec::new();
+    let mut outlines = Vec::new();
+    for Reverse((_, Reverse(start), mark, spread)) in best.into_sorted_vec() {
+        top.push(mark);
+        outlines.push(spread.long_axis().map(|axis| {
+            // Every mark is taken by now, so `left` can count the other way.
+            let take = |i: usize| probs[i] > threshold && !std::mem::replace(&mut left[i], true);
+            let mut reach = Reach::along(axis, &mark);
+            walk_component(width, height, start, &mut stack, take, |i| {
+                reach.add(i as u32 % width, i as u32 / width);
+            });
+            reach.outline()
+        }));
+    }
     Marks {
-        top: top.into_iter().map(|Reverse((_, _, mark))| mark).collect(),
+        top,
+        outlines,
         total,
+    }
+}
+
+/// How often a mark has to be as long as it is wide to get an outline.
+const LONG: f64 = 2.0;
+
+/// Sums over a mark's pixels that tell how far and which way it spreads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct Spread {
+    n: u64,
+    x: u64,
+    y: u64,
+    xx: u64,
+    yy: u64,
+    xy: u64,
+}
+
+impl Spread {
+    fn add(&mut self, x: u32, y: u32) {
+        let (x, y) = (x as u64, y as u64);
+        self.n += 1;
+        self.x += x;
+        self.y += y;
+        self.xx += x * x;
+        self.yy += y * y;
+        self.xy += x * y;
+    }
+
+    /// The direction of a long mark, as a unit vector. None for one that is
+    /// not `LONG` times as long as wide.
+    fn long_axis(&self) -> Option<[f64; 2]> {
+        let mean = |sum: u64| sum as f64 / self.n as f64;
+        let (x, y) = (mean(self.x), mean(self.y));
+        // A pixel is a square and not a point, or a one pixel line would
+        // have no width.
+        let own = 1.0 / 12.0;
+        let xx = mean(self.xx) - x * x + own;
+        let yy = mean(self.yy) - y * y + own;
+        let xy = mean(self.xy) - x * y;
+        // Variance along the long axis and across it.
+        let middle = (xx + yy) / 2.0;
+        let apart = ((xx - yy) / 2.0).hypot(xy);
+        if middle + apart < LONG * LONG * (middle - apart) {
+            return None;
+        }
+        let angle = (2.0 * xy).atan2(xx - yy) / 2.0;
+        Some([angle.cos(), angle.sin()])
+    }
+}
+
+/// How far a mark's pixels reach along an axis and across it, seen from a
+/// point near the mark.
+struct Reach {
+    axis: [f64; 2],
+    origin: [f64; 2],
+    /// Least and greatest.
+    along: [f64; 2],
+    across: [f64; 2],
+}
+
+impl Reach {
+    fn along(axis: [f64; 2], mark: &Mark) -> Reach {
+        let nothing = [f64::INFINITY, f64::NEG_INFINITY];
+        Reach {
+            axis,
+            origin: [mark.bbox[0] as f64, mark.bbox[1] as f64],
+            along: nothing,
+            across: nothing,
+        }
+    }
+
+    fn add(&mut self, x: u32, y: u32) {
+        let [cos, sin] = self.axis;
+        let (x, y) = (
+            x as f64 + 0.5 - self.origin[0],
+            y as f64 + 0.5 - self.origin[1],
+        );
+        // From the middle of a pixel to its farthest corner, either way.
+        let half = (cos.abs() + sin.abs()) / 2.0;
+        for (range, at) in [
+            (&mut self.along, x * cos + y * sin),
+            (&mut self.across, y * cos - x * sin),
+        ] {
+            *range = [range[0].min(at - half), range[1].max(at + half)];
+        }
+    }
+
+    fn outline(&self) -> Outline {
+        let [cos, sin] = self.axis;
+        let middle = (self.across[0] + self.across[1]) / 2.0;
+        let end = |along: f64| {
+            [
+                (self.origin[0] + along * cos - middle * sin) as f32,
+                (self.origin[1] + along * sin + middle * cos) as f32,
+            ]
+        };
+        Outline {
+            from: end(self.along[0]),
+            to: end(self.along[1]),
+            radius: ((self.across[1] - self.across[0]) / 2.0) as f32,
+        }
     }
 }
 
@@ -90,7 +221,8 @@ pub fn drop_small_marks(mask: &mut [bool], width: u32, height: u32, min_area: u3
         }
         let mut area = 0;
         small.clear();
-        take_component(&mut left, width, height, start, &mut stack, |i| {
+        let take = |i: usize| std::mem::take(&mut left[i]);
+        walk_component(width, height, start, &mut stack, take, |i| {
             area += 1;
             if area < min_area {
                 small.push(i);
@@ -104,25 +236,25 @@ pub fn drop_small_marks(mask: &mut [bool], width: u32, height: u32, min_area: u3
     }
 }
 
-/// Unsets the pixels connected to `start` (4-connectivity), handing each one
-/// to `visit`. `stack` is only passed in to be reused.
-fn take_component(
-    left: &mut [bool],
+/// Hands the pixels connected to `start` (4-connectivity) to `visit`. `take`
+/// says whether a pixel belongs to a mark, and has to say no when asked about
+/// it again. `stack` is only passed in to be reused.
+fn walk_component(
     width: u32,
     height: u32,
     start: usize,
     stack: &mut Vec<usize>,
+    mut take: impl FnMut(usize) -> bool,
     mut visit: impl FnMut(usize),
 ) {
     let (w, h) = (width as usize, height as usize);
-    left[start] = false;
+    take(start);
     stack.push(start);
     while let Some(i) = stack.pop() {
         visit(i);
         let (x, y) = (i % w, i / w);
         let mut add = |inside: bool, n: usize| {
-            if inside && left[n] {
-                left[n] = false;
+            if inside && take(n) {
                 stack.push(n);
             }
         };

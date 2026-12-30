@@ -1,4 +1,4 @@
-use fd_heal::{components, drop_small_marks, find_marks, Mark};
+use fd_heal::{components, drop_small_marks, find_marks, Mark, Outline};
 
 const W: u32 = 12;
 const H: u32 = 6;
@@ -80,4 +80,67 @@ fn small_marks_are_neither_listed_nor_healed() {
 fn an_empty_image_has_no_marks() {
     assert_eq!(find_marks(&[], 0, 0, 128, 0, 10).total, 0);
     drop_small_marks(&mut [], 0, 0, 5);
+}
+
+/// `width` x `height` probabilities, above 128 where `on` says so.
+fn drawn(width: u32, height: u32, on: impl Fn(f32, f32) -> bool) -> Vec<u8> {
+    (0..height)
+        .flat_map(|y| (0..width).map(move |x| (x as f32 + 0.5, y as f32 + 0.5)))
+        .map(|(x, y)| if on(x, y) { 200 } else { 0 })
+        .collect()
+}
+
+/// How far a point is from the outline's line.
+fn distance(o: &Outline, [x, y]: [f32; 2]) -> f32 {
+    let (dx, dy) = (o.to[0] - o.from[0], o.to[1] - o.from[1]);
+    let (px, py) = (x - o.from[0], y - o.from[1]);
+    let t = ((px * dx + py * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+    (px - t * dx).hypot(py - t * dy)
+}
+
+#[test]
+fn a_long_marks_outline_holds_it_tightly_at_any_slant() {
+    let (w, h) = (240u32, 240u32);
+    for degrees in (0..180).step_by(15) {
+        let (sin, cos) = (degrees as f32).to_radians().sin_cos();
+        let line = |x: f32, y: f32| {
+            let (x, y) = (x - 120.0, y - 120.0);
+            (x * cos + y * sin).abs() <= 100.0 && (y * cos - x * sin).abs() <= 2.0
+        };
+        let probs = drawn(w, h, line);
+        let marks = find_marks(&probs, w, h, 128, 0, 10);
+        assert_eq!(marks.total, 1);
+        let outline = marks.outlines[0].expect("a line is long");
+        for i in (0..probs.len()).filter(|&i| probs[i] > 0) {
+            let (x, y) = ((i as u32 % w) as f32, (i as u32 / w) as f32);
+            for corner in [[x, y], [x + 1.0, y], [x, y + 1.0], [x + 1.0, y + 1.0]] {
+                let d = distance(&outline, corner);
+                assert!(d <= outline.radius + 0.01, "{degrees}: {corner:?} is out");
+            }
+        }
+        assert!(outline.radius < 4.0, "{degrees}: {outline:?}");
+        let length = (outline.to[0] - outline.from[0]).hypot(outline.to[1] - outline.from[1]);
+        assert!((198.0..206.0).contains(&length), "{degrees}: {length}");
+    }
+}
+
+#[test]
+fn only_a_long_mark_has_an_outline() {
+    let disc = drawn(60, 60, |x, y| (x - 30.0).hypot(y - 30.0) < 12.0);
+    assert_eq!(find_marks(&disc, 60, 60, 128, 0, 10).outlines, [None]);
+    let pixel = drawn(9, 9, |x, y| (x, y) == (4.5, 4.5));
+    assert_eq!(find_marks(&pixel, 9, 9, 128, 0, 10).outlines, [None]);
+}
+
+#[test]
+fn an_outline_is_of_its_own_mark_and_not_of_a_neighbour() {
+    // Side by side, the shorter one first in the scan.
+    let probs = drawn(100, 40, |x, y| {
+        (y as u32 == 10 && x < 30.0) || (y as u32 == 12 && x < 90.0)
+    });
+    let marks = find_marks(&probs, 100, 40, 128, 0, 10);
+    let ends = |i: usize| marks.outlines[i].map(|o| (o.from, o.to));
+    assert_eq!(marks.top[0].bbox, [0, 12, 90, 13]);
+    assert_eq!(ends(0), Some(([0.0, 12.5], [90.0, 12.5])));
+    assert_eq!(ends(1), Some(([0.0, 10.5], [30.0, 10.5])));
 }

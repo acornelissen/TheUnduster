@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { Bbox } from "./ipc";
+import type { MarkPlace } from "./ipc";
 import { groupMarks } from "./rings";
 
-const speck = (x: number, y: number): Bbox => [x - 2, y - 2, x + 2, y + 2];
+const speck = (x: number, y: number): MarkPlace => ({ bbox: [x - 2, y - 2, x + 2, y + 2] });
 
 describe("groupMarks", () => {
   it("gives every mark its ring at 100% and closer", () => {
@@ -24,9 +24,18 @@ describe("groupMarks", () => {
   });
 
   it("never hides a mark that is large on screen", () => {
-    const scratch: Bbox = [0, 480, 1000, 520];
+    const scratch: MarkPlace = { bbox: [0, 480, 1000, 520] };
     const boxes = [scratch, speck(500, 500)];
     expect(groupMarks(boxes, 0.1).single).toEqual(boxes);
+  });
+
+  it("goes by the outline of a long mark", () => {
+    const slanted = (length: number): MarkPlace => ({
+      bbox: [500, 500, 500 + length, 500 + length],
+      outline: { from: [500, 500], to: [500 + length, 500 + length], radius: 2 },
+    });
+    expect(groupMarks([slanted(400), speck(700, 700)], 0.1).groups).toEqual([]);
+    expect(groupMarks([slanted(40), speck(520, 520)], 0.1).groups).toEqual([slanted(40)]);
   });
 
   it("leaves the picture visible however many marks there are", () => {

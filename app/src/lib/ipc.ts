@@ -11,7 +11,7 @@ import type { ExportFormat, ExportOutcome } from "./export";
 import type { Film } from "./film";
 import type { ModelReport } from "./model";
 import type { TileRevs } from "./tilerevs";
-import type { Level, Orientation } from "./viewport";
+import type { Level, Orientation, Point } from "./viewport";
 
 /** x0, y0, x1, y1 in image pixels. */
 export type Bbox = [number, number, number, number];
@@ -23,9 +23,23 @@ export interface MarkFilter {
   minArea: number;
 }
 
-/** One thing the detector found. */
-export interface Mark {
+/** A line with round ends that holds all of a long mark, in image pixels. */
+export interface Outline {
+  from: Point;
+  to: Point;
+  /** Half its thickness. */
+  radius: number;
+}
+
+/** Where a mark is. */
+export interface MarkPlace {
   bbox: Bbox;
+  /** Only of a long mark, and not of one a roll scan stored. */
+  outline?: Outline;
+}
+
+/** One thing the detector found. */
+export interface Mark extends MarkPlace {
   /** In image pixels. */
   area: number;
   /** The detector's highest probability in it, 0 to 1. */

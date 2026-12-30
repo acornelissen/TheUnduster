@@ -1,3 +1,5 @@
+import type { MarkPlace } from "./ipc";
+
 export const TILE = 512;
 
 export interface Level {
@@ -160,34 +162,46 @@ export interface Ring {
   x: number;
   y: number;
   r: number;
+  /** A long ring goes around a line instead of a point: from its middle,
+   * (x, y), this far to either end. */
+  arm?: Point;
 }
 
-/** Projects one native-resolution defect bbox to a screen-space ring.
+/** Projects one mark, in image pixels, to a screen-space ring.
  * Unfiltered -- the caller decides whether an offscreen ring is worth
  * drawing. */
-export function ringForBbox(
-  [x0, y0, x1, y1]: [number, number, number, number],
-  view: View,
-  minR: number,
-): Ring {
+export function ringForMark({ bbox, outline }: MarkPlace, view: View, minR: number): Ring {
+  if (outline) {
+    const [ax, ay] = imageToScreen(view, outline.from);
+    const [bx, by] = imageToScreen(view, outline.to);
+    return {
+      x: (ax + bx) / 2,
+      y: (ay + by) / 2,
+      r: Math.max(outline.radius * view.zoom, minR),
+      arm: [(bx - ax) / 2, (by - ay) / 2],
+    };
+  }
+  const [x0, y0, x1, y1] = bbox;
   const [x, y] = imageToScreen(view, [(x0 + x1) / 2, (y0 + y1) / 2]);
   const extent = Math.max(x1 - x0, y1 - y0);
   return { x, y, r: Math.max((extent / 2) * view.zoom, minR) };
 }
 
 function ringOnscreen(ring: Ring, canvasW: number, canvasH: number): boolean {
-  return ring.x + ring.r >= 0 && ring.x - ring.r <= canvasW && ring.y + ring.r >= 0 && ring.y - ring.r <= canvasH;
+  const [reachX, reachY] = (ring.arm ?? [0, 0]).map((length) => Math.abs(length) + ring.r);
+  return (
+    ring.x + reachX >= 0 &&
+    ring.x - reachX <= canvasW &&
+    ring.y + reachY >= 0 &&
+    ring.y - reachY <= canvasH
+  );
 }
 
-/** Maps native-resolution defect bboxes to screen-space ring markers.
+/** Maps marks to screen-space ring markers.
  * Filters out rings whose bounding circle doesn't intersect the canvas. */
-export function ringsFor(
-  bboxes: [number, number, number, number][],
-  view: View,
-  minR: number,
-): Ring[] {
-  return bboxes
-    .map((bbox) => ringForBbox(bbox, view, minR))
+export function ringsFor(marks: MarkPlace[], view: View, minR: number): Ring[] {
+  return marks
+    .map((mark) => ringForMark(mark, view, minR))
     .filter((ring) => ringOnscreen(ring, view.canvasW, view.canvasH));
 }
 

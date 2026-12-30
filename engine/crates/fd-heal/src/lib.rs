@@ -14,7 +14,7 @@ pub use components::{components, Bbox, Defect};
 pub use dilate::dilate;
 pub use heal::{heal, heal_with_progress, HealReport};
 pub use inpaint::{Inpainter, OutputRange};
-pub use marks::{drop_small_marks, find_marks, Mark, Marks};
+pub use marks::{drop_small_marks, find_marks, Mark, Marks, Outline};
 
 #[derive(Debug, thiserror::Error)]
 pub enum HealError {
