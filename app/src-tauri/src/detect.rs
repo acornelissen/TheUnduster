@@ -16,7 +16,6 @@ pub struct DetectorProvider {
 }
 
 /// Loaded model together with its file SHA-256.
-#[cfg_attr(not(test), allow(dead_code))]
 struct LoadedDetector {
     detector: Detector,
     hash: [u8; 32],
@@ -102,6 +101,8 @@ impl DetectorState {
         })
     }
 
+    /// Only debug builds have a detector to load so far.
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
     pub fn load(&self, path: &Path) -> Result<(), String> {
         // Hashes the file as loaded; assumes nothing else in the models dir
         // writes concurrently (TOCTOU note -- the app is the only writer in
@@ -143,55 +144,17 @@ impl DetectorState {
         Ok(())
     }
 
-    // No production caller since the export path switched to
-    // detect_with_progress for its per-tile cancellation check-in; kept for
-    // API symmetry and direct testing, same as detect_with_progress was
-    // before it gained that caller.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn detect(&self, img: &ImageBuf) -> Result<Vec<f32>, String> {
-        self.detect_with_progress(img, &mut |_, _| ControlFlow::Continue(()))
-    }
-
-    /// `detect` with a per-tile progress callback `(done, total)`, threaded
-    /// straight through to `fd_infer::Detector::probabilities_with_progress`.
-    /// Mirrors the crate-level split (`detect` is the no-op-callback
-    /// wrapper): no production caller needs this today (single-image mode
-    /// and the roll job's Detect arm both go through `detect_hashed_with_progress`
-    /// instead, to keep the cache-provenance hash paired with the same lock
-    /// acquisition), kept for API symmetry and direct testing.
-    pub fn detect_with_progress(
-        &self,
-        img: &ImageBuf,
-        progress: &mut dyn FnMut(usize, usize) -> ControlFlow<()>,
-    ) -> Result<Vec<f32>, String> {
-        let mut guard = self.model.lock().map_err(|e| e.to_string())?;
-        match guard.as_mut() {
-            Some(loaded) => loaded
-                .detector
-                .probabilities_with_progress(img, progress)
-                .map_err(|e| e.to_string()),
-            None => Err("no detector loaded".to_string()),
-        }
-    }
-
-    /// Runs inference and reads the model's file hash under one lock
-    /// acquisition, mirroring `InpainterState::with_inpainter_hashed`'s
-    /// rationale: `detect()` and `hash()` taken as two separate locks would
-    /// let a model load complete between them, so the model that actually
-    /// produced `probs` could be model B while the hash returned (from a
-    /// call before or after) says model A. Pairing them under a single guard
-    /// makes "the hash recorded for cache provenance" and "the model that
-    /// detected" the same observation, closing that race. Errors exactly
-    /// like `detect()` when no detector is loaded.
-    pub fn detect_hashed(&self, img: &ImageBuf) -> Result<(Vec<f32>, [u8; 32]), String> {
         self.detect_hashed_with_progress(img, &mut |_, _| ControlFlow::Continue(()))
+            .map(|(probs, _)| probs)
     }
 
-    /// `detect_hashed` with a per-tile progress callback `(done, total)`.
-    /// Used by the single-image detect command and the roll job's Detect
-    /// arm to narrate a long detect tile by tile; the hash pairing guarantee
-    /// documented on `detect_hashed` holds identically here (same lock, same
-    /// closure).
+    /// Runs inference, with a per-tile progress callback `(done, total)`, and
+    /// reads the model's file hash under one lock acquisition, mirroring
+    /// `InpainterState::with_inpainter_hashed`: with two separate locks a
+    /// model load could complete between them, and the hash recorded for
+    /// cache provenance would name a model that did not make `probs`.
     pub fn detect_hashed_with_progress(
         &self,
         img: &ImageBuf,
@@ -233,7 +196,6 @@ impl DetectorState {
 }
 
 /// Loaded inpainting model together with its file SHA-256.
-#[cfg_attr(not(test), allow(dead_code))]
 struct LoadedInpainter {
     inpainter: fd_heal::Inpainter,
     hash: [u8; 32],
@@ -300,6 +262,7 @@ impl InpainterState {
     /// comment for why this is a separate entry point rather than a bool
     /// parameter on `load`: the distinct name makes every call site's intent
     /// readable without checking an argument).
+    #[cfg(any(test, debug_assertions))]
     pub fn load_fixture(&self, path: &Path) -> Result<(), String> {
         self.load_internal(path)?;
         self.fixture.store(true, Ordering::SeqCst);
@@ -354,9 +317,9 @@ impl InpainterState {
     }
 
     /// Runs `f` with mutable access to the loaded inpainter (or None).
-    /// Production "is a model loaded" checks now go through `is_loaded` (the
-    /// cheap hash mirror); this stays for the tests that assert the two agree.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Production "is a model loaded" checks go through `is_loaded` (the
+    /// cheap hash mirror); this is for the tests that assert the two agree.
+    #[cfg(test)]
     pub fn with_inpainter<R>(
         &self,
         f: impl FnOnce(Option<&mut fd_heal::Inpainter>) -> R,
@@ -435,30 +398,6 @@ mod tests {
     }
 
     #[test]
-    fn detect_with_progress_fires_the_callback() {
-        let state = DetectorState::default();
-        state.load(&fixture()).unwrap();
-        let img = ImageBuf {
-            width: 64,
-            height: 48,
-            channels: 1,
-            data: PixelData::U8(vec![128; 64 * 48]),
-            icc: None,
-            exif: None,
-        };
-        let mut calls: Vec<(usize, usize)> = Vec::new();
-        let probs = state
-            .detect_with_progress(&img, &mut |done, total| {
-                calls.push((done, total));
-                ControlFlow::Continue(())
-            })
-            .unwrap();
-        assert_eq!(probs.len(), 64 * 48);
-        assert!(!calls.is_empty());
-        assert_eq!(calls.last().unwrap().0, calls.last().unwrap().1);
-    }
-
-    #[test]
     fn loads_fixture_and_detects() {
         let state = DetectorState::default();
         state.load(&fixture()).unwrap();
@@ -509,7 +448,7 @@ mod tests {
     }
 
     #[test]
-    fn detect_hashed_with_progress_errors_without_a_model_like_detect_hashed() {
+    fn detect_hashed_with_progress_errors_without_a_model() {
         let state = DetectorState::default();
         let img = ImageBuf {
             width: 8,
@@ -634,26 +573,6 @@ mod tests {
     fn inpaint_fixture() -> std::path::PathBuf {
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../engine/fixtures/tiny-inpaint.onnx")
-    }
-
-    #[test]
-    fn detect_hashed_pairs_output_with_the_producing_model() {
-        let state = DetectorState::default();
-        state.load(&fixture()).unwrap();
-        let expected = state.hash().unwrap();
-        let img = ImageBuf {
-            width: 64,
-            height: 48,
-            channels: 1,
-            data: PixelData::U8(vec![128; 64 * 48]),
-            icc: None,
-            exif: None,
-        };
-        let (probs, hash) = state.detect_hashed(&img).unwrap();
-        assert_eq!(probs.len(), 64 * 48);
-        assert_eq!(hash, expected);
-        let none = DetectorState::default();
-        assert!(none.detect_hashed(&img).is_err());
     }
 
     #[test]
@@ -865,8 +784,8 @@ mod tests {
     fn plain_load_never_marks_the_state_as_a_fixture() {
         // Fixture-ness is a property of the CALL SITE, not the file: loading
         // the same fixture file through the regular `load` (as
-        // `load_inpainter`/`download_inpaint_model` do) must not be
-        // mistaken for the dev autoload.
+        // `download_inpaint_model` does) must not be mistaken for the dev
+        // autoload.
         let state = InpainterState::default();
         state.load(&inpaint_fixture()).unwrap();
         assert!(!state.is_fixture());

@@ -9,9 +9,7 @@ use crate::heal_pipeline::{
     detect_probs, ensure_healed, CachePaths, HealInputs, Healed, Origin, SourceFrame, Step,
 };
 use crate::images::{self, build_prob_pyramid_u8, ImageInfo, Images, Prepared};
-use crate::{
-    detect, emit_tiles_revised, load_detector_file, masks, models, roll, stamp_or_skip, Progress,
-};
+use crate::{emit_tiles_revised, masks, models, roll, stamp_or_skip, Progress};
 
 #[tauri::command]
 pub(crate) async fn open_image(
@@ -74,11 +72,6 @@ pub(crate) fn close_image(state: State<'_, Mutex<Images>>, id: u64) -> Result<()
     let mut images = state.lock().map_err(|e| e.to_string())?;
     images.close(id);
     Ok(())
-}
-
-#[tauri::command]
-pub(crate) fn load_detector(app: tauri::AppHandle, path: String) -> Result<(), String> {
-    load_detector_file(&app, std::path::Path::new(&path))
 }
 
 #[derive(serde::Serialize, Clone)]
@@ -281,14 +274,6 @@ pub(crate) async fn heal_frame(
         inpainted: healed.report.inpainted,
         restored: healed.origin != Origin::Fresh,
     })
-}
-
-#[tauri::command]
-pub(crate) fn load_inpainter(
-    state: State<'_, detect::InpainterState>,
-    path: String,
-) -> Result<(), String> {
-    state.load(std::path::Path::new(&path))
 }
 
 /// Runs the connected-component walk for `(id, threshold)` for a caller that

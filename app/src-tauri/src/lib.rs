@@ -2,8 +2,6 @@
 
 mod activation;
 mod cache;
-// `DetectorState::detect_hashed` has only test callers left.
-#[cfg_attr(not(test), allow(dead_code))]
 mod detect;
 #[cfg(test)]
 mod end_to_end;
@@ -81,6 +79,8 @@ fn stamp_or_skip(path: &std::path::Path) -> Option<cache::SourceStamp> {
 struct DetectorLoadError(Mutex<Option<String>>);
 
 /// Loads a detector and records the outcome for `Models::detector_problem`.
+/// Only debug builds have one to load, from a fixed path.
+#[cfg(debug_assertions)]
 fn load_detector_file(app: &tauri::AppHandle, path: &std::path::Path) -> Result<(), String> {
     let result = app.state::<detect::DetectorState>().load(path);
     if let Ok(mut error) = app.state::<DetectorLoadError>().0.lock() {
@@ -195,9 +195,7 @@ pub fn run() {
             log_js_error,
             image_commands::open_image,
             image_commands::close_image,
-            image_commands::load_detector,
             image_commands::detect,
-            image_commands::load_inpainter,
             image_commands::heal_frame,
             roll_commands::heal_cached,
             roll_commands::healed_cached_all,
