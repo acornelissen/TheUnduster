@@ -42,7 +42,7 @@ See [docs/user-manual.md](docs/user-manual.md) for how to use the app.
 
 ## Repository layout
 
-- `app/` — the desktop app. `app/src/` is the Svelte 5 frontend (Viewer, Filmstrip, StatusBar, queue and log panels). `app/src-tauri/` is the Rust backend: roll and sidecar state, the job queue, model download/verification, and the Tauri commands the frontend calls.
+- `app/` — the desktop app. `app/src/` is the Svelte 5 frontend (Viewer, FramePanel, Filmstrip, queue, models and activity panels). `app/src-tauri/` is the Rust backend: roll and sidecar state, the job queue, model download/verification, and the Tauri commands the frontend calls.
 - `engine/` — a Rust workspace of the crates the app is built on:
   - `fd-io` — decode/encode TIFF, PNG, JPEG at 8/16 bit into native-depth pixel buffers.
   - `fd-tiles` — display pyramids and the tiles cut from them.
