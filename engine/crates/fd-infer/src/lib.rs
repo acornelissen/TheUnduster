@@ -8,7 +8,7 @@ use std::path::Path;
 
 use fd_io::ImageBuf;
 use ndarray::Array4;
-use ort::ep;
+use ort::ep::{self, ArbitrarilyConfigurableExecutionProvider};
 use ort::session::builder::GraphOptimizationLevel;
 use ort::session::Session;
 use ort::value::ValueType;
@@ -136,6 +136,20 @@ fn open_dimensions(input: &ValueType) -> Vec<(String, i64)> {
         .collect()
 }
 
+fn coreml_provider() -> ep::CoreML {
+    // MLProgram, not the default NeuralNetwork format: that one is a little
+    // faster but its probabilities drift from the CPU's by a few hundredths,
+    // where MLProgram agrees to about 1e-5.
+    //
+    // The static shape option is written by hand because ort 2.0.0-rc.15's
+    // with_static_input_shapes(true) sends "true", and ONNX Runtime ignores
+    // everything but "1".
+    ep::CoreML::default()
+        .with_model_format(ep::coreml::ModelFormat::MLProgram)
+        .with_compute_units(ep::coreml::ComputeUnits::CPUAndGPU)
+        .with_arbitrary_config("RequireStaticInputShapes", "1")
+}
+
 impl Detector {
     /// Loads the model onto `ep`, or fails: asking for CoreML never returns a
     /// detector that quietly runs on the CPU. Falling back is the caller's
@@ -193,13 +207,7 @@ impl Detector {
             .with_execution_providers([ep::CPU::default().with_arena_allocator(false).build()])
             .map_err(|e| mk_err(e.to_string()))?;
         if ep == Ep::CoreML {
-            // MLProgram, not the default NeuralNetwork format: that one is a
-            // little faster but its probabilities drift from the CPU's by a
-            // few hundredths, where MLProgram agrees to about 1e-5.
-            let mut coreml = ep::CoreML::default()
-                .with_model_format(ep::coreml::ModelFormat::MLProgram)
-                .with_compute_units(ep::coreml::ComputeUnits::CPUAndGPU)
-                .with_static_input_shapes(true);
+            let mut coreml = coreml_provider();
             if let Some(dir) = coreml_cache.and_then(Path::to_str) {
                 coreml = coreml.with_model_cache_dir(dir);
             }
@@ -340,6 +348,23 @@ mod tests {
             icc: None,
             exif: None,
         }
+    }
+
+    /// The film-dust detector is about seven times slower on CoreML when its
+    /// tile size is left open, so CoreML must decline such a model.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn coreml_declines_a_model_with_an_open_tile_size() {
+        let model = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/tiny-detector.onnx");
+        let session = session_builder(ort::test_util::test_env())
+            .unwrap()
+            .with_config_entry(session::RECORD_ASSIGNMENT, "1")
+            .unwrap()
+            .with_execution_providers([coreml_provider().build().error_on_failure()])
+            .unwrap()
+            .commit_from_file(model)
+            .unwrap();
+        assert_eq!(session::coreml_share(&session).unwrap(), (0, 3));
     }
 
     fn pseudo_random_bytes(n: usize) -> Vec<u8> {

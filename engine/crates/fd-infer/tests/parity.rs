@@ -89,15 +89,15 @@ fn assert_coreml_matches_cpu(model: &std::path::Path) {
     let mut cpu = Detector::load(test_env(), model, Ep::Cpu, None).unwrap();
     let cpu_probs = cpu.probabilities(&img).unwrap();
 
-    // The app tolerates a CoreML load failure by falling back to CPU; a test
-    // machine without a usable CoreML EP has nothing to compare, so skip
-    // rather than fail (the CPU parity test above still covers correctness).
-    // CI looks for the "max prob diff" line below to tell a skip from a pass.
-    // A successful load proves CoreML took the model: Detector::load refuses
-    // to return a CoreML detector that runs on the CPU.
+    // A virtual machine may have no usable CoreML, and then there is nothing to
+    // compare: skip. CI looks for the "max prob diff" line below to tell a skip
+    // from a pass. CoreML that starts but declines these models is not that
+    // case, it is a regression, so it fails.
     let mut ml = match Detector::load(test_env(), model, Ep::CoreML, None) {
         Ok(ml) => ml,
         Err(reason) => {
+            let reason = reason.to_string();
+            assert!(!reason.contains("CoreML can run only"), "{reason}");
             eprintln!("CoreML EP unavailable, skipping parity check: {reason}");
             return;
         }
