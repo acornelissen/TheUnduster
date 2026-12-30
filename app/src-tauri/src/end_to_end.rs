@@ -544,9 +544,8 @@ fn a_roll_without_a_detector_heals_what_is_painted() {
     std::fs::write(session.roll.path().join("raw2.png"), b"not an image").unwrap();
     let info = session.open();
     let (done, events) = session.scan();
-    let problem = done["detector_problem"].as_str().unwrap();
-    assert!(problem.contains("No dust detector"), "said: {problem}");
-    // One word about the detector; only the broken frame is an error.
+    // Only the broken frame is an error. No detector is none.
+    assert_eq!(done["detector_problem"], Value::Null);
     assert_eq!(events.len(), 1, "{events:?}");
     let (name, error) = &events[0];
     assert_eq!((*name, &error["index"]), ("roll-frame-error", &2.into()));
@@ -565,7 +564,15 @@ fn a_roll_without_a_detector_heals_what_is_painted() {
             break event;
         }
     };
-    assert_eq!(error["message"], problem);
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("No dust detector"), "said: {message}");
+
+    // One that is there and broken is, and is said once for the roll.
+    let error = Some("bad file".to_string());
+    session.app.state::<DetectorLoadError>().set(error);
+    let (done, _) = session.scan();
+    let problem = done["detector_problem"].as_str().unwrap();
+    assert!(problem.contains("bad file"), "said: {problem}");
 }
 
 #[test]

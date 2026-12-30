@@ -4,9 +4,16 @@ TheUnduster finds dust, scratches, and hairs on scanned film and removes them. O
 
 ## Getting started
 
-The first time you open TheUnduster, the healing model isn't on your computer yet. You'll see a "Download healing model (207 MB)" button in the toolbar. Click it when you're ready — the button shows progress as it downloads. You can keep working while it downloads; you just won't be able to heal anything until it finishes. If the download fails partway, the button reappears so you can try again.
+TheUnduster uses two models, which aren't on your computer the first time you open it:
 
-Until the model is downloaded, healing still works, but it uses a simpler fill instead of the full neural repair, so results are lower quality on anything but small specks.
+- The **dust detector** (12 MB) looks for dust, hairs and scratches. It suggests marks; it doesn't decide. Look them over before you heal.
+- The **healing model** (198 MB) fills in the picture under larger marks. Without it, healing uses a simpler fill that's fine for small specks only.
+
+Click "Get models" in the toolbar, or "Models" in the status bar at any time. The panel says what each model does, its size and licence, and whether it's ready. Nothing is downloaded until you click "Download". You can keep working meanwhile, cancel, and try again if a download fails.
+
+If you open a scan before you have the dust detector, TheUnduster offers the download below the picture. You can go on without it: paint over the marks yourself and heal them.
+
+The status bar always says what is doing the work: "healing: LaMa" is the healing model, "healing: classical only" the simpler fill. "detection: CoreML (fast)" means the dust detector runs on the graphics processor; "detection: processor only (slower)" works the same way and takes longer. The Models panel gives the reason.
 
 ## Opening your scans
 
@@ -93,11 +100,11 @@ Each thumbnail can show small badges in its corners:
 - A red "!" means the frame couldn't be checked for dust, for example because the file is damaged. Point at it to see why. When several frames fail, you get one message at the end of the scan, and the log lists the reason for each.
 - A colored dot in the bottom-left corner means work is queued or running on that frame: grey for detection (and for the automatic background prefetching that warms up nearby frames as you browse), amber for healing, blue for exporting. A hollow dot means the work is waiting in the queue; a solid, pulsing dot means it's running right now.
 
-The status bar shows a count of how many frames are approved out of the total, and how many jobs are currently queued.
+The status bar also shows how many frames are approved out of the total, and how many jobs are currently queued.
 
 ## The queue and the log
 
-TheUnduster processes detection, healing, and export jobs in the background so you can keep working. Two buttons in the status bar, "Queue" and "Log", open side panels:
+TheUnduster processes detection, healing, and export jobs in the background so you can keep working. Two buttons in the status bar, "Queue" and "Log", open side panels, like "Models" does:
 
 - **Queue** shows every job waiting to run or currently running, with a progress bar for whichever job is active.
 - **Log** shows a running history of what's happened — completions, errors, and other notable events, newest first.
@@ -184,5 +191,5 @@ If you use speech input, single letters can set off shortcuts by accident. Turn 
 
 ## Current limits
 
-- Detection quality depends on the trained model behind it. Right now the app ships with a placeholder detector for development, so what gets flagged is not yet representative of the finished product. This will improve as a properly trained model ships.
+- The dust detector misses some dust, and takes some grain, stars, twigs or bright reflections for dust. Go through the marks with `z` before you approve a frame.
 - Healing needs the downloaded model to do its best work. Without it, TheUnduster falls back to a simpler fill that works fine for tiny specks but won't hold up on larger scratches or hairs.

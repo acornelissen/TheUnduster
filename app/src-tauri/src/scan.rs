@@ -49,8 +49,9 @@ struct RollRevised {
 #[derive(serde::Serialize, Clone)]
 struct RollDone {
     generation: u64,
-    /// Why no frame was checked for dust, when none could be. Said once here
-    /// rather than once per frame.
+    /// Why no frame was checked for dust, when the detector is broken. Said
+    /// once here rather than once per frame. None is not an error: the window
+    /// offers the download.
     detector_problem: Option<String>,
 }
 
@@ -261,11 +262,9 @@ async fn scan_once<R: tauri::Runtime>(app: &tauri::AppHandle<R>, plan: &roll::Sc
 
     // Pass 2: detections.
     let models = models(app);
-    let detector_problem = models
-        .detector_problem()
-        .filter(|_| !plan.frames.is_empty());
+    let can_detect = models.detector_problem().is_none();
     for frame in &plan.frames {
-        if detector_problem.is_some() || replaced() {
+        if !can_detect || replaced() {
             break;
         }
         let (index, file_name) = (frame.index, &frame.file_name);
@@ -347,7 +346,9 @@ async fn scan_once<R: tauri::Runtime>(app: &tauri::AppHandle<R>, plan: &roll::Sc
         "roll-done",
         RollDone {
             generation,
-            detector_problem,
+            detector_problem: models
+                .detector_problem()
+                .filter(|_| models.detector_error.is_some() && !plan.frames.is_empty()),
         },
     );
 }

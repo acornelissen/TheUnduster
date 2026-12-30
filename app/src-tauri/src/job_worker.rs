@@ -15,7 +15,7 @@ use crate::heal_pipeline::{
 use crate::image_commands::{DetectProgress, HealProgress};
 use crate::images::{self, build_prob_pyramid_u8, Images};
 use crate::scan::RollProgress;
-use crate::{detect, emit_tiles_revised, export, jobs, models, roll, stamp_or_skip};
+use crate::{emit_tiles_revised, export, jobs, models, roll, stamp_or_skip};
 
 /// One background job's identity; the payload for the `job-queued`,
 /// `job-started`, and `job-done` events. `generation` is the roll generation
@@ -84,24 +84,6 @@ struct ExportProgress {
     /// best-effort answer to "what healed the file that just shipped"
     /// (TheUnduster-80i).
     engine: &'static str,
-}
-
-/// The `ExportProgress::engine` value for the currently loaded inpainter.
-fn healing_engine<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> &'static str {
-    let inpainter = app.state::<detect::InpainterState>();
-    // "is a model loaded" needs only the hash mirror, not `inner`. This
-    // caller runs on the worker thread after the export's lock is released,
-    // so it never contended, but reading the mirror keeps every "is loaded"
-    // check off the heavy lock uniformly (TheUnduster-2jv).
-    if inpainter.is_loaded() {
-        if inpainter.is_fixture() {
-            "placeholder"
-        } else {
-            "lama"
-        }
-    } else {
-        "classical"
-    }
 }
 
 /// Clears the job-worker running flag when dropped, including on unwind, so
@@ -563,7 +545,7 @@ async fn run_job<R: tauri::Runtime>(
                     ExportProgress {
                         index,
                         generation,
-                        engine: healing_engine(app),
+                        engine: crate::models::healing_engine(&app.state()),
                     },
                 );
             }

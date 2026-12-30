@@ -99,10 +99,6 @@ impl ModelAsset {
             .map(|name| dir.join(name))
             .collect()
     }
-
-    fn is_installed_in(&self, dir: &Path) -> bool {
-        self.paths_in(dir).iter().any(|path| path.is_file())
-    }
 }
 
 /// Where an asset stands.
@@ -297,7 +293,7 @@ pub fn load_at_startup<R: tauri::Runtime>(
 /// missing/download states. `load_fixture` (not `load`) is the fixture-ness
 /// detection seam: this is the one place that KNOWS it is falling back to the
 /// mean-fill dev stub, so it records that fact explicitly rather than making
-/// `inpainter_status` guess later by comparing file hashes.
+/// `healing_engine` guess later by comparing file hashes.
 #[cfg(debug_assertions)]
 fn load_fixture_inpainter<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     let inpainter = app.state::<InpainterState>();
@@ -426,53 +422,16 @@ pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     s
 }
 
-/// Pure decision table behind `inpainter_status`, split out so the four
-/// outcomes are directly testable without a `tauri::AppHandle` (which needs
-/// a running app context to construct). `loaded`/`fixture` come from one
-/// `InpainterState` observation each; `available` is the on-disk check.
-///
-/// `fixture` takes priority over `available`/`missing` whenever `loaded` is
-/// true: the debug autoload always tries real LaMa first and only falls
-/// back to the fixture when it is missing or failed to load, so "loaded as
-/// fixture" already implies "not really available" from the operator's
-/// point of view, regardless of what happens to be sitting on disk.
-fn status_str(loaded: bool, fixture: bool, available: bool) -> &'static str {
-    if loaded {
-        if fixture {
-            "fixture"
-        } else {
-            "loaded"
-        }
-    } else if available {
-        "available"
-    } else {
-        "missing"
+/// What fills in a mark right now: "lama", the debug-only "placeholder", or
+/// "classical" for the plain fill that works without a model. Reads the hash
+/// mirror, never the model, which a running heal holds for its whole run
+/// (TheUnduster-2jv).
+pub fn healing_engine(inpainter: &InpainterState) -> &'static str {
+    match (inpainter.is_loaded(), inpainter.is_fixture()) {
+        (false, _) => "classical",
+        (true, true) => "placeholder",
+        (true, false) => "lama",
     }
-}
-
-/// Async like the next one, because it may wait for the startup load.
-#[tauri::command(async)]
-pub fn inpainter_status(
-    store: State<'_, ModelStore>,
-    inpainter: State<'_, InpainterState>,
-) -> Result<String, String> {
-    store.wait_for_startup();
-    // `is_loaded` reads the hash mirror, not `inner`: a running heal holds
-    // `inner` for its whole run, which would stall this for as long
-    // (TheUnduster-2jv).
-    let loaded = inpainter.is_loaded();
-    let fixture = inpainter.is_fixture();
-    let available = store.dir().is_ok_and(|dir| LAMA.is_installed_in(dir));
-    Ok(status_str(loaded, fixture, available).to_string())
-}
-
-/// Why the installed LaMa was not loaded, if that is so. Asked for by the
-/// frontend alongside `inpainter_status` at mount, so a failure at startup
-/// reaches the operator and not only the terminal.
-#[tauri::command(async)]
-pub fn inpainter_load_error(store: State<'_, ModelStore>) -> Option<String> {
-    store.wait_for_startup();
-    store.state(&LAMA).problem().map(str::to_string)
 }
 
 /// One asset as the UI sees it.
@@ -493,6 +452,8 @@ pub struct ModelStatus {
     assets: Vec<AssetStatus>,
     /// What the loaded detector runs on; `None` without a detector.
     detector: Option<DetectorProvider>,
+    /// See `healing_engine`.
+    healing: &'static str,
 }
 
 /// Every model with its state. Right after launch this answers only when the
@@ -501,6 +462,7 @@ pub struct ModelStatus {
 pub fn model_status(
     store: State<'_, ModelStore>,
     detector: State<'_, DetectorState>,
+    inpainter: State<'_, InpainterState>,
 ) -> ModelStatus {
     store.wait_for_startup();
     let assets = ASSETS.map(|asset| AssetStatus {
@@ -515,6 +477,7 @@ pub fn model_status(
     ModelStatus {
         assets: assets.into(),
         detector: detector.provider(),
+        healing: healing_engine(&inpainter),
     }
 }
 
@@ -657,7 +620,7 @@ pub(crate) mod tests {
                 let state = load_installed(app.handle(), asset);
                 assert!(matches!(state, AssetState::Damaged { .. }), "{state:?}");
                 assert!(!app.state::<InpainterState>().is_loaded());
-                assert!(!asset.is_installed_in(dir.path()));
+                assert!(asset.paths_in(dir.path()).iter().all(|p| !p.exists()));
                 let aside = std::fs::read(dir.path().join(format!("{name}.damaged"))).unwrap();
                 assert!(aside == other);
             }
@@ -697,7 +660,7 @@ pub(crate) mod tests {
         let app = app_with_models_in(dir.path());
         let store = app.state::<ModelStore>();
         let status = || {
-            let status = model_status(app.state(), app.state());
+            let status = model_status(app.state(), app.state(), app.state());
             serde_json::to_value(status).unwrap()
         };
         let lama = |key: &str| status()["assets"][0][key].clone();
@@ -776,27 +739,15 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn status_str_reports_loaded_when_a_real_model_is_loaded() {
-        assert_eq!(status_str(true, false, false), "loaded");
-        assert_eq!(status_str(true, false, true), "loaded");
-    }
-
-    #[test]
-    fn status_str_reports_fixture_when_the_loaded_model_is_the_dev_stub() {
-        // Regardless of what happens to exist on disk: a fixture load means
-        // the debug autoload already tried and failed (or found nothing) to
-        // load real LaMa, so "available" would be misleading here.
-        assert_eq!(status_str(true, true, false), "fixture");
-        assert_eq!(status_str(true, true, true), "fixture");
-    }
-
-    #[test]
-    fn status_str_reports_available_when_unloaded_but_the_file_exists() {
-        assert_eq!(status_str(false, false, true), "available");
-    }
-
-    #[test]
-    fn status_str_reports_missing_when_nothing_is_loaded_or_on_disk() {
-        assert_eq!(status_str(false, false, false), "missing");
+    fn the_healing_engine_is_named_for_what_is_loaded() {
+        let inpainter = InpainterState::default();
+        assert_eq!(healing_engine(&inpainter), "classical");
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../engine/fixtures");
+        let path = fixtures.join("tiny-inpaint.onnx");
+        inpainter.load_fixture(&path).unwrap();
+        assert_eq!(healing_engine(&inpainter), "placeholder");
+        let model = ModelBytes::read(&path).unwrap();
+        inpainter.load(&model, OutputRange::ZeroToOne).unwrap();
+        assert_eq!(healing_engine(&inpainter), "lama");
     }
 }

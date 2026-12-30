@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App.svelte";
 import { openRoll, press, settled } from "./test/app";
-import { frame, GENERATION, startBackend, type FakeBackend } from "./test/backend";
+import { frame, GENERATION, modelReport, startBackend, type FakeBackend } from "./test/backend";
 
 vi.mock("./lib/renderer");
 
@@ -80,7 +80,7 @@ describe("the film type of a roll", () => {
   });
 
   it("is not asked for without a detector", async () => {
-    backend.on("model_status", () => ({ assets: [], detector: null }));
+    backend.on("model_status", () => modelReport({ "film-dust": { state: "missing" } }));
     await openRoll();
     await settled();
     expect(panel()).toBeNull();

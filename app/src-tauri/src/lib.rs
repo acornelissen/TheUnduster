@@ -232,8 +232,6 @@ pub fn run() {
             job_worker::queue_snapshot,
             job_worker::cancel_job,
             job_worker::cancel_all_jobs,
-            models::inpainter_status,
-            models::inpainter_load_error,
             models::model_status,
             model_download::download_model,
             model_download::cancel_model_download

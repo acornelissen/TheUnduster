@@ -312,7 +312,7 @@ pub struct InpainterState {
     /// detection seam: the debug-build autoload in `lib.rs` is the one place
     /// that KNOWS it is falling back to the mean-fill dev stub instead of
     /// real LaMa, so it records that fact explicitly at load time by calling
-    /// `load_fixture` rather than `load`. `models::inpainter_status` reads
+    /// `load_fixture` rather than `load`. `models::healing_engine` reads
     /// this flag directly -- comparing file hashes after the fact would be
     /// guessing at something the loader already knew for certain.
     fixture: Arc<AtomicBool>,
@@ -388,7 +388,7 @@ impl InpainterState {
     /// True when the currently loaded model (if any) was loaded via
     /// `load_fixture` rather than `load`. Meaningless when nothing is
     /// loaded; callers that care check `with_inpainter(|i| i.is_some())`
-    /// first, same as `models::inpainter_status` does.
+    /// first, same as `models::healing_engine` does.
     pub fn is_fixture(&self) -> bool {
         self.fixture.load(Ordering::SeqCst)
     }
@@ -442,7 +442,7 @@ impl InpainterState {
     /// mirror is written at load and never cleared (no unload path), so
     /// `hash.is_some()` is exactly `with_inpainter(|i| i.is_some())` -- but it
     /// never waits on a running heal that holds `inner`. Sync commands on the
-    /// main thread (`inpainter_status`, `heal_cached`, `healing_engine`) must
+    /// main thread (`heal_cached`, `healing_engine`) must
     /// use this rather than `with_inpainter`, or a running heal freezes the
     /// UI (TheUnduster-2jv).
     pub fn is_loaded(&self) -> bool {
@@ -726,7 +726,7 @@ mod tests {
 
     #[test]
     fn is_loaded_does_not_block_while_a_heal_holds_the_inpainter() {
-        // Same freeze class as the hash() test: heal_cached/inpainter_status
+        // Same freeze class as the hash() test: heal_cached/model_status
         // call this from the main thread while a heal holds `inner` for
         // minutes. See TheUnduster-2jv.
         use std::sync::mpsc;
@@ -893,7 +893,7 @@ mod tests {
     fn load_fixture_marks_the_state_as_a_fixture() {
         // The detection seam: `load_fixture` is a distinctly-named entry
         // point the debug autoload calls precisely because it KNOWS it is
-        // falling back to the dev stub -- `inpainter_status` (models.rs)
+        // falling back to the dev stub -- `healing_engine` (models.rs)
         // reads this flag rather than inferring fixture-ness later by
         // comparing hashes.
         let state = InpainterState::default();

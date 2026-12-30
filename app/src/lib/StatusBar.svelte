@@ -7,6 +7,8 @@
     onToggleLog = null,
     queueOpen = false,
     onToggleQueue = null,
+    modelsOpen = false,
+    onToggleModels,
     shortcutsOpen = false,
     onToggleShortcuts,
   }: {
@@ -17,6 +19,8 @@
     onToggleLog?: (() => void) | null;
     queueOpen?: boolean;
     onToggleQueue?: (() => void) | null;
+    modelsOpen?: boolean;
+    onToggleModels: () => void;
     shortcutsOpen?: boolean;
     onToggleShortcuts: () => void;
   } = $props();
@@ -33,6 +37,14 @@
   </span>
   <span class="zone zone-right">
     <span class="zone-right-text">{right}</span>
+    <button
+      class="btn btn-toggle"
+      onclick={onToggleModels}
+      aria-expanded={modelsOpen}
+      aria-controls="models-panel"
+    >
+      Models
+    </button>
     {#if onToggleQueue}
       <button
         class="btn btn-toggle"

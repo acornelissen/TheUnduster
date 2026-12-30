@@ -4,14 +4,11 @@ import {
   composeLeft,
   composeRight,
   describeScanFailures,
-  formatModelProgress,
-  healingEngineFor,
 } from "./status";
 
 describe("composeActivity", () => {
   const base = {
-    modelStatus: "loaded" as const,
-    modelProgressText: "0%",
+    download: null,
     exporting: false,
     exportDetail: null,
     isHealing: false,
@@ -32,8 +29,7 @@ describe("composeActivity", () => {
     expect(
       composeActivity({
         ...base,
-        modelStatus: "downloading",
-        modelProgressText: "42%",
+        download: { name: "healing model", progress: "42%" },
         exporting: true,
         isHealing: true,
         isDetecting: true,
@@ -227,27 +223,6 @@ describe("composeLeft", () => {
   });
 });
 
-describe("formatModelProgress", () => {
-  const MB = 1024 * 1024;
-
-  it("shows received of total with a percentage when the total is known", () => {
-    expect(formatModelProgress(82 * MB, 207 * MB)).toBe("82 / 207 MB (39%)");
-  });
-
-  it("shows received alone when the server sent no content length", () => {
-    expect(formatModelProgress(82 * MB, null)).toBe("82 MB");
-  });
-
-  it("starts at zero without dividing by anything odd", () => {
-    expect(formatModelProgress(0, 207 * MB)).toBe("0 / 207 MB (0%)");
-    expect(formatModelProgress(0, null)).toBe("0 MB");
-  });
-
-  it("treats a zero total as unknown rather than reporting infinity", () => {
-    expect(formatModelProgress(5 * MB, 0)).toBe("5 MB");
-  });
-});
-
 describe("composeRight", () => {
   const base = {
     roll: false,
@@ -255,42 +230,50 @@ describe("composeRight", () => {
     totalCount: 0,
     queuedJobCount: 0,
     healingEngine: "lama" as const,
+    detector: "CoreML" as const,
   };
 
   it("always shows the healing engine, even with no roll and no jobs", () => {
     // The indicator is persistent on purpose: the operator asked for an
     // always-visible answer to "what is healing my frames right now".
-    expect(composeRight(base)).toBe("healing: LaMa");
+    expect(composeRight(base)).toBe("healing: LaMa  detection: CoreML (fast)");
   });
 
   it("names the placeholder engine when the inpainter is the dev fixture", () => {
     expect(composeRight({ ...base, healingEngine: "placeholder" })).toBe(
-      "healing: placeholder model",
+      "healing: placeholder model  detection: CoreML (fast)",
     );
   });
 
   it("names classical-only healing when no inpainting model is loaded", () => {
     expect(composeRight({ ...base, healingEngine: "classical" })).toBe(
-      "healing: classical only",
+      "healing: classical only  detection: CoreML (fast)",
     );
+  });
+
+  it("says in plain words where the detector runs, and when there is none", () => {
+    expect(composeRight({ ...base, detector: "CPU" })).toBe(
+      "healing: LaMa  detection: processor only (slower)",
+    );
+    expect(composeRight({ ...base, detector: null })).toBe("healing: LaMa  detection: no model");
   });
 
   it("renders approved counts for a roll", () => {
     expect(composeRight({ ...base, roll: true, approvedCount: 2, totalCount: 4 })).toBe(
-      "healing: LaMa  2/4 approved",
+      "healing: LaMa  detection: CoreML (fast)  2/4 approved",
     );
   });
 
   it("appends queued job count when jobs are queued", () => {
     expect(
       composeRight({ ...base, roll: true, approvedCount: 2, totalCount: 4, queuedJobCount: 3 }),
-    ).toBe("healing: LaMa  2/4 approved  3 jobs queued");
+    ).toBe("healing: LaMa  detection: CoreML (fast)  2/4 approved  3 jobs queued");
   });
 
   it("uses singular job wording for exactly one queued job", () => {
     expect(
       composeRight({ ...base, roll: true, approvedCount: 0, totalCount: 4, queuedJobCount: 1 }),
-    ).toBe("healing: LaMa  0/4 approved  1 job queued");
+    ).toBe("healing: LaMa  detection: CoreML (fast)  0/4 approved  1 job queued");
   });
 
   it("keeps the engine indicator ahead of roll and queue info", () => {
@@ -305,23 +288,7 @@ describe("composeRight", () => {
         queuedJobCount: 1,
         healingEngine: "placeholder",
       }),
-    ).toBe("healing: placeholder model  2/4 approved  1 job queued");
-  });
-});
-
-describe("healingEngineFor", () => {
-  it("maps a loaded model to LaMa", () => {
-    expect(healingEngineFor("loaded")).toBe("lama");
-  });
-
-  it("maps the fixture to the placeholder engine", () => {
-    expect(healingEngineFor("fixture")).toBe("placeholder");
-  });
-
-  it("maps every not-loaded status to classical only", () => {
-    expect(healingEngineFor("missing")).toBe("classical");
-    expect(healingEngineFor("available")).toBe("classical");
-    expect(healingEngineFor("downloading")).toBe("classical");
+    ).toBe("healing: placeholder model  detection: CoreML (fast)  2/4 approved  1 job queued");
   });
 });
 

@@ -13,6 +13,8 @@
   import ReviewPanel from "./lib/ReviewPanel.svelte";
   import FilmPanel from "./lib/FilmPanel.svelte";
   import FilmHint from "./lib/FilmHint.svelte";
+  import ModelsPanel from "./lib/ModelsPanel.svelte";
+  import DetectorOffer from "./lib/DetectorOffer.svelte";
   import ShortcutsPanel from "./lib/ShortcutsPanel.svelte";
   import { composeQueueEntries, type QueueEntry, type QueueProgress } from "./lib/queue";
   import {
@@ -38,15 +40,12 @@
     type RollInfo,
   } from "./lib/ipc";
   import {
-    downloadCancelling,
-    downloadEnded,
     downloadProgressed,
-    downloadStarted,
-    installedReported,
-    HEALING_MODEL,
-    modelStatusOf,
+    downloadText,
+    DUST_DETECTOR,
+    megabytes,
+    type ModelAsset,
     type ModelReport,
-    type ModelState,
   } from "./lib/model";
   import { keepFocus } from "./lib/focus";
   import { ThresholdSaver } from "./lib/threshold";
@@ -64,8 +63,6 @@
     composeLeft,
     composeRight,
     describeScanFailures,
-    formatModelProgress,
-    healingEngineFor,
   } from "./lib/status";
   import { pushToast, dismissToast, pushLog, type Toast } from "./lib/toasts";
 
@@ -95,9 +92,11 @@
 
   let toastList: Toast[] = $state([]);
   let activityLog: { id: number; time: string; level: string; message: string }[] = $state([]);
-  let logOpen = $state(false);
-  let queueOpen = $state(false);
-  let shortcutsOpen = $state(false);
+  // One at a time, so that the panels on the right and the shortcuts list can
+  // never stack.
+  let panel: "models" | "queue" | "log" | "shortcuts" | null = $state(null);
+  const queueOpen = $derived(panel === "queue");
+  const shortcutsOpen = $derived(panel === "shortcuts");
   // For speech input, which can set off single letters by accident. A setting
   // of this machine, not of a roll.
   const KEYS_ON_IMAGE_ONLY = "keys-on-image-only";
@@ -253,38 +252,37 @@
     });
   });
 
-  // Healing model lifecycle. Starts "loaded" (not "missing") so the header
-  // button doesn't flash into existence before the mount-time
-  // `inpainter_status` fetch resolves. "fixture" means a dev-only mean-fill
-  // stub is loaded in place of real LaMa (debug builds only) -- healing
-  // still runs, but produces flat grey fills on brushed areas instead of an
-  // actual inpaint, so the toolbar and status bar must make that
-  // unmissable (see `healingStubbed` below and the Model toolbar group).
-  let model: ModelState = $state({ installed: "loaded", download: null });
-  const modelStatus = $derived(modelStatusOf(model));
-
+  // Null until the models found at launch have been checked.
   let models: ModelReport | null = $state(null);
+  // Which downloads were told to stop, by asset id. Only the backend knows
+  // whether that beat the end, so they stay on screen until it says.
+  let cancellingModels: Record<string, boolean> = $state({});
+  let modelsAsked = 0;
 
   async function refreshModels() {
+    const asked = ++modelsAsked;
     try {
-      models = await ipc.modelStatus();
+      const report = await ipc.modelStatus();
+      if (asked === modelsAsked) models = report;
     } catch (e) {
       pushError(String(e));
     }
   }
 
-  $effect(() => {
-    void refreshModels();
+  // Without a detector there is nothing to look for.
+  const canDetect = $derived.by(() => models?.detector != null);
+  const detectorAsset = $derived.by(() =>
+    models?.assets.find((asset) => asset.id === DUST_DETECTOR),
+  );
+  const missingModels = $derived.by(() =>
+    (models?.assets ?? []).filter((asset) => asset.state !== "ready"),
+  );
+  const downloading = $derived.by(() => {
+    const asset = missingModels.find((asset) => asset.state === "downloading");
+    return asset?.state === "downloading"
+      ? { name: asset.name, progress: downloadText(asset.received, asset.total) }
+      : null;
   });
-
-  async function refreshInstalledModel() {
-    try {
-      const installed = await ipc.inpainterStatus();
-      model = installedReported(model, installed);
-    } catch (e) {
-      pushError(String(e));
-    }
-  }
 
   let roll: RollInfo | null = $state(null);
   let currentIndex = $state(0);
@@ -377,14 +375,22 @@
   let filmOpen = $state(false);
   // "Not now", for this roll or scan.
   let filmDismissed = $state(false);
-  // Without a detector there is nothing to look for either way.
-  const canDetect = $derived.by(() => models?.detector != null);
   const filmShown = $derived(
     (roll !== null || info !== null) &&
       canDetect &&
       (filmOpen || (film === null && !filmDismissed)),
   );
   let filmPanel: FilmPanel | undefined = $state();
+  // The download, offered where the detector is missed.
+  let offerDismissed = $state(false);
+  const offerShown = $derived.by(
+    () =>
+      (roll !== null || info !== null) &&
+      models !== null &&
+      !canDetect &&
+      detectorAsset !== undefined &&
+      !offerDismissed,
+  );
   // Frames counted since the scan began, and whether the roll's type has been
   // questioned already: one that was changed, or confirmed, is left alone.
   let countedInScan = 0;
@@ -856,71 +862,45 @@
   });
 
   $effect(() => {
-    (async () => {
-      try {
-        const installed = await ipc.inpainterStatus();
-        model = installedReported(model, installed);
-      } catch (e) {
-        pushError(String(e));
-        model = installedReported(model, "missing");
-        return;
-      }
-      // Fetch the load-error detail regardless of which status came back,
-      // not just for "fixture". The backend records a load failure (a
-      // corrupt/incompatible lama.onnx on disk) unconditionally, but the
-      // "fixture" status it would otherwise pair with is debug-only -- the
-      // autoload that falls back to the dev stub is #[cfg(debug_assertions)].
-      // In a release build the same failed load leaves the file on disk and
-      // nothing loaded, i.e. status "available", so gating on "fixture"
-      // would leave a packaged operator with the exact eprintln-only dead
-      // end this whole change set is meant to close. `inpainter_load_error`
-      // returns None cheaply in every no-failure case (including the common
-      // "loaded"/"missing" ones), so an unconditional fetch only ever toasts
-      // when there is genuinely something to say. This effect runs once at
-      // mount (it reads no reactive state synchronously), so a single
-      // recorded error toasts exactly once -- no "already shown" guard
-      // needed.
-      try {
-        const loadError = await ipc.inpainterLoadError();
-        if (loadError) pushError(`healing model failed to load: ${loadError}`);
-      } catch (e) {
-        pushError(String(e));
+    void (async () => {
+      await refreshModels();
+      for (const asset of models?.assets ?? []) {
+        if ("reason" in asset) pushError(`The ${asset.name} does not work: ${asset.reason}`);
       }
     })();
   });
 
   $effect(() => {
     return onEvent("model-progress", (e) => {
-      if (e.asset !== HEALING_MODEL) return;
-      model = downloadProgressed(model, e.received, e.total);
+      if (models) models = downloadProgressed(models, e.asset, e.received, e.total);
+    });
+  });
+
+  async function downloadEnded(id: string) {
+    delete cancellingModels[id];
+    await refreshModels();
+  }
+
+  $effect(() => {
+    return onEvent("model-done", async (e) => {
+      await downloadEnded(e.asset);
+      const name = models?.assets.find((asset) => asset.id === e.asset)?.name;
+      if (name) pushInfo(`The ${name} is ready`);
+      if (e.asset === DUST_DETECTOR && roll) await scanRoll();
     });
   });
 
   $effect(() => {
-    return onEvent("model-done", (e) => {
-      if (e.asset !== HEALING_MODEL) return;
-      // Also when a cancel raced completion: the model made it, better outcome.
-      model = installedReported(downloadEnded(model), "loaded");
-    });
-  });
-
-  $effect(() => {
-    // The operator's own cancel: same state reset as model-error, but a
-    // quiet activity-log line instead of an error toast.
     return onEvent("model-cancelled", (e) => {
-      if (e.asset !== HEALING_MODEL) return;
-      model = downloadEnded(model);
-      logOnly("info", "Healing model download cancelled");
-      void refreshInstalledModel();
+      logOnly("info", `Download cancelled: ${e.asset}`);
+      void downloadEnded(e.asset);
     });
   });
 
   $effect(() => {
     return onEvent("model-error", (e) => {
-      if (e.asset !== HEALING_MODEL) return;
       pushError(e.message);
-      model = downloadEnded(model);
-      void refreshInstalledModel();
+      void downloadEnded(e.asset);
     });
   });
 
@@ -1085,6 +1065,7 @@
     filmDismissed = false;
     filmSettled = false;
     filmHint = false;
+    offerDismissed = false;
     currentIndex = 0;
     displayedIndex = 0;
   }
@@ -1598,7 +1579,11 @@
     // `detected` matches the button's disabled state so the d key agrees
     // with the toolbar: probabilities exist, the slider re-thresholds live.
     if (!info || isDetecting || detected) return;
-    if (canDetect && film === null) {
+    if (!canDetect) {
+      offerDismissed = false;
+      return;
+    }
+    if (film === null) {
       await openFilmPanel();
       return;
     }
@@ -1660,9 +1645,15 @@
     // would mix the new frame's threshold with the old frame's strokes and
     // image. Blocking until the switch lands is the coherent choice.
     if (activating) return;
-    if (canDetect && film === null && currentStrokes().every((s) => s.erase)) {
-      await openFilmPanel();
-      return;
+    if (currentStrokes().every((s) => s.erase)) {
+      if (!canDetect) {
+        offerDismissed = false;
+        return;
+      }
+      if (film === null) {
+        await openFilmPanel();
+        return;
+      }
     }
     if (roll) {
       // Roll mode: a heal job resolves its own probabilities at run time --
@@ -1697,30 +1688,24 @@
     }
   }
 
-  async function downloadModel() {
-    if (modelStatus === "downloading" || modelStatus === "loaded") return;
-    model = downloadStarted(model);
+  async function downloadModel(asset: ModelAsset) {
+    if (models) models = downloadProgressed(models, asset.id, 0, asset.size);
     try {
-      await ipc.downloadModel(HEALING_MODEL);
+      await ipc.downloadModel(asset.id);
     } catch (e) {
       // A rejected invoke never started a download, so no terminal event
       // will come to end it.
       pushError(String(e));
-      model = downloadEnded(model);
-      void refreshInstalledModel();
+      await downloadEnded(asset.id);
     }
   }
 
-  function modelProgressText(): string {
-    return formatModelProgress(model.download?.received ?? 0, model.download?.total ?? null);
-  }
-
-  async function cancelModelDownload() {
-    model = downloadCancelling(model, true);
+  async function cancelModelDownload(asset: ModelAsset) {
+    cancellingModels[asset.id] = true;
     try {
-      await ipc.cancelModelDownload(HEALING_MODEL);
+      await ipc.cancelModelDownload(asset.id);
     } catch (e) {
-      model = downloadCancelling(model, false);
+      delete cancellingModels[asset.id];
       pushError(String(e));
     }
   }
@@ -1801,8 +1786,7 @@
   const statusActivity = $derived.by(() => {
     const r = roll;
     return composeActivity({
-      modelStatus,
-      modelProgressText: modelProgressText(),
+      download: downloading,
       exporting: exportRunning,
       exportDetail,
       isHealing,
@@ -1815,22 +1799,19 @@
       totalCount: r ? r.frames.length : 0,
     });
   });
-  // Which engine a heal would run with right now, mapped from modelStatus by
-  // the pure helper in lib/status.ts (tested there); feeds the status bar,
-  // the heal-button warnings, and the placeholder export toast.
-  const healingEngine = $derived(healingEngineFor(modelStatus));
-  // Shared by the status bar and the Heal button titles below -- one
-  // definition of "is healing currently the placeholder" so both surfaces
-  // can never disagree.
-  const healingStubbed = $derived.by(() => healingEngine === "placeholder");
+  // The stub of a debug build fills marks with flat grey, which the Heal
+  // buttons have to say.
+  const healingStubbed = $derived.by(() => models?.healing === "placeholder");
   const statusRight = $derived.by(() => {
     const r = roll;
+    if (!models) return "checking the models";
     return composeRight({
       roll: r !== null,
       approvedCount: r ? r.frames.filter((f) => f.approved).length : 0,
       totalCount: r ? r.frames.length : 0,
       queuedJobCount,
-      healingEngine,
+      healingEngine: models.healing,
+      detector: models.detector?.name ?? null,
     });
   });
 
@@ -1937,33 +1918,10 @@
     }
   }
 
-  // One panel at a time: opening any of the three closes the other two, so
-  // the fixed right-side panels and the centered shortcuts modal can never
-  // stack. Opening the queue panel also fetches a fresh snapshot -- the
-  // event-driven refreshes above only run while the panel is already open.
-  function toggleQueue() {
-    queueOpen = !queueOpen;
-    if (queueOpen) {
-      logOpen = false;
-      shortcutsOpen = false;
-      void refreshQueueSnapshot();
-    }
-  }
-
-  function toggleLog() {
-    logOpen = !logOpen;
-    if (logOpen) {
-      queueOpen = false;
-      shortcutsOpen = false;
-    }
-  }
-
-  function toggleShortcuts() {
-    shortcutsOpen = !shortcutsOpen;
-    if (shortcutsOpen) {
-      logOpen = false;
-      queueOpen = false;
-    }
+  function togglePanel(name: NonNullable<typeof panel>) {
+    panel = panel === name ? null : name;
+    // The refreshes on events only run while the queue is open.
+    if (panel === "queue") void refreshQueueSnapshot();
   }
 
   function undoOrRedo(change: typeof undoStroke) {
@@ -1984,11 +1942,11 @@
 
   /** Escape: one press ends one thing, the topmost first. */
   function leave() {
-    if (shortcutsOpen) shortcutsOpen = false;
+    if (shortcutsOpen) panel = null;
     else if (viewer?.leave()) return;
+    else if (panel) panel = null;
     else if (filmShown) closeFilmPanel();
-    else if (queueOpen) queueOpen = false;
-    else logOpen = false;
+    else offerDismissed = true;
   }
 
   const appActions: Record<AppAction, () => void> = {
@@ -2001,7 +1959,7 @@
     unapprove: unapproveCurrent,
     undo: () => undoOrRedo(undoStroke),
     redo: () => undoOrRedo(redoStroke),
-    help: toggleShortcuts,
+    help: () => togglePanel("shortcuts"),
     leave,
   };
 
@@ -2151,49 +2109,16 @@
       </div>
     {/if}
 
-    <!-- Model group: visible when modelStatus !== "loaded" -->
-    {#if modelStatus !== "loaded"}
+    {#if missingModels.length > 0}
       <div class="toolbar-group">
-        {#if model.download}
-          {const { received, total, cancelling } = $derived(model.download)}
-          <div class="model-download">
-            {#if total !== null && total > 0}
-              <div
-                class="model-progress-track"
-                role="progressbar"
-                aria-valuenow={Math.floor((received / total) * 100)}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-label="Healing model download"
-              >
-                <div
-                  class="model-progress-fill"
-                  style:width={`${(received / total) * 100}%`}
-                ></div>
-              </div>
-            {/if}
-            <span class="model-progress-text">{modelProgressText()}</span>
-            <button
-              class="btn"
-              onclick={cancelModelDownload}
-              disabled={cancelling}
-              aria-label="Cancel healing model download"
-            >
-              {cancelling ? "Cancelling" : "Cancel"}
-            </button>
-          </div>
-        {:else}
-          <button class="btn" onclick={downloadModel}>
-            <Icon name="download" />
-            {#if modelStatus === "missing"}
-              Download healing model (207 MB)
-            {:else if modelStatus === "available"}
-              Repair healing model
-            {:else if modelStatus === "fixture"}
-              Download real healing model (207 MB)
-            {/if}
-          </button>
-        {/if}
+        <button
+          class="btn"
+          aria-expanded={panel === "models"}
+          aria-controls="models-panel"
+          onclick={() => togglePanel("models")}
+        >
+          <Icon name="download" /> Get models
+        </button>
       </div>
     {/if}
   </header>
@@ -2242,6 +2167,21 @@
           <button class="btn" onclick={openRoll}><Icon name="roll" /> Open roll</button>
         </div>
         <p class="hint">or drop a scan or a roll folder anywhere in this window</p>
+        {#if missingModels.length > 0}
+          <p class="hint">
+            Still needed for the best results: the {missingModels.map((m) => m.name).join(" and the ")}
+          </p>
+          <button
+            class="btn"
+            aria-expanded={panel === "models"}
+            aria-controls="models-panel"
+            onclick={() => togglePanel("models")}
+          >
+            <Icon name="download" /> Get models ({megabytes(
+              missingModels.reduce((sum, m) => sum + m.size, 0),
+            )} MB)
+          </button>
+        {/if}
       </div>
     {/if}
     {#if showLoader}
@@ -2263,7 +2203,15 @@
       <div class="drop-overlay" aria-hidden="true"></div>
     {/if}
   </section>
-  {#if filmShown}
+  {#if offerShown && detectorAsset}
+    <DetectorOffer
+      asset={detectorAsset}
+      cancelling={cancellingModels[detectorAsset.id] ?? false}
+      onDownload={downloadModel}
+      onCancel={cancelModelDownload}
+      onDismiss={() => (offerDismissed = true)}
+    />
+  {:else if filmShown}
     <!-- Anew for another type, or another roll. -->
     {#key `${film} ${rollGeneration}`}
       <FilmPanel
@@ -2309,22 +2257,32 @@
     left={statusLeft}
     activity={statusActivity}
     right={statusRight}
-    {logOpen}
-    onToggleLog={toggleLog}
+    modelsOpen={panel === "models"}
+    onToggleModels={() => togglePanel("models")}
+    logOpen={panel === "log"}
+    onToggleLog={() => togglePanel("log")}
     {queueOpen}
-    onToggleQueue={toggleQueue}
+    onToggleQueue={() => togglePanel("queue")}
     {shortcutsOpen}
-    onToggleShortcuts={toggleShortcuts}
+    onToggleShortcuts={() => togglePanel("shortcuts")}
   />
 </div>
 
 <Announcer lines={announcements} />
 
 <Toasts toasts={toastList} onDismiss={dismissToastById} />
-<!-- Both panels render from load and toggle via `hidden` (see each
+<!-- These panels render from load and toggle via `hidden` (see each
      component's comment): the status bar's toggle buttons aria-controls
      these ids, which must always resolve to real elements. -->
-<LogPanel entries={activityLog} id="activity-log-panel" open={logOpen} />
+<LogPanel entries={activityLog} id="activity-log-panel" open={panel === "log"} />
+<ModelsPanel
+  report={models}
+  cancelling={cancellingModels}
+  id="models-panel"
+  open={panel === "models"}
+  onDownload={downloadModel}
+  onCancel={cancelModelDownload}
+/>
 <QueuePanel
   entries={queueEntries}
   id="job-queue-panel"
@@ -2333,7 +2291,7 @@
   onCancelAll={cancelAllQueueJobs}
 />
 {#if shortcutsOpen}
-  <ShortcutsPanel bind:keysOnImageOnly onClose={() => (shortcutsOpen = false)} />
+  <ShortcutsPanel bind:keysOnImageOnly onClose={() => (panel = null)} />
 {/if}
 
 <style>
@@ -2419,30 +2377,6 @@
     pointer-events: none;
   }
 
-  .model-download {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-  }
-  .model-progress-track {
-    width: 120px;
-    height: 4px;
-    border-radius: var(--radius-1);
-    background: var(--bg-3);
-    overflow: hidden;
-    box-shadow: inset 0 0 0 1px var(--control);
-  }
-  .model-progress-fill {
-    height: 100%;
-    background: var(--accent);
-    border-radius: var(--radius-1);
-  }
-  .model-progress-text {
-    color: var(--text-2);
-    font-size: var(--text-sm);
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-  }
   /* As wide as its longest text, so the toolbar holds still while dragging. */
   .min-area-value {
     min-width: 7ch;

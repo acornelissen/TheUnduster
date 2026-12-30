@@ -9,7 +9,7 @@ import type { StrokeData } from "./brush";
 import type { PathKind } from "./drop";
 import type { ExportOutcome } from "./export";
 import type { Film } from "./film";
-import type { InstalledModel, ModelReport } from "./model";
+import type { ModelReport } from "./model";
 import type { TileRevs } from "./tilerevs";
 import type { Level } from "./viewport";
 
@@ -89,6 +89,8 @@ export interface JobId {
   generation: number;
 }
 
+/** What fills in the marks: the healing model, the stub of a debug build, or
+ * the plain fill that needs no model. */
 export type HealingEngine = "lama" | "placeholder" | "classical";
 
 export interface SingleExport {
@@ -215,8 +217,6 @@ export const ipc = {
   cancelAllJobs: () => invoke<void>("cancel_all_jobs"),
 
   modelStatus: () => invoke<ModelReport>("model_status"),
-  inpainterStatus: () => invoke<InstalledModel>("inpainter_status"),
-  inpainterLoadError: () => invoke<string | null>("inpainter_load_error"),
   downloadModel: (asset: string) => invoke<void>("download_model", { asset }),
   cancelModelDownload: (asset: string) => invoke<void>("cancel_model_download", { asset }),
 };

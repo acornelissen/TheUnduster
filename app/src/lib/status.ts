@@ -3,11 +3,12 @@
  * the component) so the composition logic -- activity priority order in
  * particular -- has direct test coverage without mounting Svelte. */
 
+import type { HealingEngine } from "./ipc";
 import { formatCount, minAreaLabel } from "./marks";
 
 export interface ActivityInput {
-  modelStatus: "loaded" | "available" | "missing" | "downloading" | "fixture";
-  modelProgressText: string;
+  /** The model being downloaded, and how far it is. */
+  download: { name: string; progress: string } | null;
   exporting: boolean;
   exportDetail: string | null;
   isHealing: boolean;
@@ -24,8 +25,8 @@ export interface ActivityInput {
  * exporting > current-frame healing > current-frame detecting > roll
  * scanning > null (idle). */
 export function composeActivity(input: ActivityInput): string | null {
-  if (input.modelStatus === "downloading") {
-    return `downloading healing model ${input.modelProgressText}`;
+  if (input.download) {
+    return `downloading ${input.download.name} ${input.download.progress}`;
   }
   if (input.exporting) {
     return input.exportDetail ? `exporting · ${input.exportDetail}` : "exporting";
@@ -122,19 +123,6 @@ export function describeScanFailures(fileNames: string[]): string {
   return `${fileNames.length} ${noun} could not be checked for dust: ${named}${rest}. The log says why.`;
 }
 
-/** Human-readable download progress for the healing model: "82 / 207 MB
- * (39%)" when the server sent a content length, plain "82 MB" when it did
- * not (a zero total counts as unknown too). Whole megabytes -- at 207MB the
- * decimals are noise. Shared by the status bar's activity line and the
- * Model toolbar group's progress bar. */
-export function formatModelProgress(received: number, total: number | null): string {
-  const mb = (n: number) => Math.floor(n / (1024 * 1024));
-  if (total !== null && total > 0) {
-    return `${mb(received)} / ${mb(total)} MB (${Math.floor((received / total) * 100)}%)`;
-  }
-  return `${mb(received)} MB`;
-}
-
 export interface RightZoneInput {
   roll: boolean;
   approvedCount: number;
@@ -150,37 +138,31 @@ export interface RightZoneInput {
    * otherwise push this out of), so it lives in the always-visible right
    * zone instead -- in ALL three states, not just the warning ones, so the
    * operator can always answer "what is healing my frames". */
-  healingEngine: "lama" | "placeholder" | "classical";
+  healingEngine: HealingEngine;
+  /** Where the dust detector runs; null without one. */
+  detector: "CoreML" | "CPU" | null;
 }
 
-/** Which engine a heal would run with right now, from the model status the
- * Model toolbar group renders. "loaded" is real LaMa; "fixture" is the
- * mean-fill placeholder; "missing"/"available"/"downloading" all mean
- * nothing is loaded, i.e. classical fill only. (Dev-build nuance: during a
- * download started FROM the fixture state this briefly reads "classical"
- * while the fixture would still heal -- an accepted transient, healing
- * mid-download is rare.) Feeds `composeRight`'s `healingEngine`, the heal
- * button warnings, and the placeholder export toast, so all three agree. */
-export function healingEngineFor(
-  modelStatus: ActivityInput["modelStatus"],
-): RightZoneInput["healingEngine"] {
-  if (modelStatus === "loaded") return "lama";
-  if (modelStatus === "fixture") return "placeholder";
-  return "classical";
-}
-
-const HEALING_ENGINE_LABEL: Record<RightZoneInput["healingEngine"], string> = {
+const HEALING_ENGINE_LABEL: Record<HealingEngine, string> = {
   lama: "healing: LaMa",
   placeholder: "healing: placeholder model",
   classical: "healing: classical only",
 };
 
-/** Counts string for the right zone: the healing-engine indicator, roll
- * approval progress, and queued job count -- in that order, so the engine
+const DETECTOR_LABEL = {
+  CoreML: "detection: CoreML (fast)",
+  CPU: "detection: processor only (slower)",
+};
+
+/** Counts string for the right zone: the healing-engine indicator, what the
+ * detector runs on, roll approval progress, and queued job count -- in that order, so the engine
  * indicator (the placeholder warning especially) is never the part
  * truncated by the zone's overflow ellipsis. */
 export function composeRight(input: RightZoneInput): string {
-  const parts: string[] = [HEALING_ENGINE_LABEL[input.healingEngine]];
+  const parts: string[] = [
+    HEALING_ENGINE_LABEL[input.healingEngine],
+    input.detector ? DETECTOR_LABEL[input.detector] : "detection: no model",
+  ];
   if (input.roll) {
     parts.push(`${input.approvedCount}/${input.totalCount} approved`);
   }

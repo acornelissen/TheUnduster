@@ -39,6 +39,29 @@ export function frame(index: number, extra: object = {}) {
   };
 }
 
+const MODELS = [
+  { id: "lama", name: "healing model", size: 208_044_816, licence: "Apache-2.0" },
+  { id: "film-dust", name: "dust detector", size: 12_251_351, licence: "MIT" },
+];
+
+/** Both models ready, apart from what `states` says by asset id. */
+export function modelReport(states: Record<string, object> = {}) {
+  const missing = (id: string) => id in states;
+  return {
+    assets: MODELS.map((model) => ({
+      ...model,
+      licence_url: "https://example.org/licence",
+      attribution: "Somebody",
+      state: "ready",
+      ...states[model.id],
+    })),
+    detector: missing("film-dust")
+      ? null
+      : { name: "CoreML", summary: "It runs on the graphics processor.", fallback_reason: null },
+    healing: missing("lama") ? "classical" : "lama",
+  };
+}
+
 /** Answers like a freshly opened roll of three frames with a real healing
  * model and no detections yet. */
 function defaults(): Record<string, Handler> {
@@ -54,12 +77,7 @@ function defaults(): Record<string, Handler> {
     revs: { healed: 0, probs: 0 },
   });
   return {
-    inpainter_status: () => "loaded",
-    inpainter_load_error: () => null,
-    model_status: () => ({
-      assets: [],
-      detector: { name: "CoreML", summary: "", fallback_reason: null },
-    }),
+    model_status: () => modelReport(),
     open_roll: ({ dir }) => ({
       dir,
       film: "negative",
