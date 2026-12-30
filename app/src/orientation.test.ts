@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { fireEvent, screen } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { drawnRings } from "./lib/__mocks__/renderer";
 import type { Bbox, Mark } from "./lib/ipc";
@@ -66,6 +67,15 @@ describe("a scan that lies on its side", () => {
     await press("ArrowDown"); // 16 px down is 16 stored columns on
     await press("Enter");
     expect(lastStroke().points).toEqual([[2016, 1436]]);
+  });
+
+  it("keeps what is under the pointer there while zooming", async () => {
+    const [clientX, clientY] = SPECK_ON_SCREEN;
+    await fireEvent.wheel(screen.getByRole("application"), { deltaY: -120, clientX, clientY });
+    await drawn();
+    const [ring] = drawnRings()[0].rings;
+    expect(ring.x).toBeCloseTo(clientX);
+    expect(ring.y).toBeCloseTo(clientY);
   });
 
   it("selects the area under the pointer", async () => {

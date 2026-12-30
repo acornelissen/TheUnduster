@@ -236,6 +236,35 @@ describe("removing marks", () => {
       expect(backend.callsTo("components")).toHaveLength(asked);
     });
 
+    it("and counts the unlisted ones that were removed when the frame was last open", async () => {
+      answering(2700, 900);
+      const strokes = [{ erase: true, radius: 1, boxes: true, points: [[900, 900], [3100, 2100]] }];
+      backend.on("open_roll", ({ dir }) => ({
+        dir,
+        frames: [frame(0, { strokes })],
+        generation: GENERATION,
+        notice: null,
+        film: "negative",
+      }));
+      await openDetectedRoll();
+      expect(status()).toContain("900 defects at");
+    });
+
+    it("and goes by its own answer when the backend has none", async () => {
+      backend.on("components", ({ strokes }) =>
+        strokes.length > 0
+          ? Promise.reject("too many large brush strokes to apply")
+          : { total: 3, marks: MARKS },
+      );
+      await openDetectedRoll();
+      await press("z");
+      await press("Delete");
+      const asked = backend.callsTo("components").length;
+      await waitFor(() => expect(backend.callsTo("components").length).toBeGreaterThan(asked));
+      await settled();
+      expect(status()).toContain("2 defects at");
+    });
+
     it("and drops a mark that several strokes cover together", async () => {
       answering(3, 3, 1);
       await openDetectedRoll();

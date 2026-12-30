@@ -303,7 +303,10 @@
     refreshPending = false;
     if (anew) lastFetched = null;
     if (list) setDetections(list, filter, asked);
-    else {
+    else if (!(lastFetched && sameFilter(filter, lastFetched))) {
+      // Not when only the strokes are new, which the backend refuses beyond
+      // some amount of work: "0 defects" would be further from the truth than
+      // the marks known already, less those a stroke covers.
       answers = [];
       current = -1;
       requestFrame();
