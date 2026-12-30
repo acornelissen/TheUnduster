@@ -14,6 +14,7 @@
   import { composeQueueEntries, type QueueEntry, type QueueProgress } from "./lib/queue";
   import { countQueuedJobs, isExportRunning, runningKindAt } from "./lib/jobstate";
   import { isHealStale } from "./lib/heal";
+  import { enqueueExport, healedFileName, type ExportOutcome } from "./lib/export";
   import { routeDrop, type PathKind } from "./lib/drop";
   import type { Level } from "./lib/viewport";
   import { undoStroke, redoStroke, type StrokeData } from "./lib/brush";
@@ -1071,13 +1072,22 @@
   // as silently dropped.
   async function exportApproved(event?: MouseEvent) {
     if (!roll) return;
+    const force = event?.shiftKey ?? false;
+    const generation = rollGeneration;
     const dir = await open({ directory: true });
     if (typeof dir !== "string") return;
     try {
-      const summary = await invoke<{ queued: number; skipped: number }>("enqueue_exports", {
-        destDir: dir,
-        force: event?.shiftKey ?? false,
-      });
+      const summary = await enqueueExport(
+        dir,
+        (destDir) => {
+          // The dialogs leave time for a roll swap (a dropped folder, the
+          // menu); the answers given were about the roll that is gone.
+          if (generation !== rollGeneration) return Promise.reject("roll changed; nothing exported");
+          return invoke<ExportOutcome>("enqueue_exports", { destDir, force });
+        },
+        ({ title, message, okLabel }) => confirm(message, { title, okLabel, kind: "warning" }),
+      );
+      if (summary === null) return;
       if (summary.skipped > 0) {
         const noun = summary.skipped === 1 ? "frame" : "frames";
         const tail = summary.queued === 0 ? "; nothing to export" : "";
@@ -1116,7 +1126,7 @@
         defaultPath?: string;
         filters?: { name: string; extensions: string[] }[];
       } = {
-        defaultPath: scanFileName ?? undefined,
+        defaultPath: scanFileName === null ? undefined : healedFileName(scanFileName),
       };
       // Lock export format to the source format when known
       if (scanFileExt) {

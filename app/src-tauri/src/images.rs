@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use fd_tiles::{Pyramid, Tile, TileCache, TileKey, TILE_SIZE};
@@ -97,6 +97,9 @@ struct Entry {
     /// relaunch (TheUnduster-02y). None when the stat failed at decode time
     /// -- callers then skip the cache interaction, per stamp_or_skip's rule.
     stamp: Option<crate::cache::SourceStamp>,
+    /// The scan these pixels were decoded from, which an export of this
+    /// entry must never write over.
+    source: PathBuf,
 }
 
 /// Heavy half of open: decoded image plus its built pyramid, no registry access yet.
@@ -105,6 +108,7 @@ pub struct Prepared {
     pub(crate) pyramid: Pyramid,
     /// Stamp taken BEFORE the decode -- see [`Entry`]'s field doc.
     pub(crate) stamp: Option<crate::cache::SourceStamp>,
+    pub(crate) source: PathBuf,
 }
 
 /// Connected-component bounding boxes from a thresholded probability map,
@@ -192,6 +196,7 @@ impl Images {
             image,
             pyramid,
             stamp,
+            source: path.to_path_buf(),
         })
     }
 
@@ -224,6 +229,7 @@ impl Images {
                 components_memo: None,
                 healed: None,
                 stamp: prepared.stamp,
+                source: prepared.source,
             },
         );
         info
@@ -234,6 +240,11 @@ impl Images {
     /// None for an unknown id or a failed stat at decode time.
     pub fn source_stamp(&self, id: u64) -> Option<crate::cache::SourceStamp> {
         self.entries.get(&id).and_then(|e| e.stamp)
+    }
+
+    /// The scan file this entry was decoded from.
+    pub fn source_path(&self, id: u64) -> Option<PathBuf> {
+        self.entries.get(&id).map(|e| e.source.clone())
     }
 
     // Exercised by the 3a test suite; the command path now goes through

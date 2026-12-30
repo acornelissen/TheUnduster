@@ -1,23 +1,88 @@
 //! Healed-file export: the spec's untouched-pixel guarantee is enforced
 //! here, at write time, not merely trusted from the heal step.
 
-use std::path::Path;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 use fd_io::{ImageBuf, PixelData};
+
+/// The folder offered inside the roll when the operator picks the roll
+/// folder itself, so refusing to write over the scans is not a dead end.
+pub const EXPORT_SUBFOLDER: &str = "Unduster export";
 
 #[derive(Debug)]
 pub struct ExportReport {
     pub changed_pixels: usize,
 }
 
+/// The original scans an export must never replace, known both by path and
+/// by file identity. Identity catches what paths cannot: symlinks, hard
+/// links, and the same name in other letter case on a case-insensitive
+/// volume (the APFS default).
+pub struct SourceScans {
+    paths: HashSet<PathBuf>,
+    ids: HashSet<FileId>,
+}
+
+#[cfg(unix)]
+type FileId = (u64, u64);
+#[cfg(not(unix))]
+type FileId = PathBuf;
+
+/// None when nothing exists at `path`.
+#[cfg(unix)]
+fn file_id(path: &Path) -> Option<FileId> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.dev(), meta.ino()))
+}
+#[cfg(not(unix))]
+fn file_id(path: &Path) -> Option<FileId> {
+    std::fs::canonicalize(path).ok()
+}
+
+/// `path` with its folder's symlinks resolved. The last component stays as
+/// written: a rename replaces that directory entry, not what it points at.
+fn resolve_folder(path: &Path) -> PathBuf {
+    match (path.parent().map(std::fs::canonicalize), path.file_name()) {
+        (Some(Ok(dir)), Some(name)) => dir.join(name),
+        _ => path.to_path_buf(),
+    }
+}
+
+impl SourceScans {
+    pub fn identify(sources: &[PathBuf]) -> SourceScans {
+        SourceScans {
+            paths: sources.iter().map(|p| resolve_folder(p)).collect(),
+            ids: sources.iter().filter_map(|p| file_id(p)).collect(),
+        }
+    }
+
+    /// The one overwrite check: an error when writing `dest` would replace
+    /// an original scan.
+    pub fn ensure_not_source(&self, dest: &Path) -> Result<(), String> {
+        if self.paths.contains(&resolve_folder(dest))
+            || file_id(dest).is_some_and(|id| self.ids.contains(&id))
+        {
+            let name = dest.file_name().unwrap_or_default().to_string_lossy();
+            return Err(format!(
+                "{name} is an original scan and will not be replaced; choose a different folder or file name"
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Verifies the healed copy differs from the original ONLY inside the mask,
 /// then writes it atomically to `dest` (temp sibling + rename). Any
-/// outside-mask difference aborts before anything is written.
+/// outside-mask difference aborts before anything is written, and so does a
+/// `dest` that is one of `sources`.
 pub fn export_healed(
     original: &ImageBuf,
     healed: &ImageBuf,
     mask: &[bool],
     dest: &Path,
+    sources: &[PathBuf],
 ) -> Result<ExportReport, String> {
     if original.width != healed.width
         || original.height != healed.height
@@ -76,10 +141,14 @@ pub fn export_healed(
         let _ = std::fs::remove_file(&tmp);
         e.to_string()
     })?;
-    std::fs::rename(&tmp, dest).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("{}: {e}", dest.display())
-    })?;
+    // Checked here as well as at enqueue: minutes of healing can sit between
+    // the two, and this rename is the only step that can destroy a scan.
+    SourceScans::identify(sources)
+        .ensure_not_source(dest)
+        .and_then(|()| std::fs::rename(&tmp, dest).map_err(|e| format!("{}: {e}", dest.display())))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })?;
     Ok(ExportReport {
         changed_pixels: changed,
     })
@@ -111,7 +180,7 @@ mod tests {
             v[17] = 200;
         }
         let dest = dir.path().join("out.png");
-        let report = export_healed(&original, &healed, &mask, &dest).unwrap();
+        let report = export_healed(&original, &healed, &mask, &dest, &[]).unwrap();
         assert_eq!(report.changed_pixels, 1);
         assert!(dest.exists());
         assert!(!dir.path().join(".unduster-tmp-out.png").exists());
@@ -129,7 +198,7 @@ mod tests {
         }
         let mask = vec![false; 256];
         let dest = dir.path().join("out.png");
-        let err = export_healed(&original, &healed, &mask, &dest).unwrap_err();
+        let err = export_healed(&original, &healed, &mask, &dest, &[]).unwrap_err();
         assert!(err.contains("untouched-pixel"));
         assert!(err.contains("(5, 0)"));
         assert!(!dest.exists()); // nothing written
@@ -155,7 +224,7 @@ mod tests {
         }
         fd_heal::heal(&mut noisy, &mask, None).unwrap();
         let dest = dir.path().join("healed.tif");
-        let report = export_healed(&original, &noisy, &mask, &dest).unwrap();
+        let report = export_healed(&original, &noisy, &mask, &dest, &[]).unwrap();
         assert!(report.changed_pixels > 0);
         assert!(dest.exists());
     }
@@ -170,7 +239,7 @@ mod tests {
             v.pop(); // truncate the healed buffer
         }
         let dest = dir.path().join("out.png");
-        let err = export_healed(&original, &healed, &mask, &dest).unwrap_err();
+        let err = export_healed(&original, &healed, &mask, &dest, &[]).unwrap_err();
         assert!(
             err.contains("length"),
             "Expected 'length' in error message, got: {}",
@@ -193,7 +262,7 @@ mod tests {
         if let PixelData::U8(v) = &mut healed.data {
             v[42] = 200;
         }
-        let err = export_healed(&original, &healed, &mask, &dest).unwrap_err();
+        let err = export_healed(&original, &healed, &mask, &dest, &[]).unwrap_err();
         assert!(
             err.contains("out.png"),
             "Expected destination in error message"
@@ -203,5 +272,94 @@ mod tests {
             !dir.path().join(".unduster-tmp-out.png").exists(),
             "Temp file should be cleaned up after rename failure"
         );
+    }
+
+    /// Encodes a scan at `path` and returns an export of it with one healed
+    /// pixel, so any write over the scan changes its bytes.
+    fn scan_and_heal(path: &Path) -> (ImageBuf, ImageBuf, Vec<bool>) {
+        let original = img(16, 16, 100);
+        fd_io::encode(path, &original).unwrap();
+        let mut healed = original.clone();
+        let mut mask = vec![false; 256];
+        mask[17] = true;
+        if let PixelData::U8(v) = &mut healed.data {
+            v[17] = 200;
+        }
+        (original, healed, mask)
+    }
+
+    /// Exports to `dest` and asserts the scan at `source` survived untouched
+    /// and that no temp file was left beside `dest`.
+    fn assert_refused(source: &Path, dest: &Path) {
+        let (original, healed, mask) = scan_and_heal(source);
+        let before = std::fs::read(source).unwrap();
+        let entries = || std::fs::read_dir(dest.parent().unwrap()).unwrap().count();
+        let entries_before = entries();
+        let err = export_healed(&original, &healed, &mask, dest, &[source.to_path_buf()])
+            .expect_err("writing over a scan must be refused");
+        assert!(err.contains("original scan"), "{err}");
+        assert_eq!(std::fs::read(source).unwrap(), before);
+        assert_eq!(entries(), entries_before);
+    }
+
+    #[test]
+    fn refuses_to_write_over_the_source_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("a.png");
+        assert_refused(&source, &source);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_the_source_reached_through_a_symlinked_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("link");
+        let roll = dir.path().join("roll");
+        std::fs::create_dir(&roll).unwrap();
+        std::os::unix::fs::symlink(&roll, &link).unwrap();
+        assert_refused(&roll.join("a.png"), &link.join("a.png"));
+        // And the other way round: the roll was opened through the link.
+        assert_refused(&link.join("b.png"), &roll.join("b.png"));
+    }
+
+    #[test]
+    fn refuses_a_hard_link_to_the_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("a.png");
+        let dest = dir.path().join("out.png");
+        std::fs::write(&source, b"x").unwrap();
+        std::fs::hard_link(&source, &dest).unwrap();
+        assert_refused(&source, &dest);
+    }
+
+    #[test]
+    fn refuses_the_source_name_in_other_letter_case() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("a.png");
+        let dest = dir.path().join("A.PNG");
+        std::fs::write(&source, b"x").unwrap();
+        if !dest.exists() {
+            return; // case-sensitive volume: a different file, nothing to refuse
+        }
+        assert_refused(&source, &dest);
+    }
+
+    #[test]
+    fn a_subfolder_of_the_roll_is_not_a_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("a.png");
+        let (original, healed, mask) = scan_and_heal(&source);
+        let before = std::fs::read(&source).unwrap();
+        let dest = dir.path().join(EXPORT_SUBFOLDER).join("a.png");
+        export_healed(
+            &original,
+            &healed,
+            &mask,
+            &dest,
+            std::slice::from_ref(&source),
+        )
+        .unwrap();
+        assert!(dest.exists());
+        assert_eq!(std::fs::read(&source).unwrap(), before);
     }
 }

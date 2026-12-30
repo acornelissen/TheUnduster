@@ -35,6 +35,7 @@ async fn open_image(
             stage: "decoding",
         },
     );
+    let source = std::path::PathBuf::from(&path);
     let (image, stamp) = tauri::async_runtime::spawn_blocking(move || {
         let path = std::path::Path::new(&path);
         // Stamp BEFORE decoding, same as Images::prepare: the entry's stamp
@@ -61,6 +62,7 @@ async fn open_image(
         image,
         pyramid,
         stamp,
+        source,
     };
     let info = {
         let mut images = state.lock().map_err(|e| e.to_string())?;
@@ -818,6 +820,7 @@ async fn decode_and_insert(
     // flag plus everything the fire-and-forget write needs, so the caller
     // never re-derives the cache path or re-stats the source.
     type FreshWrite = Option<(std::path::PathBuf, cache::SourceStamp)>;
+    let source = path.clone();
     let (image, pyramid, fresh_write, stamp): (_, _, FreshWrite, _) =
         tauri::async_runtime::spawn_blocking(move || {
             let cache_path = path.parent().map(|dir| {
@@ -898,6 +901,7 @@ async fn decode_and_insert(
         image,
         pyramid,
         stamp,
+        source,
     };
     let mut images = images.lock().map_err(|e| e.to_string())?;
     Ok(images.insert(prepared))
@@ -1175,14 +1179,19 @@ async fn export_frame(
     id: u64,
     dest: String,
 ) -> Result<usize, String> {
-    let (original, healed, mask) = {
+    let ((original, healed, mask), source) = {
         let images = images.lock().map_err(|e| e.to_string())?;
-        images
+        let parts = images
             .healed_parts(id)
-            .ok_or_else(|| format!("image {id} has no healed data to export"))?
+            .ok_or_else(|| format!("image {id} has no healed data to export"))?;
+        let source = images
+            .source_path(id)
+            .ok_or_else(|| format!("no image {id}"))?;
+        (parts, source)
     };
     let report = tauri::async_runtime::spawn_blocking(move || {
-        export::export_healed(&original, &healed, &mask, std::path::Path::new(&dest))
+        let dest = std::path::Path::new(&dest);
+        export::export_healed(&original, &healed, &mask, dest, &[source])
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -2092,6 +2101,7 @@ async fn run_job(app: &tauri::AppHandle, generation: u64, job: jobs::Job) -> Res
                 .export_dest()?
                 .ok_or("no export destination set")?;
             let dest = dest_dir.join(&file_name);
+            let sources = app.state::<roll::RollState>().source_paths(generation)?;
             // Captured BEFORE the export runs: if a model swap lands
             // mid-job, the recorded provenance no longer matches the new
             // model, so the next "Export approved" re-exports -- the safe
@@ -2122,7 +2132,8 @@ async fn run_job(app: &tauri::AppHandle, generation: u64, job: jobs::Job) -> Res
                 }
                 let dest_for_write = dest.clone();
                 tauri::async_runtime::spawn_blocking(move || {
-                    export::export_healed(&original, &healed, &mask, &dest_for_write).map(|_| ())
+                    export::export_healed(&original, &healed, &mask, &dest_for_write, &sources)
+                        .map(|_| ())
                 })
                 .await
                 .map_err(|e| e.to_string())
@@ -2188,8 +2199,10 @@ async fn run_job(app: &tauri::AppHandle, generation: u64, job: jobs::Job) -> Res
                                     return Err("export cancelled".to_string());
                                 }
                                 stage("writing");
-                                return export::export_healed(&image, &healed, &mask, &dest)
-                                    .map(|_| ());
+                                return export::export_healed(
+                                    &image, &healed, &mask, &dest, &sources,
+                                )
+                                .map(|_| ());
                             }
                         }
 
@@ -2254,7 +2267,7 @@ async fn run_job(app: &tauri::AppHandle, generation: u64, job: jobs::Job) -> Res
                             return Err("export cancelled".to_string());
                         }
                         stage("writing");
-                        export::export_healed(&image, &copy, &mask, &dest).map(|_| ())
+                        export::export_healed(&image, &copy, &mask, &dest, &sources).map(|_| ())
                     })?
                 })
                 .await
@@ -2466,13 +2479,17 @@ fn should_skip_export(
     matches!((stored, current), (Some(s), Some(c)) if s == c)
 }
 
-/// What one "Export approved" click decided: how many frames were queued
-/// and how many were skipped as already up to date. The frontend narrates
-/// both so a skip never reads as a silently dropped frame.
+/// What one "Export approved" click decided.
 #[derive(serde::Serialize)]
-struct ExportEnqueueSummary {
-    queued: usize,
-    skipped: usize,
+#[serde(tag = "outcome", rename_all = "snake_case")]
+enum ExportEnqueueOutcome {
+    /// How many frames were queued and how many were skipped as already up
+    /// to date. The frontend narrates both so a skip never reads as a
+    /// silently dropped frame.
+    Queued { queued: usize, skipped: usize },
+    /// Nothing queued: exporting here would replace original scans. The
+    /// frontend offers `subfolder` instead.
+    HoldsScans { subfolder: String },
 }
 
 /// Cancels one job: removed outright if it is still queued (job-cancelled
@@ -2541,7 +2558,7 @@ fn enqueue_exports(
     queue: State<'_, jobs::JobQueue>,
     dest_dir: String,
     force: bool,
-) -> Result<ExportEnqueueSummary, String> {
+) -> Result<ExportEnqueueOutcome, String> {
     // Validation before anything lands in the queue: errors when no roll is
     // open. Candidates and generation come from one lock acquisition rather
     // than two separate calls, so a roll swap landing between them can
@@ -2552,6 +2569,19 @@ fn enqueue_exports(
     // minutes of healing on the frames that already shipped.
     let (roll_dir, candidates, generation) = roll.approved_export_snapshot()?;
     let dest_root = std::path::PathBuf::from(&dest_dir);
+    let sources = export::SourceScans::identify(&roll.source_paths(generation)?);
+    if candidates.iter().any(|c| {
+        sources
+            .ensure_not_source(&dest_root.join(&c.file_name))
+            .is_err()
+    }) {
+        return Ok(ExportEnqueueOutcome::HoldsScans {
+            subfolder: dest_root
+                .join(export::EXPORT_SUBFOLDER)
+                .to_string_lossy()
+                .into_owned(),
+        });
+    }
     roll.set_export_dest(dest_root.clone())?;
     let mut queued = 0usize;
     let mut skipped = 0usize;
@@ -2593,7 +2623,7 @@ fn enqueue_exports(
         }
     }
     spawn_worker_if_idle(&app, generation);
-    Ok(ExportEnqueueSummary { queued, skipped })
+    Ok(ExportEnqueueOutcome::Queued { queued, skipped })
 }
 
 /// Claims the worker flag and spawns the drain loop if no worker is

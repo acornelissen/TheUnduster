@@ -887,6 +887,22 @@ impl RollState {
         ))
     }
 
+    /// Every scan in the roll, approved or not: the files an export must
+    /// never write over. Checked against `generation` under the roll lock so
+    /// an export can never be guarded by another roll's file list.
+    pub fn source_paths(&self, generation: u64) -> Result<Vec<PathBuf>, String> {
+        let guard = self.roll.lock().map_err(|e| e.to_string())?;
+        if self.generation.load(Ordering::SeqCst) != generation {
+            return Err("roll changed before export; nothing written".to_string());
+        }
+        let roll = guard.as_ref().ok_or("no roll open")?;
+        Ok(roll
+            .frames
+            .iter()
+            .map(|f| roll.dir.join(&f.file_name))
+            .collect())
+    }
+
     /// Every frame's `(file_name, threshold, strokes)` plus the roll's own
     /// directory, read under one lock acquisition -- the healed-cache batch
     /// probe (`healed_cached_all` in lib.rs) needs exactly these fields for
@@ -1371,6 +1387,21 @@ mod state_tests {
             .approved_export_snapshot()
             .unwrap_err()
             .contains("no roll"));
+    }
+
+    #[test]
+    fn source_paths_lists_every_scan_and_rejects_a_stale_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = opened_state(dir.path(), 2);
+        let generation = state.generation();
+        let paths = state.source_paths(generation).unwrap();
+        assert_eq!(paths.len(), 2);
+        assert!(paths.iter().all(|p| p.is_file()));
+        state.close().unwrap();
+        assert!(state
+            .source_paths(generation)
+            .unwrap_err()
+            .contains("roll changed"));
     }
 
     #[test]
