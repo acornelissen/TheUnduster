@@ -32,7 +32,7 @@
 <div class="status-bar">
   <!-- None of this is live: progress changes several times a second. App
        announces what matters, see Announcer. -->
-  <span class="zone zone-left">{left}</span>
+  <span class="zone zone-left" title={left}>{left}</span>
   <span class="zone zone-activity">
     {#if activity}
       <span class="dot" aria-hidden="true"></span>{activity}
@@ -40,8 +40,8 @@
       <span class="note">{note}</span>
     {/if}
   </span>
-  <span class="zone zone-right">
-    <span class="zone-right-text">{right}</span>
+  <span class="zone zone-right" title={right}>{right}</span>
+  <span class="buttons">
     <button
       class="btn btn-toggle"
       onclick={onToggleModels}
@@ -84,9 +84,9 @@
 
 <style>
   .status-bar {
-    display: grid;
-    grid-template-columns: 1fr auto 1fr;
+    display: flex;
     align-items: center;
+    gap: var(--space-3);
     height: 26px;
     padding: 0 var(--space-3);
     background: var(--bg-1);
@@ -98,16 +98,17 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    min-width: 0;
   }
   .zone-left {
     color: var(--text-2);
-    justify-self: start;
   }
   .zone-activity {
     color: var(--text-1);
-    justify-self: center;
+    flex: 1 1 auto;
     display: flex;
     align-items: center;
+    justify-content: center;
     gap: var(--space-1);
   }
   .note {
@@ -115,17 +116,15 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  /* The first to give way: it changes least, and all of it is in the panels. */
   .zone-right {
     color: var(--text-2);
-    justify-self: end;
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
+    flex-shrink: 5;
   }
-  .zone-right-text {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .buttons {
+    flex: 0 0 auto;
+    display: flex;
+    gap: var(--space-2);
   }
   .dot {
     width: 6px;

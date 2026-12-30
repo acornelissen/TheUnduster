@@ -32,6 +32,7 @@
   --space-4: 16px;
   --space-5: 24px;
   --space-6: 32px;
+  --panel-width: 340px;
   --radius-1: 4px;
   --radius-2: 6px;
   --text-xs: 11px;
@@ -139,7 +140,8 @@ body {
   flex-wrap: wrap;
   white-space: nowrap;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-2) calc(var(--space-2) + 2 * var(--space-3) + 1px);
+  overflow-x: clip;
 }
 .toolbar input[type="range"] {
   width: 96px;
@@ -149,10 +151,30 @@ body {
   align-items: center;
   gap: var(--space-2);
 }
-.toolbar-group + .toolbar-group {
+/* Every group has a line on its left, and the line of the first one in a row
+   falls outside the toolbar, which cuts it off. So a row never starts with
+   one, wherever it breaks. */
+.toolbar-group {
   border-left: 1px solid var(--border);
-  margin-left: var(--space-3);
+  margin-left: calc(-1 * var(--space-3) - 1px);
   padding-left: var(--space-3);
+}
+
+/* A panel on the right, beside the window's content; see .shell. */
+.side-panel {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 26px; /* clears the status bar */
+  width: var(--panel-width);
+  z-index: 90;
+  background: var(--bg-1);
+  border-left: 1px solid var(--border);
+  overflow-y: auto;
+  padding: var(--space-4);
+}
+.side-panel[hidden] {
+  display: none; /* a class would otherwise win from the browser's rule */
 }
 
 /* Range input */

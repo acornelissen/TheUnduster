@@ -23,7 +23,7 @@
      the status bar's Log button points aria-controls at this id, and a
      reference to an element that does not exist yet is invalid ARIA -- the
      log region must exist before it is first opened. -->
-<div class="log-panel focus-area" {id} role="log" aria-live="off" aria-label="Activity log" tabindex="0" hidden={!open}>
+<div class="side-panel log-panel focus-area" {id} role="log" aria-live="off" aria-label="Activity log" tabindex="0" hidden={!open}>
   {#if reversed.length === 0}
     <p class="log-empty">no activity yet</p>
   {:else}
@@ -39,22 +39,6 @@
 </div>
 
 <style>
-  .log-panel {
-    position: fixed;
-    top: 0;
-    right: 0;
-    bottom: 26px; /* clears the status bar */
-    width: 320px;
-    z-index: 90;
-    background: var(--bg-1);
-    border-left: 1px solid var(--border);
-    overflow-y: auto;
-    padding: var(--space-3);
-  }
-  .log-panel[hidden] {
-    /* position: fixed would otherwise override the UA's [hidden] rule */
-    display: none;
-  }
   .log-empty {
     color: var(--text-2);
     font-size: var(--text-sm);

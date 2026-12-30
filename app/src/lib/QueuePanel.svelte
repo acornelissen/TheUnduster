@@ -26,7 +26,7 @@
      an explicit tabindex for keyboard users to scroll it in WKWebView.
      Rendered from load and toggled with `hidden`, also like LogPanel: the
      status bar's Queue button aria-controls this id, which must exist. -->
-<div class="queue-panel focus-area" {id} role="region" aria-label="Job queue" tabindex="0" hidden={!open}>
+<div class="side-panel queue-panel focus-area" {id} role="region" aria-label="Job queue" tabindex="0" hidden={!open}>
   {#if entries.length === 0}
     <p class="queue-empty">queue is empty</p>
   {:else}
@@ -86,22 +86,6 @@
 </div>
 
 <style>
-  .queue-panel {
-    position: fixed;
-    top: 0;
-    right: 0;
-    bottom: 26px; /* clears the status bar */
-    width: 320px;
-    z-index: 90;
-    background: var(--bg-1);
-    border-left: 1px solid var(--border);
-    overflow-y: auto;
-    padding: var(--space-3);
-  }
-  .queue-panel[hidden] {
-    /* position: fixed would otherwise override the UA's [hidden] rule */
-    display: none;
-  }
   .queue-empty {
     color: var(--text-2);
     font-size: var(--text-sm);

@@ -16,7 +16,7 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-const statusBar = () => document.querySelector(".zone-right-text")!.textContent;
+const statusBar = () => document.querySelector(".zone-right")!.textContent;
 const offer = () => screen.queryByRole("region", { name: "Dust detector needed" });
 const list = () => screen.queryByRole("region", { name: "Models" });
 const inOffer = (name: string | RegExp) => within(offer()!).getByRole("button", { name });

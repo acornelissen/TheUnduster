@@ -2079,7 +2079,7 @@
      highlight on until the next drag. -->
 <svelte:window onkeydown={onWindowKey} onblur={() => (dropActive = false)} />
 
-<div class="shell">
+<div class={["shell", { "beside-panel": panel !== null && !shortcutsOpen }]}>
   <header class="toolbar">
     <!-- File group: always visible -->
     <div class="toolbar-group">
@@ -2400,6 +2400,12 @@
     height: 100vh;
     background: var(--bg-0);
     color: var(--text-1);
+  }
+  /* A panel takes its room from the rest. On top of it, it would cover the
+     buttons at the right: zoom, export, and those of the questions below the
+     picture. The status bar runs on under both. */
+  .beside-panel > :global(:not(.status-bar)) {
+    margin-right: var(--panel-width);
   }
   header {
     padding: var(--space-2);

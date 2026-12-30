@@ -30,7 +30,7 @@
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex -- scrollable, and there
      from the start for aria-controls; see QueuePanel. -->
-<div class="models-panel" {id} role="region" aria-label="Models" tabindex="0" hidden={!open}>
+<div class="side-panel models-panel" {id} role="region" aria-label="Models" tabindex="0" hidden={!open}>
   <p class="intro">
     Two models do the work. They run on this computer, and your scans stay on it.
   </p>
@@ -75,22 +75,8 @@
 
 <style>
   .models-panel {
-    position: fixed;
-    top: 0;
-    right: 0;
-    bottom: 26px; /* clears the status bar */
-    width: 340px;
-    max-width: 100vw;
-    z-index: 90;
-    background: var(--bg-1);
-    border-left: 1px solid var(--border);
-    overflow-y: auto;
-    padding: var(--space-4);
     font-size: var(--text-sm);
     line-height: 1.45;
-  }
-  .models-panel[hidden] {
-    display: none;
   }
   .models-panel:focus-visible {
     outline: 3px solid var(--focus);

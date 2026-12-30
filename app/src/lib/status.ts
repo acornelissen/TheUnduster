@@ -111,7 +111,7 @@ export function composeLeft(input: LeftZoneInput): string {
   if (input.brushStatus) {
     parts.push(input.brushStatus);
   }
-  return parts.join("  ");
+  return parts.join(" · ");
 }
 
 /** One message for all the frames a scan could not check. */
@@ -180,5 +180,5 @@ export function composeRight(input: RightZoneInput): string {
     const noun = input.queuedJobCount === 1 ? "job" : "jobs";
     parts.push(`${input.queuedJobCount} ${noun} queued`);
   }
-  return parts.join("  ");
+  return parts.join(" · ");
 }
