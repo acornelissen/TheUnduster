@@ -157,6 +157,24 @@ describe("a single scan's heal nobody looked at", () => {
     expect(backend.callsTo("export_frame")[1].seen).toBe(1);
   });
 
+  it.each(["the save dialog", "the heal"])(
+    "is not written, and that is said, when another scan was opened during %s",
+    async (during) => {
+      await heldScan(1);
+      backend.on(during === "the heal" ? "export_frame" : "plugin:dialog|save", async () => {
+        await fireEvent.click(screen.getByRole("button", { name: "Open scan" }));
+        await settled();
+        return during === "the heal" ? { outcome: "held", rev: 2 } : "/out/one.tif";
+      });
+      const before = backend.callsTo("export_frame").length;
+      await exportScan();
+      // Seen as well as heard.
+      await screen.findAllByText("the scan was closed; nothing exported");
+      expect(backend.callsTo("export_frame")).toHaveLength(before + (during === "the heal" ? 1 : 0));
+      expect(scanPanel()).toBeNull();
+    },
+  );
+
   it("is forgotten with the scan", async () => {
     await heldScan(1);
     await fireEvent.click(screen.getByRole("button", { name: "Open scan" }));

@@ -1241,6 +1241,10 @@
     }
   }
 
+  // Thrown for a scan that another one, or a roll, took the place of. The
+  // operator has picked a file by then, and must not take it for saved.
+  const SCAN_CLOSED = "the scan was closed; nothing exported";
+
   /** Exports the single scan to a file the operator has picked. */
   async function writeScan(dest: string) {
     if (!info) return;
@@ -1254,7 +1258,7 @@
     // these.
     if (key) healInputs[key] = { ...filter, strokeCount: strokes.length };
     if (result.outcome === "held") {
-      if (info?.id !== id) return; // another scan was opened meanwhile
+      if (info?.id !== id) throw SCAN_CLOSED;
       heldScan = { dest, rev: result.rev };
       // Not left to the tiles-revised event, which may be behind this answer.
       tileRevs[id] = latestRevs(tileRevs[id], { ...revs, healed: result.rev });
@@ -1301,7 +1305,9 @@
           : undefined,
       });
       // The answer was about this scan, not about one dropped meanwhile.
-      if (dest && info?.id === id) await writeScan(dest);
+      if (!dest) return;
+      if (info?.id !== id) throw SCAN_CLOSED;
+      await writeScan(dest);
     } catch (e) {
       pushError(String(e));
     } finally {
