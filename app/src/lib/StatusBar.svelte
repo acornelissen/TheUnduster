@@ -7,6 +7,8 @@
     onToggleLog = null,
     queueOpen = false,
     onToggleQueue = null,
+    shortcutsOpen = false,
+    onToggleShortcuts,
   }: {
     left: string;
     activity: string | null;
@@ -15,6 +17,8 @@
     onToggleLog?: (() => void) | null;
     queueOpen?: boolean;
     onToggleQueue?: (() => void) | null;
+    shortcutsOpen?: boolean;
+    onToggleShortcuts: () => void;
   } = $props();
 </script>
 
@@ -56,6 +60,15 @@
         Log
       </button>
     {/if}
+    <button
+      class="btn btn-toggle"
+      title="Keyboard shortcuts (?)"
+      aria-haspopup="dialog"
+      aria-expanded={shortcutsOpen}
+      onclick={onToggleShortcuts}
+    >
+      Shortcuts
+    </button>
   </span>
 </div>
 

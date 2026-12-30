@@ -1,5 +1,10 @@
 <script lang="ts">
-  let { onClose }: { onClose: () => void } = $props();
+  import { panelSections } from "./shortcuts";
+
+  let {
+    keysOnImageOnly = $bindable(),
+    onClose,
+  }: { keysOnImageOnly: boolean; onClose: () => void } = $props();
 
   let body: HTMLDivElement | undefined = $state();
 
@@ -22,7 +27,7 @@
      synthetic click handler. -->
 <button class="backdrop" aria-label="Close shortcuts" onclick={onClose}></button>
 
-<div class="shortcuts-panel" role="dialog" aria-modal="true" aria-label="keyboard shortcuts">
+<div class="shortcuts-panel" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">
   <div class="shortcuts-header">
     <h2>Keyboard shortcuts</h2>
     <button class="close-btn" aria-label="Close" onclick={onClose}>&#215;</button>
@@ -33,51 +38,23 @@
        need an explicit tabindex on it to scroll. It also serves as the
        dialog's initial focus target (see the $effect above). -->
   <div class="shortcuts-body" bind:this={body} tabindex="0">
-    <section>
-      <h3>Viewer</h3>
-      <ul>
-        <li><kbd class="kbd">d</kbd> detect</li>
-        <li><kbd class="kbd">h</kbd> heal</li>
-        <li><kbd class="kbd">space</kbd> before/after (healed)</li>
-        <li><kbd class="kbd">c</kbd> compare wipe (drag divider)</li>
-        <li><kbd class="kbd">m</kbd> overlay</li>
-        <li><kbd class="kbd">z</kbd> / <kbd class="kbd">shift-z</kbd> cycle defects</li>
-        <li><kbd class="kbd">delete</kbd> / <kbd class="kbd">backspace</kbd> remove selected defects</li>
-        <li><kbd class="kbd">r</kbd> select an area (drag, or enter for the view)</li>
-        <li><kbd class="kbd">+</kbd> <kbd class="kbd">-</kbd> zoom</li>
-        <li><kbd class="kbd">0</kbd> fit</li>
-        <li><kbd class="kbd">1</kbd> 100%</li>
-        <li><kbd class="kbd">arrows</kbd> pan</li>
-      </ul>
-    </section>
-    <section>
-      <h3>Brush</h3>
-      <ul>
-        <li><kbd class="kbd">b</kbd> paint</li>
-        <li><kbd class="kbd">e</kbd> erase</li>
-        <li><kbd class="kbd">[</kbd> <kbd class="kbd">]</kbd> size</li>
-        <li><kbd class="kbd">arrows</kbd> nudge (shift: faster)</li>
-        <li><kbd class="kbd">enter</kbd> stamp</li>
-        <li><kbd class="kbd">esc</kbd> exit</li>
-      </ul>
-    </section>
-    <section>
-      <h3>Roll</h3>
-      <ul>
-        <li><kbd class="kbd">,</kbd> <kbd class="kbd">.</kbd> previous/next frame</li>
-        <li><kbd class="kbd">a</kbd> approve</li>
-        <li><kbd class="kbd">shift-a</kbd> unapprove</li>
-      </ul>
-    </section>
-    <section>
-      <h3>Everywhere</h3>
-      <ul>
-        <li><kbd class="kbd">cmd-z</kbd> undo</li>
-        <li><kbd class="kbd">shift-cmd-z</kbd> redo</li>
-        <li><kbd class="kbd">?</kbd> this panel</li>
-        <li><kbd class="kbd">esc</kbd> close panels</li>
-      </ul>
-    </section>
+    {#each panelSections() as { section, lines } (section)}
+      <section>
+        <h3>{section}</h3>
+        <ul>
+          {#each lines as { keys, text } (text)}
+            <li>
+              {#each keys as key (key)}<kbd class="kbd">{key}</kbd>{" "}{/each}{text}
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {/each}
+    <label class="setting">
+      <input type="checkbox" bind:checked={keysOnImageOnly} />
+      Use single letters, digits and signs only while the image has the focus. Helps with speech
+      input.
+    </label>
   </div>
 </div>
 
@@ -173,6 +150,14 @@
     gap: var(--space-2);
     font-size: var(--text-sm);
     color: var(--text-1);
+  }
+  .setting {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-height: 24px;
+    font-size: var(--text-sm);
   }
   .kbd {
     background: var(--bg-2);

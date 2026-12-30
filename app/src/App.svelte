@@ -45,6 +45,13 @@
   } from "./lib/model";
   import { ThresholdSaver } from "./lib/threshold";
   import { latestRevs, type TileRevs } from "./lib/tilerevs";
+  import {
+    findShortcut,
+    isSingleCharacter,
+    keepsKey,
+    type AppAction,
+    type ViewerAction,
+  } from "./lib/shortcuts";
   import { undoStroke, redoStroke, type StrokeData } from "./lib/brush";
   import {
     composeActivity,
@@ -84,6 +91,11 @@
   let logOpen = $state(false);
   let queueOpen = $state(false);
   let shortcutsOpen = $state(false);
+  // For speech input, which can set off single letters by accident. A setting
+  // of this machine, not of a roll.
+  const KEYS_ON_IMAGE_ONLY = "keys-on-image-only";
+  let keysOnImageOnly = $state(localStorage.getItem(KEYS_ON_IMAGE_ONLY) === "true");
+  $effect(() => localStorage.setItem(KEYS_ON_IMAGE_ONLY, String(keysOnImageOnly)));
 
   // The last queue_snapshot response, raw (unfiltered). Refreshed when the
   // queue panel opens and on every job event while it stays open; filtered
@@ -1719,92 +1731,59 @@
     }
   }
 
-  function isTypingTarget(target: EventTarget | null): boolean {
-    if (!(target instanceof HTMLElement)) return false;
-    const tag = target.tagName;
-    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+  function undoOrRedo(change: typeof undoStroke) {
+    // Undo during a frame switch is ambiguous -- `strokeKey()` already
+    // points at the new (not-yet-displayed) frame while the operator is
+    // still looking at the old one. Dropping the keypress is predictable;
+    // the operator can repeat it once the switch lands.
+    if (activating) return;
+    const key = strokeKey();
+    if (!key) return;
+    const before = strokeStore[key] ?? { strokes: [], redo: [] };
+    const result = change(before.strokes, before.redo);
+    // The same arrays come back when there is nothing to undo or redo; skip
+    // the no-op persist then.
+    if (result.strokes === before.strokes && result.redo === before.redo) return;
+    onStrokesChange(result.strokes, result.redo);
   }
 
+  /** Escape: one press ends one thing, the topmost first. */
+  function leave() {
+    if (shortcutsOpen) shortcutsOpen = false;
+    else if (viewer?.leave()) return;
+    else if (queueOpen) queueOpen = false;
+    else logOpen = false;
+  }
+
+  const appActions: Record<AppAction, () => void> = {
+    detect: () => void requestDetect(),
+    heal: () => void requestHeal(),
+    previousFrame: () => stepFrame(-1),
+    nextFrame: () => stepFrame(1),
+    approve: approveCurrent,
+    unapprove: unapproveCurrent,
+    undo: () => undoOrRedo(undoStroke),
+    redo: () => undoOrRedo(redoStroke),
+    help: toggleShortcuts,
+    leave,
+  };
+
+  /** On the window, so that shortcuts work wherever the focus is. A control
+   * that uses a key itself has either handled it by now or keeps it. */
   function onWindowKey(e: KeyboardEvent) {
-    // Undo/redo must work regardless of which element has focus (the canvas
-    // owns its own keydown handler, but the operator may be tabbed to a
-    // button or the sensitivity slider when they reach for cmd-z), so this
-    // check runs before the typing-target guard below and before the `roll`
-    // gate that the roll-navigation keys need.
-    if (e.metaKey && (e.key === "z" || e.key === "Z")) {
-      if (isTypingTarget(e.target)) return;
-      // Undo during a frame switch is ambiguous -- `strokeKey()` already
-      // points at the new (not-yet-displayed) frame while the operator is
-      // still looking at the old one. Dropping the keypress is predictable;
-      // the operator can repeat it once the switch lands.
-      if (activating) return;
-      const key = strokeKey();
-      if (!key) return;
-      e.preventDefault();
-      const before = strokeStore[key] ?? { strokes: [], redo: [] };
-      const result = e.shiftKey
-        ? redoStroke(before.strokes, before.redo)
-        : undoStroke(before.strokes, before.redo);
-      // undoStroke/redoStroke return the same array references when there is
-      // nothing to undo/redo; skip the no-op persist/store update in that case.
-      if (result.strokes === before.strokes && result.redo === before.redo) return;
-      onStrokesChange(result.strokes, result.redo);
-      return;
-    }
-    // `?` toggles the shortcuts overlay -- shifted on most layouts already,
-    // so this matches the produced character rather than also requiring
-    // e.shiftKey (which would miss layouts where `?` isn't shift-2/-slash).
-    // isTypingTarget still guards: typing a literal `?` in a text field must
-    // not pop the panel open. defaultPrevented mirrors the Escape branch: a
-    // keypress an earlier handler already consumed should do one thing.
-    if (e.key === "?" && !isTypingTarget(e.target) && !e.defaultPrevented) {
-      e.preventDefault();
-      toggleShortcuts();
-      return;
-    }
-    // Escape closes whichever panel is open -- but only when one is, and
-    // never when the brush already consumed the keypress (the Viewer's
-    // canvas-scoped handler runs before this window handler bubbles and
-    // calls preventDefault to turn the brush off; one Escape should do one
-    // thing). Shortcuts first (it's a modal sitting above everything else),
-    // then queue, then log -- the toggles make all three mutually exclusive,
-    // but belt-and-braces keeps the order defined.
-    if (e.key === "Escape" && (shortcutsOpen || queueOpen || logOpen) && !e.defaultPrevented) {
-      e.preventDefault();
-      if (shortcutsOpen) {
-        shortcutsOpen = false;
-      } else if (queueOpen) {
-        queueOpen = false;
-      } else {
-        logOpen = false;
-      }
-      return;
-    }
-    if (!roll) return;
-    // Roll navigation keys must not fire while the operator is typing in a
-    // form control (e.g. the sensitivity slider has focus via keyboard, or
-    // any future text input) -- "," "." and "a" are ordinary characters.
-    if (isTypingTarget(e.target)) return;
-    // Only handle roll-navigation keys; everything else (arrows, d/m/z/Z)
-    // stays owned by the canvas via its own onkeydown so focus there keeps
-    // working exactly as in single-image mode.
-    if (e.key === ",") {
-      e.preventDefault();
-      stepFrame(-1);
-    } else if (e.key === ".") {
-      e.preventDefault();
-      stepFrame(1);
-    } else if (e.key === "a" || e.key === "A") {
-      e.preventDefault();
-      // shift-a un-approves in place; plain a keeps its existing
-      // approve-and-advance behavior (including on an already-approved
-      // frame, where it just advances to the next unapproved one).
-      if (e.shiftKey) {
-        unapproveCurrent();
-      } else {
-        approveCurrent();
-      }
-    }
+    if (e.defaultPrevented || e.isComposing || keepsKey(e.target, e.key)) return;
+    const shortcut = findShortcut(e, {
+      drag: viewer?.dragMode() ?? null,
+      roll: roll !== null,
+    });
+    if (!shortcut) return;
+    const { action } = shortcut;
+    if (shortcutsOpen && action !== "help" && action !== "leave") return;
+    const onImage = e.target instanceof HTMLCanvasElement;
+    if (keysOnImageOnly && !onImage && isSingleCharacter(shortcut)) return;
+    e.preventDefault();
+    if (action in appActions) appActions[action as AppAction]();
+    else viewer?.perform(action as ViewerAction, e.shiftKey);
   }
 </script>
 
@@ -1980,8 +1959,6 @@
         {overlay}
         {detected}
         {revs}
-        onRequestDetect={requestDetect}
-        onRequestHeal={requestHeal}
         bboxes={roll ? roll.frames[displayedIndex].bboxes : null}
         strokes={currentStrokes()}
         redoStrokes={currentRedoStrokes()}
@@ -2067,6 +2044,8 @@
       onToggleLog={toggleLog}
       {queueOpen}
       onToggleQueue={toggleQueue}
+      {shortcutsOpen}
+      onToggleShortcuts={toggleShortcuts}
     />
   {/if}
 </div>
@@ -2084,7 +2063,7 @@
   onCancelAll={cancelAllQueueJobs}
 />
 {#if shortcutsOpen}
-  <ShortcutsPanel onClose={() => (shortcutsOpen = false)} />
+  <ShortcutsPanel bind:keysOnImageOnly onClose={() => (shortcutsOpen = false)} />
 {/if}
 
 <style>

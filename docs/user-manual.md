@@ -104,7 +104,7 @@ If you approve more frames later, click "Export approved" again — it exports t
 
 ## Keyboard shortcuts
 
-Press `?` at any time to open the in-app shortcuts panel. It's the authoritative list; here it is in full.
+Press `?`, or click "Shortcuts" in the status bar, for this list inside the app. The keys work wherever you last clicked. Only a control that uses a key itself keeps it: the arrow keys move a slider you're on, and `space` presses a button.
 
 **Viewer**
 
@@ -112,16 +112,17 @@ Press `?` at any time to open the in-app shortcuts panel. It's the authoritative
 | --- | --- |
 | `d` | Detect |
 | `h` | Heal |
-| `space` | Before/after (healed) |
-| `m` | Toggle overlay |
-| `z` / `shift-z` | Cycle through defects |
-| `delete` / `backspace` | Remove the selected defect, or all in the selected area |
-| `r` | Select an area: drag, or `enter` for what is in view |
-| shift-drag | Select an area right away |
-| `+` / `-` | Zoom in/out |
-| `0` | Fit to window |
-| `1` | 100% zoom |
-| arrows | Pan |
+| `space` | Before and after healing |
+| `c` | Compare side by side |
+| `m` | Show or hide the marks |
+| `z` `shift-z` | Next or previous mark |
+| `r` | Select an area by dragging (or shift-drag) |
+| `enter` | Select all in view, while selecting an area |
+| `delete` `backspace` | Remove the selected marks |
+| `+` `-` | Zoom in or out |
+| `0` | Fit the window |
+| `1` | Actual size |
+| `arrows` | Move the image |
 
 **Brush**
 
@@ -129,17 +130,15 @@ Press `?` at any time to open the in-app shortcuts panel. It's the authoritative
 | --- | --- |
 | `b` | Paint |
 | `e` | Erase |
-| `[` / `]` | Brush size |
-| arrows | Nudge brush (hold shift for faster) |
-| `enter` | Stamp a single dot |
-| `esc` | Exit brush mode |
+| `[` `]` | Smaller or larger brush |
+| `enter` | Stamp one dot |
 
 **Roll**
 
 | Key | Action |
 | --- | --- |
-| `,` / `.` | Previous/next frame |
-| `a` | Approve the current frame |
+| `,` `.` | Previous or next frame |
+| `a` | Approve |
 | `shift-a` | Unapprove |
 
 **Everywhere**
@@ -148,8 +147,12 @@ Press `?` at any time to open the in-app shortcuts panel. It's the authoritative
 | --- | --- |
 | `cmd-z` | Undo |
 | `shift-cmd-z` | Redo |
-| `?` | Open this shortcuts panel |
-| `esc` | Close open panels |
+| `?` | Show or hide this list |
+| `esc` | Put the tool away, or close a panel |
+
+With shift held, the arrow keys move the brush faster.
+
+If you use speech input, single letters can set off shortcuts by accident. Turn on the setting at the bottom of the shortcuts list, and letters, digits and signs only work while the image has the focus.
 
 ## Tips
 

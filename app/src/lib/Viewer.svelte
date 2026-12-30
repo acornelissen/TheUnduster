@@ -17,6 +17,7 @@
     type StrokeData,
   } from "./brush";
   import { watchPixelRatio } from "./pixelratio";
+  import type { DragMode, ViewerAction } from "./shortcuts";
   import { eraseBoxes, isInside, nextCurrentAfterRemoval, withoutErased } from "./detections";
 
   interface Overlay extends MarkFilter {
@@ -28,8 +29,6 @@
     overlay,
     detected,
     revs,
-    onRequestDetect,
-    onRequestHeal,
     bboxes = null,
     strokes = [],
     redoStrokes = [],
@@ -42,8 +41,6 @@
     overlay: Overlay;
     detected: boolean;
     revs: TileRevs;
-    onRequestDetect: () => void;
-    onRequestHeal: () => void;
     bboxes?: Bbox[] | null;
     strokes?: StrokeData[];
     redoStrokes?: StrokeData[];
@@ -407,8 +404,10 @@
 
   function toggleRegionMode() {
     regionMode = !regionMode;
-    if (regionMode) brushMode = "off";
-    else region = null;
+    if (regionMode) {
+      brushMode = "off";
+      wipeActive = false;
+    } else region = null;
     requestFrame();
   }
 
@@ -743,112 +742,79 @@
     requestFrame();
   }
 
-  function onKey(e: KeyboardEvent) {
-    if (e.key === "d") {
-      e.preventDefault();
-      onRequestDetect();
-      return;
-    } else if (e.key === "m") {
-      e.preventDefault();
-      toggleOverlay();
-      return;
-    // Plain z/Z only: with cmd/ctrl held this must fall through untouched so
-    // the event bubbles to App's window-level undo/redo handler instead of
-    // cycling detections and undoing a stroke on the same keypress.
-    } else if ((e.key === "z" || e.key === "Z") && !e.metaKey && !e.ctrlKey) {
-      e.preventDefault();
-      cycleDetection(e.key === "z" ? 1 : -1);
-      return;
-    // Never while brushing: Delete has no meaning there, but removing marks
-    // out from under an in-progress stroke would surprise the operator more
-    // than doing nothing.
-    } else if ((e.key === "Delete" || e.key === "Backspace") && removable.length > 0 && brushMode === "off") {
-      e.preventDefault();
-      removeSelected();
-      return;
-    } else if (e.key === "r") {
-      e.preventDefault();
-      toggleRegionMode();
-      return;
-    } else if (e.key === "Enter" && regionMode) {
-      e.preventDefault();
-      selectView();
-      return;
-    } else if (e.key === "Escape" && region) {
-      e.preventDefault();
-      region = null;
-      requestFrame();
-      return;
-    } else if (e.key === "Escape" && regionMode) {
-      e.preventDefault();
-      toggleRegionMode();
-      return;
-    } else if (e.key === "h") {
-      e.preventDefault();
-      onRequestHeal();
-      return;
-    } else if (e.key === " ") {
-      if (healedAvailable) {
-        e.preventDefault();
-        if (wipeActive) {
-          // Space is the wholesale toggle; leaving the wipe first keeps the
-          // two compare modes from stacking confusingly.
-          wipeActive = false;
-          showHealed = false;
-        } else {
-          showHealed = !showHealed;
-        }
-        requestFrame();
-      }
-      return;
-    } else if (e.key === "c") {
-      if (healedAvailable) {
-        e.preventDefault();
-        toggleWipe();
-      }
-      return;
-    } else if (e.key === "b" || e.key === "e") {
-      e.preventDefault();
-      toggleBrush(e.key === "b" ? "paint" : "erase");
-      return;
-    } else if (e.key === "Escape" && brushMode !== "off") {
-      e.preventDefault();
-      brushMode = "off";
-      requestFrame();
-      return;
-    } else if ((e.key === "[" || e.key === "]") && brushMode !== "off") {
-      e.preventDefault();
-      brushRadius = stepRadius(brushRadius, e.key === "]" ? 1 : -1);
-      requestFrame();
-      return;
-    } else if (brushMode !== "off" && e.key.startsWith("Arrow")) {
-      e.preventDefault();
-      const step = (e.shiftKey ? 64 : 16) / zoom;
-      if (e.key === "ArrowLeft") cursorX -= step;
-      else if (e.key === "ArrowRight") cursorX += step;
-      else if (e.key === "ArrowUp") cursorY -= step;
-      else if (e.key === "ArrowDown") cursorY += step;
-      requestFrame();
-      return;
-    } else if (brushMode !== "off" && e.key === "Enter") {
-      e.preventDefault();
-      commitStroke([[cursorX, cursorY]]);
-      return;
-    }
-    const pan = 64 / zoom;
-    if (e.key === "ArrowLeft") centerX -= pan;
-    else if (e.key === "ArrowRight") centerX += pan;
-    else if (e.key === "ArrowUp") centerY -= pan;
-    else if (e.key === "ArrowDown") centerY += pan;
-    else if (e.key === "+" || e.key === "=") zoomAt(1.25, canvas.width / 2, canvas.height / 2);
-    else if (e.key === "-") zoomAt(1 / 1.25, canvas.width / 2, canvas.height / 2);
-    else if (e.key === "0") {
-      zoomFit();
-    } else if (e.key === "1") zoomActual();
-    else return;
-    e.preventDefault();
-    clampCenter();
+  /** What a drag on the image does now; some keys go by it. */
+  export function dragMode(): DragMode {
+    if (brushMode !== "off") return "brush";
+    return regionMode || region ? "area" : "pan";
+  }
+
+  /** Ends what the operator is in the middle of; false when that is nothing. */
+  export function leave(): boolean {
+    if (dragMode() === "pan") return false;
+    // The area goes first and its mode next, so one press undoes one thing.
+    if (brushMode !== "off") brushMode = "off";
+    else if (region) region = null;
+    else regionMode = false;
     requestFrame();
+    return true;
+  }
+
+  function toggleHealed() {
+    if (!healedAvailable) return;
+    // From the wipe, back to the scan: the two ways to compare don't stack.
+    showHealed = !wipeActive && !showHealed;
+    wipeActive = false;
+    requestFrame();
+  }
+
+  /** Moves the image, or the brush while there is one. */
+  function move(dx: number, dy: number, fast: boolean) {
+    if (brushMode !== "off") {
+      const step = (fast ? 64 : 16) / zoom;
+      cursorX += dx * step;
+      cursorY += dy * step;
+    } else {
+      centerX += (dx * 64) / zoom;
+      centerY += (dy * 64) / zoom;
+      clampCenter();
+    }
+    requestFrame();
+  }
+
+  function resizeBrush(direction: 1 | -1) {
+    brushRadius = stepRadius(brushRadius, direction);
+    requestFrame();
+  }
+
+  const actions: Record<ViewerAction, (fast: boolean) => void> = {
+    toggleHealed,
+    toggleWipe,
+    toggleOverlay,
+    nextMark: () => cycleDetection(1),
+    previousMark: () => cycleDetection(-1),
+    // Not while brushing: marks vanishing under a stroke would surprise more
+    // than nothing happening.
+    removeMarks: () => brushMode === "off" && removeSelected(),
+    selectArea: toggleRegionMode,
+    selectView,
+    zoomIn,
+    zoomOut,
+    zoomFit,
+    zoomActual,
+    panLeft: (fast) => move(-1, 0, fast),
+    panRight: (fast) => move(1, 0, fast),
+    panUp: (fast) => move(0, -1, fast),
+    panDown: (fast) => move(0, 1, fast),
+    paint: () => toggleBrush("paint"),
+    erase: () => toggleBrush("erase"),
+    brushSmaller: () => resizeBrush(-1),
+    brushLarger: () => resizeBrush(1),
+    stamp: () => commitStroke([[cursorX, cursorY]]),
+  };
+
+  /** Runs a shortcut; see shortcuts.ts. `fast` is shift held down. */
+  export function perform(action: ViewerAction, fast: boolean) {
+    actions[action](fast);
   }
 
   let glError: string | null = $state(null);
@@ -883,8 +849,8 @@
     // behind `{#if info}`), so mount time is exactly the null->set
     // transition of a fresh open or roll swap -- never a frame-to-frame
     // navigation within an already-open roll, since those reuse this same
-    // persistent instance. Focus here, once, so d/h/space/arrows/+/-/0/1
-    // work immediately without an initial click.
+    // persistent instance. Focus here, once, so that the keyboard starts at
+    // the image.
     canvas.focus();
     rafId = requestAnimationFrame(frame);
     return () => {
@@ -914,7 +880,7 @@
   <canvas
     bind:this={canvas}
     role="application"
-    aria-label="Scan viewer: arrows pan, plus and minus zoom, 0 fits, 1 is 100%, d detects, m toggles overlay, z and shift-z cycle defects, r selects an area, delete or backspace removes the selected defect or all in the area, h heals, space toggles before and after, c toggles the wipe compare and its divider drags, b paints, e erases, bracket keys size the brush, arrows nudge it and enter stamps while brushing, cmd-z undoes, escape exits, shift-cmd-z redoes"
+    aria-label="Scan. Press question mark for the keyboard shortcuts."
     tabindex="0"
     class={{
       brushing: brushMode !== "off" && !showHealed,
@@ -982,7 +948,6 @@
       livePoints = [];
     }}
     onpointermove={onPointerMove}
-    onkeydown={onKey}
   ></canvas>
   {#if !glError}
     <div class="palette tool-palette">
