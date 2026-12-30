@@ -946,11 +946,10 @@ impl RollState {
         Ok(frame.ok_or_else(|| format!("no frame {index}"))?.filter())
     }
 
-    /// Sets a frame's threshold and smallest mark together with the recomputed component count
-    /// and boxes, in one sidecar write. The sole setter for a frame's
-    /// threshold: the operator's sensitivity slider only has fresh
-    /// counts/bboxes to offer when the frame's image is registry-resident
-    /// with probabilities
+    /// Sets a frame's threshold and smallest mark together with the recomputed
+    /// component count and boxes, in one sidecar write. The sole setter for a
+    /// frame's threshold: the operator's sliders only have fresh counts/bboxes
+    /// to offer when the frame's image is registry-resident with probabilities
     /// (`set_frame_threshold` resolves that and passes `None` otherwise) --
     /// writing threshold there too keeps this a single seam instead of a
     /// second call racing the first.

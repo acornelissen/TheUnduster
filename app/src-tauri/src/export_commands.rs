@@ -18,10 +18,10 @@ pub(crate) struct SingleExport {
     rehealed: bool,
 }
 
-/// Exports the single open image. `threshold`, `min_area` and
-/// `strokes` are its current inputs, which only the frontend holds in single-image mode; a resident
-/// heal made from anything else is replaced by a fresh one, the same rule
-/// the roll's Export job follows.
+/// Exports the single open image. `threshold`, `min_area` and `strokes` are
+/// its current inputs, which only the frontend holds in single-image mode; a
+/// resident heal made from anything else is replaced by a fresh one, the same
+/// rule the roll's Export job follows.
 #[tauri::command]
 pub(crate) async fn export_frame(
     app: tauri::AppHandle,

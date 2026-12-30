@@ -21,7 +21,7 @@ Snapshot for a fresh Claude Code session. Updated 2026-07-12 (cancellation + bac
 No P1 open. Everything doable without Albert's input or the trained model has been swept. Albert's decisions from 2026-07-12 are recorded on the beads: 4wj ships download-on-first-run with auto colour/bw variant selection (blocked on the trained model); vem shipped (Reset/Delete roll data menu items); fuj shipped (wipe compare); obr closed (superseded by CoreML + 1jc cancellation). What remains:
 
 - **Blocked on the trained model**: 4wj (release detector: reuse the model-download infra for a second model, auto-variant from the scan), 3uz (CoreML-vs-CPU benchmark), jb2 (IR channel).
-- **Deferred pending a decision to invest**: rcb — its PURE state-machine decisions are now extracted and tested (lib/jobstate.ts, lib/heal.ts, healingEngineFor in status.ts); the remaining async-sequencing items (activation guard, loader clearing, mode-switch, ring gating) need a component harness (happy-dom + @testing-library/svelte + mocked @tauri-apps/api). Deferred 2026-07-12 — see the bead note.
+- **Deferred pending a decision to invest**: rcb — its PURE state-machine decisions are now extracted and tested (lib/jobstate.ts, lib/heal.ts, healingEngineFor in status.ts); the remaining async-sequencing items (activation guard, loader clearing, mode-switch, ring gating) needed a component harness, which exists now: `app/src/*.test.ts` run the real App.svelte in jsdom against the fake backend in `app/src/test/backend.ts`. Deferred 2026-07-12 — see the bead note.
 - **Needs the running app / hardware**: jn3 (profile the tile protocol under pan/zoom), fag (Windows port).
 
 ## How work is done here (match this)
@@ -61,6 +61,9 @@ No P1 open. Everything doable without Albert's input or the trained model has be
 - **An export never writes a heal nobody has seen.** `Frame::seen_heal` is the digest of the last heal the operator had on screen (the viewer reports id and revision, the backend takes the digest from the registry) or accepted with "Export anyway". `RollState::hold_unless_seen` decides after the heal, by digest and not by `Origin`: a batch heal is cached and still unseen. The digest of the last export counts as seen, so rolls from before this keep working.
 - **A mark filter is shared by display and heal.** `MarkFilter` (sensitivity and smallest mark) goes through `images::marked_pixels` for both, so what has no circle does not heal. It is part of the heal digest; a smallest mark of 0 or 1 is left out of it, which keeps the heals made before it existed.
 - **A removed mark is an erase stroke, nothing else.** The viewer hides marks that a stroke covers completely (`detections.ts`), so undo, the sidecar and the heal can not disagree about them. Do not keep a second list.
+- **`app/src/lib/ipc.ts` is the only place that calls `invoke` or `listen`.** Its test compares names and arguments with the Rust source.
+- **Shortcuts are rows in `app/src/lib/shortcuts.ts`.** The window handler, the shortcuts panel and the tables in the manual all follow it; a test compares the manual. The keys work wherever the focus is, so a new control that uses a key itself must call `preventDefault` or be known to `keepsKey`.
+- **Colours are tokens in `app.css`, checked by `contrast.test.ts`.** A new pair of text and background goes in that test.
 - **There is one heal path.** The single-image heal, the Heal job and the Export job all call `heal_pipeline::ensure_healed`, and badges and the export skip check use the same digest (`Models::current_digest`). Do not add a second copy of the order or the recipe. Registry probabilities remember the detector that made them, and count only while that one is loaded.
 - **No detector is a normal state; a broken one is a fault.** With none installed, a frame heals from its painted strokes alone and a frame with none (erasing marks nothing) gets one message. A detector that failed to load is an error on every frame (`Models::detector_problem`), because healing only the strokes would pass for a complete heal.
 - **A stored defect count belongs to one detector and one source file.** `Frame::counted_from` in the sidecar names them (and the detection code's version), and `RollState::scan_plan` compares it with the current ones, so a new detector or an overwritten scan is counted again when the roll opens. The `.probs` header alone cannot tell: a heal or export that has to detect rewrites that file without counting.
@@ -81,7 +84,7 @@ No P1 open. Everything doable without Albert's input or the trained model has be
 
 - **P1**: none open.
 - **P2**: 4wj (release detector — decisions made, blocked on the model), 3uz (CoreML-vs-CPU benchmark — blocked on the model).
-- **P3**: rcb (deferred — pure decisions tested, harness pending; see above), jn3 (tile-protocol profiling), fag (Windows port), jb2 (IR channel).
+- **P3**: rcb (deferred — pure decisions tested, component harness in place; see above), jn3 (tile-protocol profiling), fag (Windows port), jb2 (IR channel).
 - Closed in the 07-11/12 sweep: 1jc, np6, 36w, jhk, ckv, 80i, cm2, u98, sol, 02y, dm2, csb, vd5, vem, fuj, obr, 1cy, 2vf.
 
 ## The critical path
