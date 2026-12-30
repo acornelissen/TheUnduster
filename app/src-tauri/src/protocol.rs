@@ -326,4 +326,93 @@ mod tests {
             404
         );
     }
+
+    /// Resident memory of this process in MB, as the system sees it.
+    fn resident_mb() -> i64 {
+        let ps = std::process::Command::new("ps")
+            .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+            .output()
+            .unwrap();
+        let kb = String::from_utf8(ps.stdout).unwrap();
+        kb.trim().parse::<i64>().unwrap() / 1024
+    }
+
+    fn millis(since: std::time::Instant) -> f64 {
+        since.elapsed().as_secs_f64() * 1000.0
+    }
+
+    /// Prints what a frame costs in time and memory; asserts nothing.
+    /// cargo test --release -p unduster-app measure_frame_cost -- --ignored --nocapture
+    #[test]
+    #[ignore = "a measurement: slow, and needs about 4 GB"]
+    fn measure_frame_cost() {
+        use std::sync::Arc;
+        use std::time::Instant;
+        for (width, height) in [(6000u32, 4000u32), (12240, 8160)] {
+            let pixels = width as usize * height as usize;
+            println!("{width}x{height} RGB16, {} MP", pixels / 1_000_000);
+            let start_mb = resident_mb();
+            let data = (0..pixels * 3)
+                .map(|i| (i.wrapping_mul(2654435761) >> 7) as u16)
+                .collect();
+            let image = Arc::new(fd_io::ImageBuf {
+                width,
+                height,
+                channels: 3,
+                data: fd_io::PixelData::U16(data),
+                icc: None,
+                exif: None,
+            });
+            for _ in 0..3 {
+                let t = Instant::now();
+                std::hint::black_box(Images::pyramid_stage(&image));
+                println!("  pyramid build        {:8.1} ms", millis(t));
+            }
+            let mut images = Images::default();
+            let id = images
+                .insert(crate::images::Prepared {
+                    pyramid: Images::pyramid_stage(&image),
+                    image: image.clone(),
+                    stamp: None,
+                    source: "scan.tif".into(),
+                })
+                .id;
+            let report = |images: &Images, what: &str| {
+                println!(
+                    "  {what:20} {:5} MB counted, {:5} MB resident",
+                    images.retained_bytes(id).unwrap() / (1024 * 1024),
+                    resident_mb() - start_mb
+                );
+            };
+            report(&images, "opened");
+            let t = Instant::now();
+            assert!(images.set_probs(id, (0..pixels).map(|i| (i % 251) as u8).collect()));
+            println!("  probabilities stored {:8.1} ms", millis(t));
+            report(&images, "detected");
+            let healed = Arc::new((*image).clone());
+            let pyramid = fd_tiles::Pyramid::build(&healed);
+            assert!(images.set_healed(id, healed, pyramid, Arc::new(vec![true; pixels]), None));
+            report(&images, "healed");
+
+            let images = Mutex::new(images);
+            let roll = Mutex::new(None);
+            let mut times = Vec::new();
+            for ty in 0..height.div_ceil(512) {
+                for tx in 0..width.div_ceil(512) {
+                    let t = Instant::now();
+                    let tile = tile_response(&images, &roll, &format!("/{id}/0/{tx}/{ty}"));
+                    times.push(millis(t));
+                    assert_eq!(tile.status(), 200);
+                }
+            }
+            times.sort_by(f64::total_cmp);
+            println!(
+                "  {} tiles: median {:.3} ms, 95% {:.3} ms, all {:.1} ms",
+                times.len(),
+                times[times.len() / 2],
+                times[times.len() * 95 / 100],
+                times.iter().sum::<f64>()
+            );
+        }
+    }
 }
