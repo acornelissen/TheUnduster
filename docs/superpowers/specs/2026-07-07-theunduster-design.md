@@ -60,8 +60,8 @@ Three sub-projects, each with its own implementation plan:
   it learns grain is not dust). Auto-selected by image stats, user override.
 - Exports ONNX. Includes the benchmark harness: a hand-labelled test roll
   (colour and B&W) scored for precision/recall per defect type, with
-  Retouch4me output on the same roll as the bar. Runs in CI; regressions
-  don't ship.
+  Retouch4me output on the same roll as the bar. Not yet built and not
+  part of CI; regressions block release.
 
 ### 2. Core engine (Rust workspace, no UI dependency)
 
@@ -99,7 +99,8 @@ backup. A corrupt sidecar costs a review session, never a scan.
 
 ## UI and the smoothness contract
 
-Perceived smoothness is a requirement with budgets, enforced in CI:
+Perceived smoothness is a requirement with budgets. CI does not measure them
+yet; they are checked by hand until a frame-time capture job exists:
 
 | Interaction | Budget |
 |---|---|
@@ -156,15 +157,18 @@ original files.
 
 TDD throughout.
 
+- **CI:** GitHub Actions runs rustfmt, clippy and tests (macOS arm64),
+  frontend check, tests, build and audit, training tests, and cargo-deny.
+  Fixture models only; no model downloads.
 - **Engine:** unit tests per crate. Golden-image round-trip tests over a
   curated corpus of real scanner output (Epson Scan, VueScan, SilverFast,
   Noritsu; 8/16-bit; assorted ICC profiles). Property test for the
   bit-exactness guarantee: heal with mask M, assert all pixels outside M
   identical.
-- **Model:** the benchmark harness is CI. Precision/recall per defect type
-  on the labelled test roll; regressions block release.
-- **Performance:** automated pan/zoom frame-time capture on the largest
-  corpus image; budget violations fail CI.
+- **Model:** the benchmark harness is not built yet and not in CI. Precision/recall
+  per defect type on the labelled test roll; regressions block release.
+- **Performance:** pan/zoom frame-time capture on the largest corpus image
+  against the budgets above. Planned; not automated and not part of CI.
 - **App:** Tauri command integration tests; end-to-end keyboard-flow test
   (import → review → heal → export) on a mini-roll.
 

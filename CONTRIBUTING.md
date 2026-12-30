@@ -38,7 +38,8 @@ See the [README](README.md) for the full repository layout and build commands.
 
 ## Before you open a pull request
 
-Run the same checks CI would have run, per area you touched:
+CI (`.github/workflows/ci.yml`) runs these checks on every pull request. Run
+them yourself first, per area you touched:
 
 ```bash
 # Rust workspace (from the repo root)
@@ -53,6 +54,10 @@ npm run check
 # Training (from training/)
 uv run pytest
 ```
+
+CI also runs `npm audit --omit=dev` and `cargo deny check` (licences,
+advisories, sources; see `deny.toml`). CI does not measure performance or
+detector quality: there is no benchmark or frame-time budget job yet.
 
 Guidelines:
 
