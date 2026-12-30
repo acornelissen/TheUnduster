@@ -1432,6 +1432,22 @@ mod state_tests {
     }
 
     #[test]
+    fn a_threshold_applies_even_when_the_sidecar_cannot_be_saved() {
+        // Heal and export jobs still run after a failed save (a roll on a
+        // read-only drive), and they must run at the value on screen.
+        let dir = tempfile::tempdir().unwrap();
+        touch(dir.path(), "a.png");
+        let state = RollState::default();
+        state.open(dir.path()).unwrap();
+        std::fs::write(sidecar_dir(dir.path()), b"in the way").unwrap();
+        assert!(state
+            .set_threshold_and_components(state.generation(), 0, 0.8, None, None)
+            .is_err());
+        let (_, frames) = state.frames_meta_snapshot().unwrap();
+        assert_eq!(frames[0].1, 0.8);
+    }
+
+    #[test]
     fn source_paths_lists_every_scan_and_rejects_a_stale_generation() {
         let dir = tempfile::tempdir().unwrap();
         let state = opened_state(dir.path(), 2);

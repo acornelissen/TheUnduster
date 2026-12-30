@@ -1072,6 +1072,7 @@
     const generation = rollGeneration;
     const dir = await open({ directory: true });
     if (typeof dir !== "string") return;
+    await thresholdsSent();
     try {
       const summary = await enqueueExport(
         dir,
@@ -1097,7 +1098,9 @@
   }
 
   async function healApproved() {
-    if (!roll) return;
+    const generation = rollGeneration;
+    await thresholdsSent();
+    if (!roll || generation !== rollGeneration) return;
     // Back of queue (front: false) for every approved frame, in frame order,
     // so this never jumps ahead of a job the operator already queued
     // in-viewer via d/h.
@@ -1449,6 +1452,15 @@
     probeHealedCached(index);
   });
 
+  /** Heal and export jobs run at the threshold the backend holds, so whoever
+   * queues one waits here for the value on screen to get there. Never fails:
+   * the backend applies a threshold before it saves the sidecar, so an error
+   * (already reported) means "gone after a restart", not "job runs at the old
+   * value". Stopping on it would make a roll on a read-only drive unhealable. */
+  async function thresholdsSent(): Promise<void> {
+    await thresholds.flush().catch(() => {});
+  }
+
   function onThresholdInput() {
     if (!roll || rollGeneration === null) return;
     const threshold = overlay.threshold;
@@ -1517,16 +1529,11 @@
       // dispatch; see task-3-report.md for the deviation from the brief's
       // enqueue-detect-then-heal dance.
       //
-      // The job heals at the persisted threshold, so the one on screen has
-      // to be written first. Frame and roll are read before that wait: the
-      // operator can step on or swap rolls during it.
+      // Frame and roll are read before the wait: the operator can step on or
+      // swap rolls during it.
       const index = currentIndex;
       const generation = rollGeneration;
-      try {
-        await thresholds.flush();
-      } catch {
-        return; // already reported; healing at an older threshold would be wrong
-      }
+      await thresholdsSent();
       if (generation !== rollGeneration) return;
       try {
         await invoke("enqueue_job", { kind: "heal", index, front: true });
