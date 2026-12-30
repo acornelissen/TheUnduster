@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { ipc } from "./ipc";
 import ipcSource from "./ipc.ts?raw";
+import buildRs from "../../src-tauri/build.rs?raw";
+import capability from "../../src-tauri/capabilities/default.json";
 
 const invoked = vi.hoisted(() => [] as { cmd: string; args: string[] }[]);
 vi.mock("@tauri-apps/api/core", () => ({
@@ -66,6 +68,25 @@ describe("ipc", () => {
 
   it.each(invoked)("$cmd gets the arguments its Rust function takes", ({ cmd, args }) => {
     expect(args).toEqual(rustArguments(cmd));
+  });
+
+  // A command left out of either file compiles, and fails when it is called.
+  it("may call every registered command, and nothing it does not use", () => {
+    const manifest = buildRs.match(/COMMANDS: &\[&str\] = &\[([^\]]*)\]/)![1];
+    const listed = [...manifest.matchAll(/"(\w+)"/g)].map((match) => match[1]);
+    expect(listed.sort()).toEqual(registeredCommands().sort());
+
+    const own = registeredCommands().map((name) => `allow-${name.replaceAll("_", "-")}`);
+    const borrowed = [
+      "core:event:allow-listen",
+      "core:event:allow-unlisten",
+      // What the dialog plugin's open, save and confirm call.
+      "dialog:allow-open",
+      "dialog:allow-save",
+      "dialog:allow-message",
+    ];
+    expect([...capability.permissions].sort()).toEqual([...own, ...borrowed].sort());
+    expect(capability.windows).toEqual(["main"]);
   });
 
   it("types every event the Rust side emits, and no other", () => {
