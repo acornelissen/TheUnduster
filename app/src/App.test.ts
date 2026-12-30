@@ -19,6 +19,11 @@ async function openRoll() {
   await screen.findByRole("application");
 }
 
+/** Lets everything that is only waiting for a mocked answer finish. */
+function settled() {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 describe("opening a roll", () => {
   it("shows its frames and the first one's image", async () => {
     await openRoll();
@@ -90,5 +95,35 @@ describe("several jobs on one frame", () => {
     });
     expect(label(0)).not.toContain("heal");
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+
+describe("brush strokes", () => {
+  it("numbers every list before sending it, and names the roll", async () => {
+    await openRoll();
+    const canvas = screen.getByRole("application");
+    await fireEvent.keyDown(canvas, { key: "b" });
+    await fireEvent.keyDown(canvas, { key: "Enter" });
+    await fireEvent.keyDown(canvas, { key: "Enter" });
+    const sent = backend.callsTo("set_frame_strokes");
+    expect(sent.map((args) => args.strokes.length)).toEqual([1, 2]);
+    expect(sent[1].seq).toBeGreaterThan(sent[0].seq);
+    expect(sent[0].generation).toBe(GENERATION);
+  });
+
+  it("are saved before a heal is queued", async () => {
+    let saved = () => {};
+    backend.on("set_frame_strokes", () => new Promise<void>((resolve) => (saved = resolve)));
+    await openRoll();
+    const canvas = screen.getByRole("application");
+    await fireEvent.keyDown(canvas, { key: "b" });
+    await fireEvent.keyDown(canvas, { key: "Enter" });
+    await fireEvent.keyDown(canvas, { key: "h" });
+    const heals = () => backend.callsTo("enqueue_job").filter((job) => job.kind === "heal");
+    await settled();
+    expect(heals()).toEqual([]);
+    saved();
+    await settled();
+    expect(heals()).toHaveLength(1);
   });
 });

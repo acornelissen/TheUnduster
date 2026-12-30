@@ -232,8 +232,9 @@ pub(crate) fn approve_frame(
     state: State<'_, roll::RollState>,
     index: usize,
     approved: bool,
+    generation: u64,
 ) -> Result<(), String> {
-    state.set_approved(index, approved)
+    state.set_approved(generation, index, approved)
 }
 
 /// Inverse of `approve_frame`: un-marks a frame as approved without touching
@@ -245,8 +246,9 @@ pub(crate) fn approve_frame(
 pub(crate) fn unapprove_frame(
     state: State<'_, roll::RollState>,
     index: usize,
+    generation: u64,
 ) -> Result<(), String> {
-    state.set_approved(index, false)
+    state.set_approved(generation, index, false)
 }
 
 #[tauri::command]
@@ -255,10 +257,12 @@ pub(crate) fn set_frame_strokes(
     index: usize,
     strokes: Vec<masks::Stroke>,
     redo_strokes: Vec<masks::Stroke>,
+    seq: u64,
+    generation: u64,
 ) -> Result<(), String> {
     masks::validate_strokes(&strokes)?;
     masks::validate_strokes(&redo_strokes)?;
-    roll.set_strokes(index, strokes, redo_strokes)
+    roll.set_strokes(generation, index, seq, strokes, redo_strokes)
 }
 
 #[cfg(test)]

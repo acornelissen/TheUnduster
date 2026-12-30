@@ -58,6 +58,9 @@ pub struct Frame {
     /// point at nothing after restart.
     #[serde(skip)]
     pub image_id: Option<u64>,
+    /// The number of the newest stroke list taken, see `set_strokes`.
+    #[serde(skip)]
+    strokes_seq: u64,
 }
 
 /// The detection behind a stored defect count.
@@ -98,6 +101,7 @@ impl Frame {
             export_provenance: None,
             export_stamp: None,
             image_id: None,
+            strokes_seq: 0,
         }
     }
 }
@@ -971,8 +975,18 @@ impl RollState {
         Ok(true)
     }
 
-    pub fn set_approved(&self, index: usize, approved: bool) -> Result<(), String> {
+    /// Does nothing when the roll the operator was looking at is gone; see
+    /// `set_threshold_and_components`.
+    pub fn set_approved(
+        &self,
+        generation: u64,
+        index: usize,
+        approved: bool,
+    ) -> Result<(), String> {
         let mut guard = self.roll.lock().map_err(|e| e.to_string())?;
+        if self.generation.load(Ordering::SeqCst) != generation {
+            return Ok(());
+        }
         let roll = guard.as_mut().ok_or("no roll open")?;
         let frame = roll
             .frames
@@ -984,18 +998,31 @@ impl RollState {
         self.commit_sidecar(pending)
     }
 
+    /// Replaces a frame's stroke lists, unless the roll was replaced or a
+    /// newer list is already here. The frontend sends the whole list after
+    /// every stroke and numbers the lists (`seq`) as they are drawn: two quick
+    /// strokes are two calls, and nothing promises they arrive in order.
     pub fn set_strokes(
         &self,
+        generation: u64,
         index: usize,
+        seq: u64,
         strokes: Vec<crate::masks::Stroke>,
         redo_strokes: Vec<crate::masks::Stroke>,
     ) -> Result<(), String> {
         let mut guard = self.roll.lock().map_err(|e| e.to_string())?;
+        if self.generation.load(Ordering::SeqCst) != generation {
+            return Ok(());
+        }
         let roll = guard.as_mut().ok_or("no roll open")?;
         let frame = roll
             .frames
             .get_mut(index)
             .ok_or_else(|| format!("no frame {index}"))?;
+        if seq <= frame.strokes_seq {
+            return Ok(());
+        }
+        frame.strokes_seq = seq;
         frame.strokes = strokes;
         frame.redo_strokes = redo_strokes;
         let pending = self.snapshot_sidecar(roll)?;
@@ -1460,7 +1487,7 @@ mod state_tests {
         state
             .set_threshold_and_components(state.generation(), 0, 0.33, None, None)
             .unwrap();
-        state.set_approved(1, true).unwrap();
+        state.set_approved(state.generation(), 1, true).unwrap();
         let reopened = Roll::open(dir.path()).unwrap();
         assert_eq!(reopened.frames[0].threshold, 0.33);
         assert!(reopened.frames[1].approved);
@@ -1587,8 +1614,8 @@ mod state_tests {
         }
         let state = RollState::default();
         state.open(dir.path()).unwrap();
-        state.set_approved(1, true).unwrap();
-        state.set_approved(3, true).unwrap();
+        state.set_approved(state.generation(), 1, true).unwrap();
+        state.set_approved(state.generation(), 3, true).unwrap();
         // exported frames stay included -- the skip decision is the
         // caller's, made against the provenance
         state
@@ -1664,7 +1691,7 @@ mod state_tests {
             points: vec![[1.0, 2.0]],
         };
         state
-            .set_strokes(1, vec![stroke.clone()], Vec::new())
+            .set_strokes(state.generation(), 1, 1, vec![stroke.clone()], Vec::new())
             .unwrap();
 
         let (returned_dir, frames) = state.frames_meta_snapshot().unwrap();
@@ -1730,7 +1757,7 @@ mod state_tests {
                 .set_threshold_and_components(generation, index, threshold, Some(4), boxes)
                 .unwrap();
         }
-        state.set_approved(0, true).unwrap();
+        state.set_approved(state.generation(), 0, true).unwrap();
         state
             .set_exported(generation, 0, Some("cafe01".to_string()), Some(STAMP))
             .unwrap();
@@ -1739,7 +1766,9 @@ mod state_tests {
             radius: 5.0,
             points: vec![[1.0, 2.0]],
         };
-        state.set_strokes(0, vec![stroke], Vec::new()).unwrap();
+        state
+            .set_strokes(state.generation(), 0, 1, vec![stroke], Vec::new())
+            .unwrap();
 
         state.reset_decisions().unwrap();
 
@@ -1825,7 +1854,7 @@ mod state_tests {
         // skip decision's memory between sessions).
         state.open(dir.path()).unwrap();
         let (_, candidates, _) = {
-            state.set_approved(0, true).unwrap();
+            state.set_approved(state.generation(), 0, true).unwrap();
             state.approved_export_snapshot().unwrap()
         };
         assert!(candidates[0].exported);
@@ -1843,7 +1872,7 @@ mod state_tests {
         std::fs::write(dir.path().join("a.png"), b"x").unwrap();
         let state = RollState::default();
         state.open(dir.path()).unwrap();
-        state.set_approved(0, true).unwrap();
+        state.set_approved(state.generation(), 0, true).unwrap();
         state
             .set_exported(
                 state.generation(),
@@ -1983,11 +2012,53 @@ mod state_tests {
             radius: 8.0,
             points: vec![[5.0, 5.0]],
         }];
-        state.set_strokes(0, strokes.clone(), redo.clone()).unwrap();
+        state
+            .set_strokes(state.generation(), 0, 1, strokes.clone(), redo.clone())
+            .unwrap();
         // reopen from disk: both lists survive
         let (info, _) = state.open(dir.path()).unwrap();
         assert_eq!(info.frames[0].strokes, strokes);
         assert_eq!(info.frames[0].redo_strokes, redo);
+    }
+
+    #[test]
+    fn stroke_lists_that_arrive_out_of_order_leave_the_newest() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = opened_state(dir.path(), 1);
+        let generation = state.generation();
+        let list = |n: usize| {
+            let stroke = crate::masks::Stroke {
+                erase: false,
+                radius: 4.0,
+                points: vec![[1.0, 1.0]],
+            };
+            vec![stroke; n]
+        };
+        state
+            .set_strokes(generation, 0, 2, list(2), vec![])
+            .unwrap();
+        state
+            .set_strokes(generation, 0, 1, list(1), vec![])
+            .unwrap();
+        assert_eq!(state.export_frame_meta(0).unwrap().3.len(), 2);
+        assert_eq!(Roll::open(dir.path()).unwrap().frames[0].strokes.len(), 2);
+    }
+
+    #[test]
+    fn decisions_made_on_a_replaced_roll_do_not_reach_the_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = opened_state(dir.path(), 1);
+        let gone = state.generation();
+        state.open(dir.path()).unwrap();
+        let stroke = crate::masks::Stroke {
+            erase: true,
+            radius: 4.0,
+            points: vec![[1.0, 1.0]],
+        };
+        state.set_strokes(gone, 0, 9, vec![stroke], vec![]).unwrap();
+        state.set_approved(gone, 0, true).unwrap();
+        let frame = &Roll::open(dir.path()).unwrap().frames[0];
+        assert!(frame.strokes.is_empty() && !frame.approved);
     }
 
     #[test]
@@ -1996,7 +2067,9 @@ mod state_tests {
         std::fs::write(dir.path().join("a.png"), b"x").unwrap();
         let state = RollState::default();
         state.open(dir.path()).unwrap();
-        assert!(state.set_strokes(5, vec![], vec![]).is_err());
+        assert!(state
+            .set_strokes(state.generation(), 5, 1, vec![], vec![])
+            .is_err());
     }
 
     #[test]
@@ -2010,7 +2083,9 @@ mod state_tests {
             radius: 4.0,
             points: vec![[1.0, 1.0]],
         }];
-        state.set_strokes(0, strokes.clone(), vec![]).unwrap();
+        state
+            .set_strokes(state.generation(), 0, 1, strokes.clone(), vec![])
+            .unwrap();
         let (_, _, _, meta_strokes) = state.export_frame_meta(0).unwrap();
         assert_eq!(meta_strokes, strokes);
     }
@@ -2252,7 +2327,9 @@ mod tests {
         // persist a valid stroke, then corrupt it on disk to out-of-range coords
         state
             .set_strokes(
+                state.generation(),
                 0,
+                1,
                 vec![crate::masks::Stroke {
                     erase: false,
                     radius: 5.0,

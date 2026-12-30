@@ -889,7 +889,7 @@
     const generation = rollGeneration;
     const dir = await open({ directory: true });
     if (typeof dir !== "string") return;
-    await thresholdsSent();
+    await decisionsSent();
     try {
       const summary = await enqueueExport(
         dir,
@@ -916,7 +916,7 @@
 
   async function healApproved() {
     const generation = rollGeneration;
-    await thresholdsSent();
+    await decisionsSent();
     if (!roll || generation !== rollGeneration) return;
     // Back of queue (front: false) for every approved frame, in frame order,
     // so this never jumps ahead of a job the operator already queued
@@ -1202,29 +1202,29 @@
     void activateCurrentFrame();
   }
 
+  // Decisions on their way to the sidecar. Jobs read the sidecar's copy, so
+  // whoever queues one waits for these.
+  const unsaved = new Set<Promise<void>>();
+
+  function saveDecision(save: Promise<void>): Promise<void> {
+    const reported = save.catch((e) => pushError(String(e)));
+    unsaved.add(reported);
+    return reported.finally(() => unsaved.delete(reported));
+  }
+
   // Approves in place. This used to auto-advance to the next unapproved
   // frame; the operator asked for it back out -- moving on is , and .'s job.
-  async function approveCurrent() {
+  function approveCurrent() {
     if (!roll) return;
-    const frame = roll.frames[currentIndex];
-    frame.approved = true;
-    try {
-      await ipc.approveFrame(currentIndex, true);
-    } catch (e) {
-      pushError(String(e));
-    }
+    roll.frames[currentIndex].approved = true;
+    void saveDecision(ipc.approveFrame(currentIndex, true, roll.generation));
   }
 
   // Inverse of approveCurrent: un-marks the current frame.
-  async function unapproveCurrent() {
+  function unapproveCurrent() {
     if (!roll) return;
-    const frame = roll.frames[currentIndex];
-    frame.approved = false;
-    try {
-      await ipc.unapproveFrame(currentIndex);
-    } catch (e) {
-      pushError(String(e));
-    }
+    roll.frames[currentIndex].approved = false;
+    void saveDecision(ipc.unapproveFrame(currentIndex, roll.generation));
   }
 
   const thresholds = new ThresholdSaver(async ({ index, threshold, generation }) => {
@@ -1262,13 +1262,14 @@
     probeHealedCached(index);
   });
 
-  /** Heal and export jobs run at the threshold the backend holds, so whoever
-   * queues one waits here for the value on screen to get there. Never fails:
-   * the backend applies a threshold before it saves the sidecar, so an error
-   * (already reported) means "gone after a restart", not "job runs at the old
-   * value". Stopping on it would make a roll on a read-only drive unhealable. */
-  async function thresholdsSent(): Promise<void> {
-    await thresholds.flush().catch(() => {});
+  /** Heal and export jobs run on the threshold, strokes and approvals the
+   * backend holds, so whoever queues one waits here for what is on screen to
+   * get there. Never fails: the backend applies a decision before it saves the
+   * sidecar, so an error (already reported) means "gone after a restart", not
+   * "job runs on the old value". Stopping on it would make a roll on a
+   * read-only drive unhealable. */
+  async function decisionsSent(): Promise<void> {
+    await Promise.all([thresholds.flush().catch(() => {}), ...unsaved]);
   }
 
   function onThresholdInput() {
@@ -1341,7 +1342,7 @@
       // swap rolls during it.
       const index = currentIndex;
       const generation = rollGeneration;
-      await thresholdsSent();
+      await decisionsSent();
       if (generation !== rollGeneration) return;
       try {
         await ipc.enqueueJob("heal", index, true);
@@ -1545,6 +1546,10 @@
     }
   }
 
+  // Numbers the stroke lists in the order they were drawn; see
+  // `ipc.setFrameStrokes`.
+  let strokesSeq = 0;
+
   function onStrokesChange(strokes: StrokeData[], redo: StrokeData[]) {
     const key = strokeKey();
     if (!key) return;
@@ -1559,21 +1564,17 @@
       // sidecar entry for the frame actually on screen, not whichever frame
       // navigation may already be mid-switch towards.
       const index = displayedIndex;
-      ipc
-        .setFrameStrokes(index, strokes, redo)
-        .then(() => {
-          // Re-probe AFTER the persist lands: `heal_cached` reads the
-          // frame's SIDECAR-persisted strokes, not the live edit, so probing
-          // any earlier would answer against the stroke list this commit is
-          // replacing. A stroke edit is exactly the provenance drift
-          // `healStale` already tracks for the live heal on screen; this is
-          // the same drift, applied to the on-disk cache's badge instead of
-          // recomputing a second comparison in JS.
-          probeHealedCached(index);
-        })
-        .catch((e) => {
-          pushError(String(e));
-        });
+      const saved = saveDecision(
+        ipc.setFrameStrokes(index, strokes, redo, ++strokesSeq, roll.generation),
+      );
+      // Re-probe AFTER the persist lands: `heal_cached` reads the
+      // frame's SIDECAR-persisted strokes, not the live edit, so probing
+      // any earlier would answer against the stroke list this commit is
+      // replacing. A stroke edit is exactly the provenance drift
+      // `healStale` already tracks for the live heal on screen; this is
+      // the same drift, applied to the on-disk cache's badge instead of
+      // recomputing a second comparison in JS.
+      void saved.then(() => probeHealedCached(index));
     }
   }
 
@@ -1687,9 +1688,9 @@
       // approve-and-advance behavior (including on an already-approved
       // frame, where it just advances to the next unapproved one).
       if (e.shiftKey) {
-        void unapproveCurrent();
+        unapproveCurrent();
       } else {
-        void approveCurrent();
+        approveCurrent();
       }
     }
   }

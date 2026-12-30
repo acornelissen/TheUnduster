@@ -137,11 +137,19 @@ export const ipc = {
   /** Resolves to the new count, null when there was nothing to count. */
   setFrameThreshold: (index: number, threshold: number, generation: number) =>
     invoke<number | null>("set_frame_threshold", { index, threshold, generation }),
-  setFrameStrokes: (index: number, strokes: StrokeData[], redoStrokes: StrokeData[]) =>
-    invoke<void>("set_frame_strokes", { index, strokes, redoStrokes }),
-  approveFrame: (index: number, approved: boolean) =>
-    invoke<void>("approve_frame", { index, approved }),
-  unapproveFrame: (index: number) => invoke<void>("unapprove_frame", { index }),
+  /** `seq` must go up with every call: of two that cross on the way, the
+   * higher one stays. */
+  setFrameStrokes: (
+    index: number,
+    strokes: StrokeData[],
+    redoStrokes: StrokeData[],
+    seq: number,
+    generation: number,
+  ) => invoke<void>("set_frame_strokes", { index, strokes, redoStrokes, seq, generation }),
+  approveFrame: (index: number, approved: boolean, generation: number) =>
+    invoke<void>("approve_frame", { index, approved, generation }),
+  unapproveFrame: (index: number, generation: number) =>
+    invoke<void>("unapprove_frame", { index, generation }),
   healCached: (index: number) => invoke<boolean>("heal_cached", { index }),
   healedCachedAll: () => invoke<boolean[]>("healed_cached_all"),
 

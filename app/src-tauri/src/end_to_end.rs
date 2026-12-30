@@ -44,6 +44,7 @@ struct Session {
     events: mpsc::Receiver<(&'static str, Value)>,
     roll: tempfile::TempDir,
     out: tempfile::TempDir,
+    strokes_seq: std::cell::Cell<u64>,
 }
 
 impl Session {
@@ -98,6 +99,7 @@ impl Session {
             events,
             roll,
             out: tempfile::tempdir().unwrap(),
+            strokes_seq: Default::default(),
         }
     }
 
@@ -151,8 +153,22 @@ impl Session {
     }
 
     fn paint(&self, index: usize, strokes: &[Stroke]) {
-        roll_commands::set_frame_strokes(self.app.state(), index, strokes.to_vec(), vec![])
-            .unwrap();
+        let seq = self.strokes_seq.get() + 1;
+        self.strokes_seq.set(seq);
+        roll_commands::set_frame_strokes(
+            self.app.state(),
+            index,
+            strokes.to_vec(),
+            vec![],
+            seq,
+            self.app.state::<RollState>().generation(),
+        )
+        .unwrap();
+    }
+
+    fn approve(&self, index: usize) {
+        let generation = self.app.state::<RollState>().generation();
+        roll_commands::approve_frame(self.app.state(), index, true, generation).unwrap();
     }
 
     fn enqueue_heal(&self, index: usize) {
@@ -311,7 +327,7 @@ fn a_roll_from_open_to_export_and_back() {
 
     // Frame 1 was never healed, so its export has to.
     for index in 0..2 {
-        roll_commands::approve_frame(session.app.state(), index, true).unwrap();
+        session.approve(index);
     }
     assert_eq!(session.export(), (2, 0));
     session.check_export("raw0.tif", 0.5, &first);
@@ -517,7 +533,7 @@ fn a_scan_replaced_while_open_is_exported_and_checked_anew() {
     session.scan();
     session.activate(1);
     session.heal(1);
-    roll_commands::approve_frame(session.app.state(), 1, true).unwrap();
+    session.approve(1);
     assert_eq!(session.export(), (1, 0));
     let thumb = crate::roll::thumb_path(session.roll.path(), "raw1.png");
     let old_thumb = std::fs::read(&thumb).unwrap();
