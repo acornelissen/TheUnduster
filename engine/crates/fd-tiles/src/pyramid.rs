@@ -26,7 +26,7 @@ pub struct Pyramid {
 }
 
 fn base_rgba(img: &ImageBuf) -> Vec<u8> {
-    let n = (img.width * img.height) as usize;
+    let n = img.width as usize * img.height as usize;
     let mut out = vec![255u8; n * 4];
     let ch = img.channels as usize;
     let write = |out: &mut [u8], i: usize, r: u8, g: u8, b: u8| {
@@ -69,27 +69,30 @@ pub fn downsample_dims(width: u32, height: u32) -> (u32, u32) {
 
 /// 2x2 box-average downsample of an RGBA buffer. Returns (rgba, w, h).
 pub fn downsample_2x(rgba: &[u8], width: u32, height: u32) -> (Vec<u8>, u32, u32) {
-    let (nw, nh) = downsample_dims(width, height);
-    let mut out = vec![255u8; (nw * nh * 4) as usize];
+    let (out_width, out_height) = downsample_dims(width, height);
+    // Indices are usize: width * height * 4 can pass u32::MAX.
+    let (w, h) = (width as usize, height as usize);
+    let (nw, nh) = (out_width as usize, out_height as usize);
+    let mut out = vec![255u8; nw * nh * 4];
     for oy in 0..nh {
         for ox in 0..nw {
             for c in 0..3usize {
                 let mut sum = 0u32;
                 let mut cnt = 0u32;
-                for dy in 0..2u32 {
-                    for dx in 0..2u32 {
+                for dy in 0..2 {
+                    for dx in 0..2 {
                         let (sx, sy) = (ox * 2 + dx, oy * 2 + dy);
-                        if sx < width && sy < height {
-                            sum += rgba[((sy * width + sx) * 4) as usize + c] as u32;
+                        if sx < w && sy < h {
+                            sum += rgba[(sy * w + sx) * 4 + c] as u32;
                             cnt += 1;
                         }
                     }
                 }
-                out[((oy * nw + ox) * 4) as usize + c] = (sum / cnt) as u8;
+                out[(oy * nw + ox) * 4 + c] = (sum / cnt) as u8;
             }
         }
     }
-    (out, nw, nh)
+    (out, out_width, out_height)
 }
 
 impl Pyramid {
@@ -134,7 +137,7 @@ impl Pyramid {
         let h = (l.height - y0).min(TILE_SIZE);
         let mut rgba = vec![0u8; (w * h * 4) as usize];
         for row in 0..h {
-            let src = (((y0 + row) * l.width + x0) * 4) as usize;
+            let src = ((y0 + row) as usize * l.width as usize + x0 as usize) * 4;
             let dst = (row * w * 4) as usize;
             rgba[dst..dst + (w * 4) as usize].copy_from_slice(&l.rgba[src..src + (w * 4) as usize]);
         }
