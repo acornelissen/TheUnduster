@@ -14,7 +14,10 @@ use crate::models::ModelBytes;
 pub struct DetectorProvider {
     /// "CoreML" or "CPU".
     pub name: &'static str,
-    /// Why CoreML is not in use. `None` when it is.
+    /// The same in a sentence for the operator.
+    pub summary: &'static str,
+    /// Why CoreML is not in use, in the words of the library that turned it
+    /// down. `None` when it is.
     pub fallback_reason: Option<String>,
 }
 
@@ -122,6 +125,7 @@ impl DetectorState {
                 det,
                 DetectorProvider {
                     name: "CoreML",
+                    summary: "The dust detector runs on the graphics processor.",
                     fallback_reason: None,
                 },
             ),
@@ -129,6 +133,7 @@ impl DetectorState {
                 Detector::load(&self.env, path, Ep::Cpu, None).map_err(|e| e.to_string())?,
                 DetectorProvider {
                     name: "CPU",
+                    summary: "The dust detector runs on the processor, which is slower.",
                     fallback_reason: Some(reason),
                 },
             ),
@@ -190,9 +195,7 @@ impl DetectorState {
     }
 
     /// What the loaded detector runs on, or `None` when none is loaded. Never
-    /// waits on a running detect. No production caller yet: the status bar is
-    /// meant to show it.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// waits on a running detect.
     pub fn provider(&self) -> Option<DetectorProvider> {
         self.provider.lock().ok()?.clone()
     }

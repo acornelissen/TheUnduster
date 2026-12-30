@@ -10,7 +10,7 @@ use futures_util::future::{AbortHandle, AbortRegistration};
 use sha2::{Digest, Sha256};
 use tauri::{Manager, State};
 
-use crate::detect::InpainterState;
+use crate::detect::{DetectorProvider, DetectorState, InpainterState};
 
 pub enum Purpose {
     Detector,
@@ -37,6 +37,9 @@ pub struct ModelAsset {
     /// Tried in this order. They name a revision and never a branch, which
     /// could start serving another file.
     pub urls: &'static [&'static str],
+    pub licence: &'static str,
+    pub licence_url: &'static str,
+    pub attribution: &'static str,
     /// What earlier versions of the app called this file.
     pub old_name: Option<&'static str>,
 }
@@ -50,6 +53,9 @@ pub static LAMA: ModelAsset = ModelAsset {
     size: 208_044_816,
     sha256: "1faef5301d78db7dda502fe59966957ec4b79dd64e16f03ed96913c7a4eb68d6",
     urls: &["https://huggingface.co/Carve/LaMa-ONNX/resolve/c3c0c9e468934d62e79c329e35d82dd09ff8c444/lama_fp32.onnx"],
+    licence: "Apache-2.0",
+    licence_url: "https://github.com/advimman/lama/blob/main/LICENSE",
+    attribution: "LaMa by Roman Suvorov and others, exported to ONNX by Carve",
     old_name: Some("lama.onnx"),
 };
 
@@ -64,6 +70,9 @@ pub static FILM_DUST: ModelAsset = ModelAsset {
         "https://huggingface.co/wgradkowski/film-dust/resolve/d0393389556966055ba4fd74bac60be8b6bd8106/model.onnx",
         "https://github.com/gradusnikov/film-dust/releases/download/v0.8.0/model.onnx",
     ],
+    licence: "MIT",
+    licence_url: "https://github.com/gradusnikov/film-dust/blob/v0.8.0/LICENSE",
+    attribution: "Copyright 2026 Wojciech Gradkowski and contributors",
     old_name: None,
 };
 
@@ -97,7 +106,8 @@ impl ModelAsset {
 }
 
 /// Where an asset stands.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(tag = "state", rename_all = "lowercase")]
 pub enum AssetState {
     Missing,
     Downloading {
@@ -467,6 +477,49 @@ pub fn inpainter_load_error(store: State<'_, ModelStore>) -> Option<String> {
     store.state(&LAMA).problem().map(str::to_string)
 }
 
+/// One asset as the UI sees it.
+#[derive(serde::Serialize)]
+pub struct AssetStatus {
+    id: &'static str,
+    name: &'static str,
+    size: u64,
+    licence: &'static str,
+    licence_url: &'static str,
+    attribution: &'static str,
+    #[serde(flatten)]
+    state: AssetState,
+}
+
+#[derive(serde::Serialize)]
+pub struct ModelStatus {
+    assets: Vec<AssetStatus>,
+    /// What the loaded detector runs on; `None` without a detector.
+    detector: Option<DetectorProvider>,
+}
+
+/// Every model with its state. Right after launch this answers only when the
+/// installed ones have been checked, so there is no "not known yet" to show.
+#[tauri::command(async)]
+pub fn model_status(
+    store: State<'_, ModelStore>,
+    detector: State<'_, DetectorState>,
+) -> ModelStatus {
+    store.wait_for_startup();
+    let assets = ASSETS.map(|asset| AssetStatus {
+        id: asset.id,
+        name: asset.purpose.name(),
+        size: asset.size,
+        licence: asset.licence,
+        licence_url: asset.licence_url,
+        attribution: asset.attribution,
+        state: store.state(asset),
+    });
+    ModelStatus {
+        assets: assets.into(),
+        detector: detector.provider(),
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -508,6 +561,9 @@ pub(crate) mod tests {
             size: content.len() as u64,
             sha256: Box::leak(hex_encode(&Sha256::digest(content)).into_boxed_str()),
             urls: urls.leak(),
+            licence: "",
+            licence_url: "",
+            attribution: "",
             old_name: Some("old.onnx"),
         }))
     }
@@ -586,6 +642,52 @@ pub(crate) mod tests {
             panic!("a detector loaded as an inpainter");
         };
         assert!(reason.contains("mask"), "{reason}");
+    }
+
+    #[test]
+    fn the_status_covers_every_state_and_the_detectors_provider() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app_with_models_in(dir.path());
+        app.manage(DetectorState::default());
+        let store = app.state::<ModelStore>();
+        let status = || {
+            let status = model_status(app.state(), app.state());
+            serde_json::to_value(status).unwrap()
+        };
+        let lama = |key: &str| status()["assets"][0][key].clone();
+
+        assert_eq!(lama("id"), "lama");
+        assert_eq!(lama("licence"), "Apache-2.0");
+        assert_eq!(lama("state"), "missing");
+        assert_eq!(status()["assets"][1]["id"], "film-dust");
+        assert!(status()["detector"].is_null());
+
+        let _registration = store.begin_download(&LAMA).unwrap();
+        store.set_received(&LAMA, 7);
+        assert_eq!(lama("state"), "downloading");
+        assert_eq!(lama("received"), 7);
+        assert_eq!(lama("total"), LAMA.size);
+        store.end_download(&LAMA);
+
+        store.set_state(&LAMA, AssetState::Ready);
+        assert_eq!(lama("state"), "ready");
+        let reason = "because".to_string();
+        store.set_state(&LAMA, AssetState::Damaged { reason });
+        assert_eq!(lama("state"), "damaged");
+        let reason = "because".to_string();
+        store.set_state(&LAMA, AssetState::Failed { reason });
+        assert_eq!(lama("state"), "failed");
+        assert_eq!(lama("reason"), "because");
+
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../engine/fixtures");
+        app.state::<DetectorState>()
+            .load(&fixtures.join("cpu-only-detector.onnx"))
+            .unwrap();
+        let detector = &status()["detector"];
+        assert_eq!(detector["name"], "CPU");
+        let summary = detector["summary"].as_str().unwrap();
+        let reason = detector["fallback_reason"].as_str().unwrap();
+        assert!(summary.contains("slower") && !summary.contains(reason));
     }
 
     #[test]
