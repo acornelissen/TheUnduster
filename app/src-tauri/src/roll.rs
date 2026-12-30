@@ -339,25 +339,30 @@ impl Roll {
     pub fn open(dir: &Path) -> Result<Roll, String> {
         ensure_no_linked_dirs(dir)?;
         let on_disk = list_image_files(dir)?;
-        let (remembered, notice) = load_sidecar(dir)?;
+        let (remembered, mut notice) = load_sidecar(dir)?;
         let mut frames = merge(on_disk, remembered);
 
         // Validate strokes at frame materialization: invalid lists are replaced
         // with empty vectors. Strokes and redo_strokes are validated independently.
+        let mut dropped: Vec<&str> = Vec::new();
         for frame in &mut frames {
             if crate::masks::validate_strokes(&frame.strokes).is_err() {
-                #[cfg(debug_assertions)]
-                eprintln!("invalid strokes in frame: {} (dropping)", frame.file_name);
                 frame.strokes = Vec::new();
+                dropped.push(&frame.file_name);
             }
             if crate::masks::validate_strokes(&frame.redo_strokes).is_err() {
-                #[cfg(debug_assertions)]
-                eprintln!(
-                    "invalid redo_strokes in frame: {} (dropping)",
-                    frame.file_name
-                );
-                frame.redo_strokes = Vec::new();
+                frame.redo_strokes = Vec::new(); // undone marks: no loss to report
             }
+        }
+        if !dropped.is_empty() {
+            let lost = format!(
+                "The brush strokes saved for {} could not be read and were removed.",
+                dropped.join(", ")
+            );
+            notice = Some(match notice {
+                Some(notice) => format!("{notice} {lost}"),
+                None => lost,
+            });
         }
 
         // Best-effort: a crash mid-cache-write orphans its temp file (a
@@ -2223,6 +2228,7 @@ mod tests {
             info.frames[0].strokes.is_empty(),
             "invalid strokes must be dropped, not wedge the frame"
         );
+        assert!(info.notice.is_some_and(|n| n.contains("a.png")));
     }
     /// A roll saved twice, so roll.json and roll.json.bak both exist: the
     /// first has frame 0 approved, the second (current) also has 0.9.

@@ -24,6 +24,8 @@ const HEAL_DILATE_RADIUS: u32 = 2;
 /// file overwritten since, and pair stale pixels with a fresh stamp in the
 /// caches (TheUnduster-02y).
 pub(crate) struct SourceFrame {
+    /// The scan's file name, for messages.
+    pub(crate) name: String,
     pub(crate) image: Arc<ImageBuf>,
     /// Taken before `image` was decoded. None when the stat failed, which
     /// skips every cache read and write but never the work itself.
@@ -32,10 +34,16 @@ pub(crate) struct SourceFrame {
     pub(crate) resident: Option<u64>,
 }
 
+fn display_name(path: &Path) -> String {
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    name.to_string_lossy().into_owned()
+}
+
 impl SourceFrame {
     pub(crate) fn decode(path: &Path) -> Result<SourceFrame, String> {
         let stamp = stamp_or_skip(path);
         Ok(SourceFrame {
+            name: display_name(path),
             image: Images::decode_stage(path)?,
             stamp,
             resident: None,
@@ -45,6 +53,7 @@ impl SourceFrame {
     /// None when `id` has left the registry.
     pub(crate) fn resident(images: &Images, id: u64) -> Option<SourceFrame> {
         Some(SourceFrame {
+            name: display_name(&images.source_path(id)?),
             image: images.image(id)?,
             stamp: images.source_stamp(id),
             resident: Some(id),
@@ -311,7 +320,8 @@ pub(crate) fn ensure_healed(
         let provenance = provenance_with(detector_hash);
 
         let mask =
-            masks::compose_heal_mask(detected, width, height, HEAL_DILATE_RADIUS, &inputs.strokes);
+            masks::compose_heal_mask(detected, width, height, HEAL_DILATE_RADIUS, &inputs.strokes)
+                .map_err(|e| format!("{}: {e}", frame.name))?;
         if progress(Step::HealStarted).is_break() {
             return Err("heal cancelled".to_string());
         }
@@ -632,5 +642,38 @@ mod tests {
         for strokes in [vec![], vec![dab(30.0, 20.0)]] {
             assert!(error(&setup, strokes).is_some_and(|e| e.contains("bad file")));
         }
+    }
+    #[test]
+    fn strokes_that_cannot_be_applied_name_the_frame() {
+        let mut setup = Setup::new();
+        setup.models.detector = DetectorState::default();
+        let side = 512;
+        let frame = SourceFrame {
+            name: "raw0007.tif".to_string(),
+            image: Arc::new(ImageBuf {
+                width: side,
+                height: side,
+                channels: 1,
+                data: PixelData::U8(vec![0; (side * side) as usize]),
+                icc: None,
+                exif: None,
+            }),
+            stamp: None,
+            resident: None,
+        };
+        let bomb = Stroke {
+            erase: false,
+            radius: masks::MAX_RADIUS,
+            points: [[0.0, 0.0], [512.0, 512.0]].repeat(masks::MAX_POINTS_PER_STROKE / 2),
+        };
+        let result = ensure_healed(
+            &setup.images,
+            &setup.models,
+            &frame,
+            &inputs(vec![bomb; masks::MAX_STROKES]),
+            None,
+            &mut |_| ControlFlow::Continue(()),
+        );
+        assert!(result.is_err_and(|e| e.starts_with("raw0007.tif: ")));
     }
 }
