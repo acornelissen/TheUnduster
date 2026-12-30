@@ -38,3 +38,24 @@ def test_bw_variant_is_single_channel():
     clean = np.full((128, 128, 3), 0.5, np.float32)
     img, gt = synthesize(clean, _toy_defects(), rng, bw=True)
     assert img.ndim == 2
+
+
+def test_only_visible_changes_are_labelled():
+    # left half black, right half white: a dark speck on black or a light one on
+    # white clips to no change and must not be labelled
+    clean = np.zeros((256, 256), np.float32)
+    clean[:, 128:] = 1.0
+    rng = np.random.default_rng(3)
+    img, gt = synthesize(clean, _toy_defects(), rng, n_range=(40, 40), grain_strength=(0.0, 0.0))
+    base, _ = synthesize(clean, _toy_defects(), np.random.default_rng(3), n_range=(0, 0), grain_strength=(0.0, 0.0))
+    visible = np.abs(img - base) >= 2 / 255
+    assert gt.any()
+    assert not (gt & ~visible).any()
+
+
+def test_faint_defect_labels_nothing():
+    clean = np.full((128, 128), 0.5, np.float32)
+    m = np.ones((5, 5), bool)
+    faint = [Defect(np.full((5, 5), -0.004, np.float32), m, "dust")]  # under 2/255 at any scale
+    _, gt = synthesize(clean, faint, np.random.default_rng(4), n_range=(10, 10), grain_strength=(0.0, 0.0))
+    assert not gt.any()

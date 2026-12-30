@@ -14,6 +14,12 @@ from .harvest import Defect
 from .io import to_gray
 
 
+# A defect pixel is labelled only if it changed the image by at least this much
+# (2 levels of 8-bit). Dark specks on black or light ones on white clip to no
+# change, and teaching the model to flag those would make it hallucinate.
+MIN_VISIBLE_CHANGE = 2.0 / 255.0
+
+
 def _augment(d: Defect, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
     delta = d.delta * rng.uniform(0.6, 1.3)
     if rng.random() < 0.5:
@@ -62,6 +68,7 @@ def synthesize(
     if strength > 0:
         img = add_grain(img, rng, strength=strength, size=size)
     gt = np.zeros(img.shape[:2], bool)
+    base = img.copy()
     n = int(rng.integers(n_range[0], n_range[1] + 1))
     for _ in range(n):
         if not defects:
@@ -71,4 +78,8 @@ def synthesize(
         cy = int(rng.integers(0, img.shape[0]))
         cx = int(rng.integers(0, img.shape[1]))
         _place(img, gt, delta, mask, cy, cx)
-    return np.clip(img, 0.0, 1.0), gt
+    img = np.clip(img, 0.0, 1.0)
+    change = np.abs(img - base)
+    if change.ndim == 3:
+        change = change.max(axis=2)
+    return img, gt & (change >= MIN_VISIBLE_CHANGE)
