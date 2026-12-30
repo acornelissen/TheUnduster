@@ -10,13 +10,29 @@ pub(crate) const MAX_PIXELS: u64 = 300_000_000;
 /// of 16-bit RGB take 1.8 GB; with a fourth sample the limit is 268 megapixels.
 pub(crate) const MAX_DECODED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
-pub(crate) fn check_size(width: u32, height: u32, bytes_per_pixel: u64) -> Result<(), String> {
+/// No supported compression shrinks even a blank image further than this:
+/// LZW reaches about 1400 to 1, JPEG 1536 to 1 and Deflate 1032 to 1.
+const MAX_EXPANSION: u64 = 2048;
+
+/// `file_len` is the size of the file on disk. A small file that claims a big
+/// image is lying or cut short, and must not get a big allocation.
+pub(crate) fn check_size(
+    width: u32,
+    height: u32,
+    bytes_per_pixel: u64,
+    file_len: u64,
+) -> Result<(), String> {
     let pixels = u64::from(width) * u64::from(height);
     if pixels > MAX_PIXELS || pixels * bytes_per_pixel > MAX_DECODED_BYTES {
         return Err(format!(
             "{width}x{height} is too large (the limit is {} megapixels and {} GB decoded)",
             MAX_PIXELS / 1_000_000,
             MAX_DECODED_BYTES >> 30
+        ));
+    }
+    if pixels * bytes_per_pixel > file_len.saturating_mul(MAX_EXPANSION) {
+        return Err(format!(
+            "the file is cut short: {file_len} bytes cannot hold {width}x{height} pixels"
         ));
     }
     Ok(())
@@ -28,11 +44,19 @@ mod tests {
 
     #[test]
     fn real_scans_fit_and_absurd_ones_do_not() {
-        assert!(check_size(15_938, 10_667, 6).is_ok()); // 170 MP, 16-bit RGB
-        assert!(check_size(15_938, 10_667, 8).is_ok()); // the same with infrared
-        assert!(check_size(20_000, 15_000, 6).is_ok());
-        assert!(check_size(20_000, 15_001, 1).is_err());
-        assert!(check_size(20_000, 15_000, 8).is_err());
-        assert!(check_size(u32::MAX, u32::MAX, 8).is_err());
+        let fits = |w, h, bytes| check_size(w, h, bytes, 1 << 30).is_ok();
+        assert!(fits(15_938, 10_667, 6)); // 170 MP, 16-bit RGB
+        assert!(fits(15_938, 10_667, 8)); // the same with infrared
+        assert!(fits(20_000, 15_000, 6));
+        assert!(!fits(20_000, 15_001, 1));
+        assert!(!fits(20_000, 15_000, 8));
+        assert!(!fits(u32::MAX, u32::MAX, 8));
+    }
+
+    #[test]
+    fn a_small_file_cannot_claim_a_big_image() {
+        assert!(check_size(1000, 1000, 1, 500).is_ok());
+        assert!(check_size(1000, 1000, 6, 500).is_err());
+        assert!(check_size(1000, 1000, 6, u64::MAX).is_ok());
     }
 }

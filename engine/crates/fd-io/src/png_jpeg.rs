@@ -41,7 +41,10 @@ pub fn decode(path: &Path) -> Result<ImageBuf, IoError> {
         }
         let bytes = std::fs::read(path).map_err(|e| decode_err(path, e))?;
         if !jpeg_has_end(&bytes) {
-            return Err(decode_err(path, "the JPEG is cut short"));
+            return Err(decode_err(
+                path,
+                "the file is cut short: no end-of-image marker",
+            ));
         }
     }
     let mut limits = image::Limits::default();
@@ -51,7 +54,7 @@ pub fn decode(path: &Path) -> Result<ImageBuf, IoError> {
     // from_decoder allocates whatever the header claims, limits or not.
     let (width, height) = decoder.dimensions();
     let bytes_per_pixel = decoder.color_type().bytes_per_pixel().into();
-    check_size(width, height, bytes_per_pixel).map_err(|e| decode_err(path, e))?;
+    check_size(width, height, bytes_per_pixel, file_len).map_err(|e| decode_err(path, e))?;
     let icc = decoder.icc_profile().ok().flatten();
     let exif = decoder.exif_metadata().ok().flatten();
     let dyn_img = DynamicImage::from_decoder(decoder).map_err(|e| decode_err(path, e))?;

@@ -53,9 +53,10 @@ fn spread<T: Copy>(out: &mut [T], samples: &[T]) -> usize {
 
 fn open(path: &Path) -> Result<(Decoder<BufReader<File>>, Layout), IoError> {
     let file = File::open(path).map_err(|e| decode_err(path, e))?;
+    let file_len = file.metadata().map_err(|e| decode_err(path, e))?.len();
     let mut d = Decoder::new(BufReader::new(file)).map_err(|e| decode_err(path, e))?;
     let layout = Layout::read(&mut d).map_err(|e| decode_err(path, e))?;
-    layout.check().map_err(|e| decode_err(path, e))?;
+    layout.check(file_len).map_err(|e| decode_err(path, e))?;
     Ok((d, layout))
 }
 

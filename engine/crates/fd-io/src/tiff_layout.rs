@@ -90,11 +90,11 @@ impl Layout {
     }
 
     /// Names the first thing about this file that decode does not support.
-    pub fn check(&self) -> Result<(), String> {
+    pub fn check(&self, file_len: u64) -> Result<(), String> {
         let unsupported = |what| format!("unsupported TIFF layout: {what}");
         self.check_format().map_err(unsupported)?;
         let bytes_per_pixel = u64::from(self.samples) * u64::from(self.bits / 8);
-        check_size(self.width, self.height, bytes_per_pixel)?;
+        check_size(self.width, self.height, bytes_per_pixel, file_len)?;
         self.check_tiles().map_err(unsupported)
     }
 

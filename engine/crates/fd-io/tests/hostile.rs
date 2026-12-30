@@ -93,3 +93,48 @@ fn truncated_files_are_refused() {
     }
     assert!(accepted.is_empty(), "{accepted:?}");
 }
+
+#[test]
+fn a_small_file_claiming_a_big_image_is_refused() {
+    // All three are within the size limits. The JPEG decoder would paint the
+    // missing 289 megapixels grey and report success.
+    let side = 17_000u32;
+    let mut jpeg = encoded("jpg");
+    let frame = jpeg.windows(2).position(|m| m == [0xff, 0xc0]).unwrap();
+    let short_side = (side as u16).to_be_bytes();
+    jpeg[frame + 5..frame + 9].copy_from_slice(&[short_side, short_side].concat());
+    let mut tiff = Tiff::rgb(8, 8, 8);
+    tiff.rows_per_strip = side;
+    tiff.tags = vec![(256, vec![side.into()]), (257, vec![side.into()])];
+
+    for (ext, bytes) in [
+        ("jpg", jpeg),
+        ("png", common::png(side, side, &[0; 64])),
+        ("tif", tiff.build()),
+    ] {
+        let reason = refusal(ext, &bytes);
+        assert!(reason.contains("cannot hold 17000x17000"), "{reason}");
+    }
+}
+
+#[test]
+fn blank_frames_that_compress_extremely_well_still_open() {
+    let (w, h) = (3000u32, 2000u32);
+    for compression in [common::LZW, common::DEFLATE] {
+        let file = Tiff {
+            compression,
+            rows_per_strip: h,
+            ..Tiff::rgb(w, h, 16)
+        };
+        let blank = vec![0; (w * h * 3) as usize];
+        decode_bytes("tif", &file.build_with(&blank)).unwrap();
+    }
+    let scanlines = vec![0; ((w * 3 + 1) * h) as usize];
+    decode_bytes("png", &common::png(w, h, &scanlines)).unwrap();
+    let blank = PixelData::U8(vec![0; (w * h * 3) as usize]);
+    let img = ImageBuf::new(w, h, 3, blank, None, None).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("blank.jpg");
+    encode(&path, &img).unwrap();
+    decode(&path).unwrap();
+}
