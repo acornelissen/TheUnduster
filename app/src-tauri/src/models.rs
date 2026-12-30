@@ -281,7 +281,7 @@ pub fn load_at_startup<R: tauri::Runtime>(
                     load_installed(app, asset);
                 }
             }
-            Err(e) => eprintln!("[models] no models folder: {e}"),
+            Err(e) => crate::logfile::line(&format!("[models] no models folder: {e}")),
         }
         #[cfg(debug_assertions)]
         load_fixture_inpainter(app);
@@ -320,7 +320,7 @@ pub fn load_installed<R: tauri::Runtime>(
         Err(state) => state,
     };
     if let Some(reason) = state.problem() {
-        eprintln!("[models] {}: {reason}", asset.id);
+        crate::logfile::line(&format!("[models] {}: {reason}", asset.id));
     }
     if let Purpose::Detector(_) = asset.purpose {
         let problem = state.problem().map(str::to_string);

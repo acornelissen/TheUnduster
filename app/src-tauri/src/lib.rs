@@ -12,6 +12,7 @@ mod image_commands;
 mod images;
 mod job_worker;
 mod jobs;
+mod logfile;
 mod masks;
 mod model_download;
 mod models;
@@ -52,13 +53,6 @@ fn emit_tiles_revised<R: tauri::Runtime>(app: &tauri::AppHandle<R>, id: u64) {
         let _ = app.emit("tiles-revised", TilesRevised { id, revs });
     }
     activation::make_room(app);
-}
-
-/// Webview-side errors are invisible in the dev terminal; the frontend
-/// forwards uncaught errors and rejections here so they surface in the log.
-#[tauri::command]
-fn log_js_error(message: String) {
-    eprintln!("[webview] {message}");
 }
 
 /// Stats `path` for a cache stamp, or `None` on any stat failure. Every
@@ -172,11 +166,21 @@ fn build_menu(handle: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<taur
     file_submenu.insert(&open_roll, 0)?;
     file_submenu.insert(&open_scan, 0)?;
 
+    if let Some(help) = menu.get(tauri::menu::HELP_SUBMENU_ID) {
+        let show_log = MenuItemBuilder::with_id("show-log", "Show Log in Finder").build(handle)?;
+        help.as_submenu_unchecked().append(&show_log)?;
+    }
+
     Ok(menu)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let context = tauri::generate_context!();
+    logfile::start(
+        &context.config().identifier,
+        &context.package_info().version.to_string(),
+    );
     let env = fd_infer::environment().expect("error while starting ONNX Runtime");
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -201,10 +205,11 @@ pub fn run() {
             "delete-roll-data" => {
                 let _ = app.emit("menu-delete-roll-data", ());
             }
+            "show-log" => logfile::show_in_finder(),
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
-            log_js_error,
+            logfile::log_js_error,
             image_commands::open_image,
             image_commands::close_image,
             image_commands::detect,
@@ -262,6 +267,6 @@ pub fn run() {
             models::load_at_startup(app.handle(), app.path().app_data_dir());
             Ok(())
         })
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running tauri application");
 }

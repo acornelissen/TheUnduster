@@ -138,6 +138,7 @@
       { id: nextLogId++, time: new Date().toLocaleTimeString(), level, message },
       100,
     );
+    if (level === "error") void ipc.logJsError(message).catch(() => {});
   }
 
   // Every error site funnels through here: pushes an error toast and logs

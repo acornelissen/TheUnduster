@@ -25,11 +25,14 @@ describe("opening a roll", () => {
     expect(backend.callsTo("scan_roll")).toHaveLength(1);
   });
 
-  it("says why when it fails", async () => {
+  it("says why when it fails, also in the log file", async () => {
     backend.on("open_roll", () => Promise.reject("/scans/roll: permission denied"));
     render(App);
     await fireEvent.click(screen.getAllByRole("button", { name: "Open roll" })[0]);
     expect((await screen.findByRole("alert")).textContent).toContain("permission denied");
+    expect(backend.callsTo("log_js_error")).toEqual([
+      { message: "/scans/roll: permission denied" },
+    ]);
   });
 });
 

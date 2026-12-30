@@ -179,7 +179,7 @@ async fn fetch(
 ) -> Result<(), String> {
     let host = url.split('/').nth(2).unwrap_or(url);
     let network = |e: reqwest::Error| {
-        eprintln!("[models] {url}: {e:?}");
+        crate::logfile::line(&format!("[models] {url}: {e:?}"));
         if e.is_timeout() {
             format!("{host} did not answer in time.")
         } else if e.is_connect() {

@@ -226,7 +226,7 @@ impl DetectorState {
             ),
         };
         if let Some(reason) = &provider.fallback_reason {
-            eprintln!("[models] detector runs on the CPU: {reason}");
+            crate::logfile::line(&format!("[models] detector runs on the CPU: {reason}"));
         }
         *self.provider.lock().map_err(|e| e.to_string())? = Some(provider);
         let id = DetectorId {
