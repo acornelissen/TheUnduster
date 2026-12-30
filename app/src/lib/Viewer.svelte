@@ -1129,6 +1129,7 @@
 
 <style>
   .viewer-canvas-wrap {
+    container-type: inline-size;
     position: relative;
     overflow: hidden; /* the divider sticks out at either end */
     width: 100%;
@@ -1187,9 +1188,18 @@
   }
   .tool-palette {
     left: var(--space-3);
+    flex-wrap: wrap;
+    max-width: calc(100% - 2 * var(--space-3));
   }
   .zoom-palette {
     right: var(--space-3);
+  }
+  /* No room for both side by side, with a mark selected or a brush in hand. */
+  @container (max-width: 840px) {
+    .zoom-palette {
+      top: var(--space-3);
+      bottom: auto;
+    }
   }
   .zoom-readout {
     min-width: 4ch;
