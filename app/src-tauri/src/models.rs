@@ -1,21 +1,30 @@
-//! The models the app downloads: what they are, where they are kept, the
-//! check a file passes before it is loaded, and the download itself.
+//! The models the app downloads: what they are, where they are kept, and the
+//! check a file passes before it is loaded. `model_download` gets them.
 
 use std::collections::HashMap;
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
+use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use fd_heal::OutputRange;
+use futures_util::future::{AbortHandle, AbortRegistration};
 use sha2::{Digest, Sha256};
-use tauri::{Emitter, Manager, State};
+use tauri::{Manager, State};
 
 use crate::detect::InpainterState;
 
 pub enum Purpose {
     Detector,
     Inpainter { output: OutputRange },
+}
+
+impl Purpose {
+    /// For messages to the operator.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Purpose::Detector => "dust detector",
+            Purpose::Inpainter { .. } => "healing model",
+        }
+    }
 }
 
 /// One model the app can download. Every file is pinned by its hash, so a
@@ -61,9 +70,16 @@ pub static FILM_DUST: ModelAsset = ModelAsset {
 pub static ASSETS: [&ModelAsset; 2] = [&LAMA, &FILM_DUST];
 
 impl ModelAsset {
+    pub fn by_id(id: &str) -> Result<&'static ModelAsset, String> {
+        ASSETS
+            .into_iter()
+            .find(|asset| asset.id == id)
+            .ok_or_else(|| format!("unknown model: {id}"))
+    }
+
     /// Named after the content, so a newer version never mixes with an old
     /// file.
-    fn file_name(&self) -> String {
+    pub fn file_name(&self) -> String {
         format!("{}-{}.onnx", self.id, &self.sha256[..16])
     }
 
@@ -84,6 +100,10 @@ impl ModelAsset {
 #[derive(Clone, Debug, PartialEq)]
 pub enum AssetState {
     Missing,
+    Downloading {
+        received: u64,
+        total: u64,
+    },
     /// On disk and checked. An inpainter is loaded as well.
     Ready,
     /// The file had the wrong content and was set aside.
@@ -95,11 +115,29 @@ pub enum AssetState {
     },
 }
 
+impl AssetState {
+    /// What went wrong, if anything did.
+    pub fn problem(&self) -> Option<&str> {
+        match self {
+            AssetState::Damaged { reason } | AssetState::Failed { reason } => Some(reason),
+            AssetState::Missing | AssetState::Downloading { .. } | AssetState::Ready => None,
+        }
+    }
+}
+
+struct Download {
+    received: u64,
+    abort: AbortHandle,
+}
+
 /// The models folder and the state of every asset.
 pub struct ModelStore {
     /// Only known once the app is set up, which is after the store exists.
     dir: OnceLock<PathBuf>,
     states: Mutex<HashMap<&'static str, AssetState>>,
+    /// Kept apart from `states`, so a cancelled download uncovers what was
+    /// true before it.
+    downloads: Mutex<HashMap<&'static str, Download>>,
     startup_done: Mutex<bool>,
     startup_ended: Condvar,
 }
@@ -119,6 +157,7 @@ impl ModelStore {
         ModelStore {
             dir: OnceLock::new(),
             states: Mutex::new(HashMap::new()),
+            downloads: Mutex::new(HashMap::new()),
             startup_done: Mutex::new(false),
             startup_ended: Condvar::new(),
         }
@@ -131,12 +170,52 @@ impl ModelStore {
             .ok_or_else(|| "The folder for models could not be opened.".to_string())
     }
 
+    fn downloads(&self) -> MutexGuard<'_, HashMap<&'static str, Download>> {
+        self.downloads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Claims the asset for one download; `None` while another has it. The
+    /// download stops when it runs under the returned registration.
+    pub fn begin_download(&self, asset: &'static ModelAsset) -> Option<AbortRegistration> {
+        let mut downloads = self.downloads();
+        if downloads.contains_key(asset.id) {
+            return None;
+        }
+        let (abort, registration) = AbortHandle::new_pair();
+        downloads.insert(asset.id, Download { received: 0, abort });
+        Some(registration)
+    }
+
+    pub fn set_received(&self, asset: &ModelAsset, received: u64) {
+        if let Some(download) = self.downloads().get_mut(asset.id) {
+            download.received = received;
+        }
+    }
+
+    pub fn cancel_download(&self, asset: &ModelAsset) {
+        if let Some(download) = self.downloads().get(asset.id) {
+            download.abort.abort();
+        }
+    }
+
+    pub fn end_download(&self, asset: &ModelAsset) {
+        self.downloads().remove(asset.id);
+    }
+
     pub fn state(&self, asset: &ModelAsset) -> AssetState {
+        if let Some(download) = self.downloads().get(asset.id) {
+            return AssetState::Downloading {
+                received: download.received,
+                total: asset.size,
+            };
+        }
         let states = self.states.lock().unwrap_or_else(PoisonError::into_inner);
         states.get(asset.id).cloned().unwrap_or(AssetState::Missing)
     }
 
-    fn set_state(&self, asset: &'static ModelAsset, state: AssetState) {
+    pub fn set_state(&self, asset: &'static ModelAsset, state: AssetState) {
         let mut states = self.states.lock().unwrap_or_else(PoisonError::into_inner);
         states.insert(asset.id, state);
     }
@@ -175,7 +254,7 @@ impl<R: tauri::Runtime> Drop for StartupGuard<R> {
 
 /// Checks and loads the installed models on a thread of its own: LaMa alone
 /// takes two to three seconds, and the window should not wait for it.
-pub fn load_at_startup(app: &tauri::AppHandle) {
+pub fn load_at_startup<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     let guard = StartupGuard(app.clone());
     std::thread::spawn(move || {
         let app = &guard.0;
@@ -213,7 +292,7 @@ fn open_models_dir<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<PathB
 /// mean-fill dev stub, so it records that fact explicitly rather than making
 /// `inpainter_status` guess later by comparing file hashes.
 #[cfg(debug_assertions)]
-fn load_fixture_inpainter(app: &tauri::AppHandle) {
+fn load_fixture_inpainter<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     let inpainter = app.state::<InpainterState>();
     if !inpainter.is_loaded() && std::env::var("UNDUSTER_NO_FIXTURE_INPAINT").is_err() {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../engine/fixtures");
@@ -222,7 +301,7 @@ fn load_fixture_inpainter(app: &tauri::AppHandle) {
 }
 
 /// Checks the asset's file, puts it to use and records how that went.
-fn load_installed<R: tauri::Runtime>(
+pub fn load_installed<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     asset: &'static ModelAsset,
 ) -> AssetState {
@@ -237,7 +316,7 @@ fn load_installed<R: tauri::Runtime>(
         Ok(()) => AssetState::Ready,
         Err(state) => state,
     };
-    if let AssetState::Damaged { reason } | AssetState::Failed { reason } = &state {
+    if let Some(reason) = state.problem() {
         eprintln!("[models] {}: {reason}", asset.id);
     }
     store.set_state(asset, state.clone());
@@ -304,92 +383,6 @@ fn check_file(path: &Path, asset: &ModelAsset) -> std::io::Result<Option<ModelBy
     Ok((hex_encode(&model.hash) == asset.sha256).then_some(model))
 }
 
-/// Single-flight guard plus cooperative cancel flag for
-/// `download_inpaint_model`, mirroring the job queue's running/cancel pair:
-/// begin clears any stale cancel, cancel only lands while a download runs,
-/// and the download loop polls the flag between chunks.
-#[derive(Default)]
-pub struct ModelDownloadState {
-    running: AtomicBool,
-    cancel_requested: AtomicBool,
-}
-
-impl ModelDownloadState {
-    /// Claims the single-flight flag (false -> true) and clears any cancel
-    /// left over from a previous download. Returns false when a download is
-    /// already running.
-    pub fn try_begin(&self) -> bool {
-        let won = self
-            .running
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok();
-        if won {
-            self.cancel_requested.store(false, Ordering::SeqCst);
-        }
-        won
-    }
-
-    /// Clears both flags; called by the drop guard when the download task
-    /// completes or unwinds.
-    pub fn finish(&self) {
-        self.cancel_requested.store(false, Ordering::SeqCst);
-        self.running.store(false, Ordering::SeqCst);
-    }
-
-    /// Requests a cooperative abort of the running download, if any.
-    /// Returns true when the request landed on a live download.
-    pub fn request_cancel(&self) -> bool {
-        if self.running.load(Ordering::SeqCst) {
-            self.cancel_requested.store(true, Ordering::SeqCst);
-            true
-        } else {
-            false
-        }
-    }
-
-    /// True when the running download has been asked to stop; polled by the
-    /// download loop between chunks.
-    pub fn cancel_requested(&self) -> bool {
-        self.cancel_requested.load(Ordering::SeqCst)
-    }
-}
-
-/// Clears the download-in-progress flag when dropped, including on unwind,
-/// so a panic anywhere in the download task can never wedge the single-flight
-/// gate permanently. Mirrors `lib.rs`'s `ScanFlagGuard`.
-struct DownloadFlagGuard(tauri::AppHandle);
-
-impl Drop for DownloadFlagGuard {
-    fn drop(&mut self) {
-        self.0.state::<ModelDownloadState>().finish();
-    }
-}
-
-#[derive(serde::Serialize, Clone)]
-pub struct ModelProgress {
-    pub received: u64,
-    pub total: Option<u64>,
-}
-
-#[derive(serde::Serialize, Clone)]
-pub struct ModelError {
-    pub message: String,
-}
-
-/// File name for the in-progress download before it is verified and renamed
-/// into place. The `tmp-unduster` marker keeps it visually distinct from a
-/// real model file (and is what `cache::sweep_stale_temps` filters on); the pid
-/// suffix keeps two app instances from clobbering each other's in-flight
-/// download.
-fn tmp_file_name(pid: u32) -> String {
-    format!("lama.onnx.tmp-unduster-{pid}")
-}
-
-fn lama_tmp_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    let dir = app.state::<ModelStore>().dir()?.to_path_buf();
-    Ok(dir.join(tmp_file_name(std::process::id())))
-}
-
 /// A model file's content and its SHA-256. Hashing and loading both use these
 /// bytes, so the hash cannot describe a file that was swapped in between.
 ///
@@ -417,42 +410,7 @@ impl ModelBytes {
     }
 }
 
-/// Streams `path` through SHA-256 in 1MB chunks, returning the raw digest.
-/// Streaming (rather than reading the whole file into memory) matters here:
-/// the model is ~200MB.
-pub fn file_sha256(path: &Path) -> Result<[u8; 32], String> {
-    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; 1024 * 1024];
-    loop {
-        let n = file.read(&mut buf).map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    let digest = hasher.finalize();
-    let mut result = [0u8; 32];
-    result.copy_from_slice(&digest);
-    Ok(result)
-}
-
-/// Streams `path` through SHA-256 in 1MB chunks and compares against
-/// `expected_hex`. Streaming (rather than reading the whole file into
-/// memory) matters here: the model is ~200MB.
-pub fn verify_sha256(path: &Path, expected_hex: &str) -> Result<(), String> {
-    let digest = file_sha256(path)?;
-    let actual_hex = hex_encode(&digest);
-    if actual_hex.eq_ignore_ascii_case(expected_hex) {
-        Ok(())
-    } else {
-        Err(format!(
-            "checksum mismatch: expected {expected_hex}, got {actual_hex}"
-        ))
-    }
-}
-
-fn hex_encode(bytes: &[u8]) -> String {
+pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
     for b in bytes {
         s.push_str(&format!("{b:02x}"));
@@ -506,142 +464,11 @@ pub fn inpainter_status(
 #[tauri::command(async)]
 pub fn inpainter_load_error(store: State<'_, ModelStore>) -> Option<String> {
     store.wait_for_startup();
-    match store.state(&LAMA) {
-        AssetState::Damaged { reason } | AssetState::Failed { reason } => Some(reason),
-        AssetState::Missing | AssetState::Ready => None,
-    }
-}
-
-/// No chunk for this long means the connection stalled: fail the download
-/// with a clear message instead of hanging forever (a stalled `reqwest::get`
-/// used to wedge the single-flight flag until app restart). Also used as the
-/// connect timeout -- reqwest's whole-request `timeout()` would be wrong for
-/// a 207MB body, so stall detection is per chunk instead.
-const DOWNLOAD_STALL_SECS: u64 = 30;
-
-/// Runs the fallible body of the download: streams LaMa to a temp file,
-/// verifies its checksum, renames it atomically into place, and loads it into
-/// the inpainter. Split out so `download_inpaint_model` can guarantee
-/// a terminal event (`model-done`, `model-cancelled`, or `model-error`) on
-/// every exit path. A cancel request or a stall surfaces as `Err` here; the
-/// caller reads the cancel flag to tell the two apart.
-async fn run_download(app: &tauri::AppHandle) -> Result<(), String> {
-    let tmp = lama_tmp_path(app)?;
-    let final_path = tmp.with_file_name(LAMA.file_name());
-
-    let client = reqwest::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(DOWNLOAD_STALL_SECS))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let response = client
-        .get(LAMA.urls[0])
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    if !response.status().is_success() {
-        return Err(format!("download failed: HTTP {}", response.status()));
-    }
-    let total = response.content_length();
-    let mut received: u64 = 0;
-    let mut file = tokio::fs::File::create(&tmp)
-        .await
-        .map_err(|e| e.to_string())?;
-    let mut stream = response.bytes_stream();
-    let mut last_emit = std::time::Instant::now();
-    use futures_util::StreamExt;
-    use tokio::io::AsyncWriteExt;
-    loop {
-        // Stall detection per chunk: a healthy download delivers chunks many
-        // times a second, so 30s of silence is a dead connection, not a slow
-        // one.
-        let next = tokio::time::timeout(
-            std::time::Duration::from_secs(DOWNLOAD_STALL_SECS),
-            stream.next(),
-        )
-        .await
-        .map_err(|_| format!("download stalled: no data for {DOWNLOAD_STALL_SECS}s"))?;
-        let Some(chunk) = next else { break };
-        let chunk = chunk.map_err(|e| e.to_string())?;
-        if app.state::<ModelDownloadState>().cancel_requested() {
-            return Err("download cancelled".to_string());
-        }
-        received += chunk.len() as u64;
-        if received > LAMA.size {
-            return Err("download exceeded the expected size".to_string());
-        }
-        file.write_all(&chunk).await.map_err(|e| e.to_string())?;
-        if last_emit.elapsed().as_millis() > 250 {
-            last_emit = std::time::Instant::now();
-            let _ = app.emit("model-progress", ModelProgress { received, total });
-        }
-    }
-    file.flush().await.map_err(|e| e.to_string())?;
-    drop(file);
-
-    let verify_path = tmp.clone();
-    tauri::async_runtime::spawn_blocking(move || verify_sha256(&verify_path, LAMA.sha256))
-        .await
-        .map_err(|e| e.to_string())??;
-
-    std::fs::rename(&tmp, &final_path).map_err(|e| e.to_string())?;
-
-    let app = app.clone();
-    let state = tauri::async_runtime::spawn_blocking(move || load_installed(&app, &LAMA))
-        .await
-        .map_err(|e| e.to_string())?;
-    match state {
-        AssetState::Damaged { reason } | AssetState::Failed { reason } => Err(reason),
-        AssetState::Missing => Err("The file is gone.".to_string()),
-        AssetState::Ready => Ok(()),
-    }
-}
-
-#[tauri::command]
-pub fn download_inpaint_model(app: tauri::AppHandle) -> Result<(), String> {
-    if !app.state::<ModelDownloadState>().try_begin() {
-        return Ok(()); // already running; idempotent from the caller's view
-    }
-    let app_for_task = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let flag_guard = DownloadFlagGuard(app_for_task.clone());
-        let result = run_download(&app_for_task).await;
-        // Read the cancel flag BEFORE the guard drops and clears it: an Err
-        // after a cancel request is the operator's own stop, not a failure
-        // to toast about. Same decided-on-the-flag pattern as the job
-        // worker's job-cancelled emit.
-        let was_cancelled = app_for_task
-            .state::<ModelDownloadState>()
-            .cancel_requested();
-        if result.is_err() {
-            if let Ok(tmp) = lama_tmp_path(&app_for_task) {
-                let _ = std::fs::remove_file(&tmp);
-            }
-        }
-        // The terminal event brings the download button back, so everything a
-        // retry would trip over goes first: the temp file it would share and
-        // the flag that would swallow its request without any event at all.
-        drop(flag_guard);
-        let _ = match result {
-            Ok(()) => app_for_task.emit("model-done", ()),
-            Err(_) if was_cancelled => app_for_task.emit("model-cancelled", ()),
-            Err(message) => app_for_task.emit("model-error", ModelError { message }),
-        };
-    });
-    Ok(())
-}
-
-/// Requests a cooperative abort of the running model download; the download
-/// loop notices between chunks (or its stall timeout fires first) and the
-/// terminal `model-cancelled` event follows. A no-op when nothing is
-/// downloading -- the outcome the operator wanted already holds.
-#[tauri::command]
-pub fn cancel_model_download(app: tauri::AppHandle) -> Result<(), String> {
-    app.state::<ModelDownloadState>().request_cancel();
-    Ok(())
+    store.state(&LAMA).problem().map(str::to_string)
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use tauri::test::MockRuntime;
 
@@ -662,13 +489,17 @@ mod tests {
         assert_ne!(LAMA.id, FILM_DUST.id);
     }
 
-    fn fixture(name: &str) -> Vec<u8> {
+    pub(crate) fn fixture(name: &str) -> Vec<u8> {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../engine/fixtures");
         std::fs::read(fixtures.join(name)).unwrap()
     }
 
-    /// An inpainter whose pinned file is `content`.
     fn asset_of(content: &[u8]) -> &'static ModelAsset {
+        asset_with(content, vec![])
+    }
+
+    /// An inpainter whose pinned file is `content`.
+    pub(crate) fn asset_with(content: &[u8], urls: Vec<&'static str>) -> &'static ModelAsset {
         Box::leak(Box::new(ModelAsset {
             id: "test",
             purpose: Purpose::Inpainter {
@@ -676,12 +507,12 @@ mod tests {
             },
             size: content.len() as u64,
             sha256: Box::leak(hex_encode(&Sha256::digest(content)).into_boxed_str()),
-            urls: &[],
+            urls: urls.leak(),
             old_name: Some("old.onnx"),
         }))
     }
 
-    fn app_with_models_in(dir: &Path) -> tauri::App<MockRuntime> {
+    pub(crate) fn app_with_models_in(dir: &Path) -> tauri::App<MockRuntime> {
         let app = tauri::test::mock_app();
         let store = ModelStore::default();
         store.dir.set(dir.to_path_buf()).unwrap();
@@ -773,49 +604,6 @@ mod tests {
         store.finish_startup();
         rx.recv_timeout(Duration::from_secs(5)).unwrap();
         store.wait_for_startup(); // once over, it stays over
-    }
-
-    #[test]
-    fn sha256_verifies_and_rejects() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("blob.bin");
-        std::fs::write(&p, b"the quick brown fox").unwrap();
-        // shasum -a 256 of "the quick brown fox"
-        let good = "9ecb36561341d18eb65484e833efea61edc74b84cf5e6ae1b81c63533e25fc8f";
-        assert!(verify_sha256(&p, good).is_ok());
-        let err = verify_sha256(&p, &good.replace('9', "a")).unwrap_err();
-        assert!(err.contains("checksum"));
-    }
-
-    #[test]
-    fn download_state_single_flights_and_cancels_only_while_running() {
-        let s = ModelDownloadState::default();
-        // Nothing running: a cancel request lands nowhere.
-        assert!(!s.request_cancel());
-        assert!(!s.cancel_requested());
-
-        assert!(s.try_begin()); // wins the flag
-        assert!(!s.try_begin()); // second caller loses
-        assert!(s.request_cancel());
-        assert!(s.cancel_requested());
-        s.finish();
-        assert!(!s.cancel_requested());
-
-        // A stale cancel from a previous run must not abort the next one.
-        assert!(s.try_begin());
-        assert!(!s.cancel_requested());
-        s.finish();
-    }
-
-    #[test]
-    fn tmp_file_name_is_per_process_and_keeps_the_marker() {
-        let a = tmp_file_name(123);
-        let b = tmp_file_name(456);
-        assert_ne!(a, b);
-        for name in [&a, &b] {
-            assert!(name.starts_with("lama.onnx.tmp-unduster"));
-        }
-        assert!(a.contains("123"));
     }
 
     #[test]

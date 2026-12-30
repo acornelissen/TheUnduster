@@ -23,6 +23,7 @@
     downloadProgressed,
     downloadStarted,
     installedReported,
+    HEALING_MODEL,
     modelStatusOf,
     type InstalledModel,
     type ModelState,
@@ -804,7 +805,8 @@
   });
 
   $effect(() => {
-    const un = listen<{ received: number; total: number | null }>("model-progress", (e) => {
+    const un = listen<{ asset: string; received: number; total: number }>("model-progress", (e) => {
+      if (e.payload.asset !== HEALING_MODEL) return;
       model = downloadProgressed(model, e.payload.received, e.payload.total);
     });
     return () => {
@@ -813,7 +815,8 @@
   });
 
   $effect(() => {
-    const un = listen("model-done", () => {
+    const un = listen<{ asset: string }>("model-done", (e) => {
+      if (e.payload.asset !== HEALING_MODEL) return;
       // Also when a cancel raced completion: the model made it, better outcome.
       model = installedReported(downloadEnded(model), "loaded");
     });
@@ -825,7 +828,8 @@
   $effect(() => {
     // The operator's own cancel: same state reset as model-error, but a
     // quiet activity-log line instead of an error toast.
-    const un = listen("model-cancelled", () => {
+    const un = listen<{ asset: string }>("model-cancelled", (e) => {
+      if (e.payload.asset !== HEALING_MODEL) return;
       model = downloadEnded(model);
       activityLog = pushLog(
         activityLog,
@@ -845,7 +849,8 @@
   });
 
   $effect(() => {
-    const un = listen<{ message: string }>("model-error", (e) => {
+    const un = listen<{ asset: string; message: string }>("model-error", (e) => {
+      if (e.payload.asset !== HEALING_MODEL) return;
       pushError(e.payload.message);
       model = downloadEnded(model);
       void refreshInstalledModel();
@@ -1592,7 +1597,7 @@
     if (modelStatus === "downloading" || modelStatus === "loaded") return;
     model = downloadStarted(model);
     try {
-      await invoke("download_inpaint_model");
+      await invoke("download_model", { asset: HEALING_MODEL });
     } catch (e) {
       // A rejected invoke never started a download, so no terminal event
       // will come to end it.
@@ -1609,7 +1614,7 @@
   async function cancelModelDownload() {
     model = downloadCancelling(model, true);
     try {
-      await invoke("cancel_model_download");
+      await invoke("cancel_model_download", { asset: HEALING_MODEL });
     } catch (e) {
       model = downloadCancelling(model, false);
       pushError(String(e));

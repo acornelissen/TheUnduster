@@ -98,7 +98,7 @@ uv run pytest
 
 ## Models
 
-The healing model (LaMa, ONNX) is not bundled. The app downloads it on first use from a pinned Hugging Face revision and verifies it against a pinned SHA-256 before it's used (`app/src-tauri/src/models.rs`). Until it's downloaded, every defect is filled from the film around it, with no neural inpainting. That works for dust and scratches; large holes over detail come out approximate.
+The healing model (LaMa, ONNX) is not bundled. The app downloads it on first use from a pinned Hugging Face revision and verifies it against a pinned SHA-256, then and at every start, before it's used (`app/src-tauri/src/models.rs`). Until it's downloaded, every defect is filled from the film around it, with no neural inpainting. That works for dust and scratches; large holes over detail come out approximate.
 
 **The defect detector is not trained yet.** It currently ships as a fixture model for development, not a model trained on real film — see `training/DATA.md` for the data collection plan and `training/README.md` for the training pipeline. Detection quality is expected to improve once a model is trained on real data and passes the benchmark gate described there.
 

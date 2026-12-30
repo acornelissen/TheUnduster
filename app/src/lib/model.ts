@@ -1,3 +1,7 @@
+/** Id of the healing model in the backend's asset table. The download commands
+ * take it, and every `model-*` event names the asset it is about. */
+export const HEALING_MODEL = "lama";
+
 /** The backend's `inpainter_status`: what is installed, whether or not a
  * download is running. "fixture" is the debug-only stub. */
 export type InstalledModel = "loaded" | "available" | "missing" | "fixture";

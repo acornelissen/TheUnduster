@@ -25,7 +25,7 @@ fd-infer = { path = "../../engine/crates/fd-infer" }
 fd-heal = { path = "../../engine/crates/fd-heal" }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream"] }
 sha2 = "0.10"
-tokio = { version = "1", features = ["fs", "io-util", "time"] }
+tokio = { version = "1", features = ["fs", "io-util"] }
 futures-util = "0.3"
 zstd = "0.13"
 

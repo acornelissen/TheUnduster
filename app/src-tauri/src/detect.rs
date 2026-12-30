@@ -107,11 +107,11 @@ impl DetectorState {
     /// Only debug builds have a detector to load so far.
     #[cfg_attr(not(debug_assertions), allow(dead_code))]
     pub fn load(&self, path: &Path) -> Result<(), String> {
-        // Hashes the file as loaded; assumes nothing else in the models dir
-        // writes concurrently (TOCTOU note -- the app is the only writer in
-        // practice, via `models::download_inpaint_model`'s atomic rename).
-        let hash = crate::models::file_sha256(path)
-            .map_err(|e| format!("cannot load model {}: {e}", path.display()))?;
+        // Read apart from the load below, which is fine for the fixtures. A
+        // downloaded detector has to load from the bytes that were checked.
+        let hash = ModelBytes::read(path)
+            .map_err(|e| format!("cannot load model {}: {e}", path.display()))?
+            .hash();
         // CoreML first: on Apple Silicon it detects a 168MP frame in ~9s at
         // ~2.9 GB peak versus ~36s at 11+ GB on the CPU EP (which was
         // enough, stacked with a decoded roll frame, to get the app
@@ -766,7 +766,7 @@ mod tests {
     fn plain_load_never_marks_the_state_as_a_fixture() {
         // Fixture-ness is a property of the CALL SITE, not the file: loading
         // the same fixture file through the regular `load` (as
-        // `download_inpaint_model` does) must not be mistaken for the dev
+        // `models::activate` does) must not be mistaken for the dev
         // autoload.
         let state = InpainterState::default();
         load_as_real(&state);

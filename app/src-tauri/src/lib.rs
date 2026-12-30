@@ -13,6 +13,7 @@ mod images;
 mod job_worker;
 mod jobs;
 mod masks;
+mod model_download;
 mod models;
 mod protocol;
 mod roll;
@@ -177,7 +178,6 @@ pub fn run() {
         .manage(roll::RollState::default())
         .manage(jobs::JobQueue::default())
         .manage(models::ModelStore::new())
-        .manage(models::ModelDownloadState::default())
         .menu(build_menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open-scan" => {
@@ -222,8 +222,8 @@ pub fn run() {
             job_worker::cancel_all_jobs,
             models::inpainter_status,
             models::inpainter_load_error,
-            models::download_inpaint_model,
-            models::cancel_model_download
+            model_download::download_model,
+            model_download::cancel_model_download
         ])
         .register_uri_scheme_protocol("tiles", |ctx, request| {
             let images = ctx.app_handle().state::<Mutex<Images>>();

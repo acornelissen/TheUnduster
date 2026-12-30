@@ -23,9 +23,10 @@ TheUnduster is a local desktop application. It processes images entirely on the
 user's machine and does not upload scans or send telemetry. The main areas of
 security interest are:
 
-- **Model download and verification.** The healing model is downloaded on first
-  use from a pinned revision and verified against a pinned SHA-256 before it is
-  used (`app/src-tauri/src/models.rs`). Reports about bypassing that
+- **Model download and verification.** Models are downloaded on request, over
+  https only and from pinned revisions (`app/src-tauri/src/model_download.rs`),
+  and verified against a pinned SHA-256 every time before they are loaded
+  (`app/src-tauri/src/models.rs`). Reports about bypassing that
   verification, or about the download endpoint, are in scope.
 - **File handling.** Decoding untrusted image files (`fd-io`) and reading/writing
   per-roll working state (`app/src-tauri/src/roll.rs`, `cache.rs`).
