@@ -138,3 +138,18 @@ fn blank_frames_that_compress_extremely_well_still_open() {
     encode(&path, &img).unwrap();
     decode(&path).unwrap();
 }
+
+#[test]
+fn a_panic_inside_a_decoder_becomes_an_error() {
+    // The tiff crate multiplies these strip and plane counts in u32, which
+    // panics on overflow in debug builds.
+    let mut file = Tiff::rgb(8, 8, 8);
+    file.planar = true;
+    file.tags = vec![
+        (257, vec![u32::MAX.into()]),
+        (258, vec![8]),
+        (277, vec![65_535]),
+        (278, vec![1]),
+    ];
+    refusal("tif", &file.build());
+}

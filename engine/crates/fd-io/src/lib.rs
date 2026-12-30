@@ -32,22 +32,29 @@ fn ext_of(path: &Path) -> String {
 }
 
 pub fn decode(path: &Path) -> Result<ImageBuf, IoError> {
-    match ext_of(path).as_str() {
+    no_panic(path, || match ext_of(path).as_str() {
         "png" | "jpg" | "jpeg" => png_jpeg::decode(path),
         "tif" | "tiff" => tiff_io::decode(path),
         other => Err(IoError::Unsupported(other.to_string())),
-    }
+    })
+}
+
+/// The image crate warns that decoders may panic on malicious input. The
+/// checks in this crate should come first; this is for what they miss.
+fn no_panic<T>(path: &Path, read: impl FnOnce() -> Result<T, IoError>) -> Result<T, IoError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(read))
+        .unwrap_or_else(|_| Err(decode_err(path, "the file is damaged")))
 }
 
 /// Whether a file has a fourth sample per pixel that `decode` drops, and what
 /// it is labelled as. Reads the header only. Always `None` for PNG and JPEG,
 /// where a fourth sample can only be transparency.
 pub fn probe_extra_sample(path: &Path) -> Result<Option<ExtraSample>, IoError> {
-    match ext_of(path).as_str() {
+    no_panic(path, || match ext_of(path).as_str() {
         "tif" | "tiff" => tiff_io::extra_sample(path),
         "png" | "jpg" | "jpeg" => Ok(None),
         other => Err(IoError::Unsupported(other.to_string())),
-    }
+    })
 }
 
 pub fn encode(path: &Path, img: &ImageBuf) -> Result<(), IoError> {
