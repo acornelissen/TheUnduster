@@ -16,7 +16,7 @@ const HEAL_REACH = 2;
 const ERASE_PAD = 4;
 
 /** Bounds the work on strokes from a sidecar someone else wrote. */
-const MAX_TESTS = 20_000_000;
+const MAX_TESTS = 10_000_000;
 
 /** Mirrors MAX_RADIUS in app/src-tauri/src/masks.rs. */
 const MAX_LINE_RADIUS = 512;
@@ -81,12 +81,15 @@ function shapesOf({ points, radius, boxes, radii }: StrokeData): Shape[] {
 /** Whether all points within `reach` of these four, and all between them, lie
  * in the shape. */
 function covers({ bounds, line }: Shape, corners: Point[], reach: number): boolean {
-  if (!line) {
-    const [x0, y0, x1, y1] = bounds;
-    return corners.every(
-      ([x, y]) => x - reach >= x0 && y - reach >= y0 && x + reach <= x1 && y + reach <= y1,
-    );
+  // First, as most strokes are nowhere near the mark, and plain numbers, as
+  // this runs millions of times.
+  for (const corner of corners) {
+    const x = corner[0];
+    const y = corner[1];
+    if (x - reach < bounds[0] || y - reach < bounds[1]) return false;
+    if (x + reach > bounds[2] || y + reach > bounds[3]) return false;
   }
+  if (!line) return true;
   // A thick line is convex: with the outermost points, the rest is inside.
   const { ax, ay, bx, by, radius } = line;
   const [dx, dy] = [bx - ax, by - ay];
