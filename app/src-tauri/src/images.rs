@@ -165,9 +165,9 @@ struct Entry {
     /// Arc is O(1) and shares the same backing buffer, so the lock is held
     /// only long enough to bump a refcount, not to copy 168MB.
     probs: Option<ProbLayers>,
-    /// File hash of the detector that made `probs`. Another one can be
-    /// loaded while they stay resident; see [`Images::probs_from`].
-    probs_detector: [u8; 32],
+    /// The key of `probs` (`detect::DetectorId::key`). Another detector can
+    /// be loaded while they stay resident; see [`Images::probs_from`].
+    probs_key: [u8; 32],
     /// Memoized [`Images::components`] result for the most recently queried
     /// filter, keyed by the threshold's quantized value ([`quantize_prob`] --
     /// the same rule `threshold_mask_from_probs` compares against, so the memo
@@ -307,7 +307,7 @@ impl Images {
                 image: prepared.image,
                 pyramid: prepared.pyramid,
                 probs: None,
-                probs_detector: [0; 32],
+                probs_key: [0; 32],
                 components_memo: None,
                 healed: None,
                 revs: TileRevs::default(),
@@ -471,12 +471,12 @@ impl Images {
         self.entries.get(&id).map(|e| e.revs)
     }
 
-    /// The resident probabilities, but only when the detector with file hash
-    /// `detector` made them: a heal records that hash as its provenance.
-    pub fn probs_from(&self, id: u64, detector: &[u8; 32]) -> Option<Arc<Vec<u8>>> {
+    /// The resident probabilities, but only when `key` is theirs: a heal
+    /// records it as its provenance.
+    pub fn probs_from(&self, id: u64, key: &[u8; 32]) -> Option<Arc<Vec<u8>>> {
         let entry = self.entries.get(&id)?;
         let (probs, _) = entry.probs.as_ref()?;
-        (entry.probs_detector == *detector).then(|| probs.clone())
+        (entry.probs_key == *key).then(|| probs.clone())
     }
 
     /// (original, healed, mask) for export verification and encoding, but
@@ -546,14 +546,14 @@ impl Images {
     /// pyramid (typically built off-lock alongside inference). Validates
     /// `probs.len()` against the entry's native dims and each pyramid level's
     /// dims against the entry's display-pyramid levels; rejects on any
-    /// mismatch or unknown id, storing nothing. `detector` is the file hash
-    /// of the model that made them.
+    /// mismatch or unknown id, storing nothing. `key` is what
+    /// `probs_from` will know them by.
     pub fn set_probs_built(
         &mut self,
         id: u64,
         probs: Vec<u8>,
         mut pyramid: ProbPyramid,
-        detector: [u8; 32],
+        key: [u8; 32],
     ) -> bool {
         let Some(entry) = self.entries.get_mut(&id) else {
             return false;
@@ -571,7 +571,7 @@ impl Images {
         }
         pyramid.levels[0].data = Vec::new(); // see `ProbLayers`
         entry.probs = Some((Arc::new(probs), Arc::new(pyramid)));
-        entry.probs_detector = detector;
+        entry.probs_key = key;
         // Fresh probabilities invalidate any memoized component walk -- it
         // was computed against the probs this call just replaced.
         entry.components_memo = None;

@@ -4,8 +4,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fd_heal::OutputRange;
-use fd_infer::{Detector, DetectorSpec, Dust, Environment, Ep};
+use fd_infer::{Detector, DetectorSpec, Dust, Environment, Ep, InputMapping, OutputKind};
 use fd_io::ImageBuf;
+use sha2::{Digest, Sha256};
 
 use crate::models::{hex_encode, ModelBytes};
 
@@ -21,10 +22,56 @@ pub struct DetectorProvider {
     pub fallback_reason: Option<String>,
 }
 
-/// Loaded model together with its file SHA-256.
+/// Everything about a loaded detector that decides what it finds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DetectorId {
+    /// SHA-256 of the model file.
+    file: [u8; 32],
+    spec: DetectorSpec,
+}
+
+impl DetectorId {
+    /// Names what this detector finds when told how dust stands out. Results
+    /// are stored under it (probabilities, counts, heals), so those made any
+    /// other way never answer for these.
+    pub fn key(&self, dust: Dust) -> [u8; 32] {
+        // No `..`: what is added to a spec has to be added here as well.
+        let DetectorSpec {
+            input,
+            output,
+            threshold,
+            min_contrast,
+        } = self.spec;
+        let mut key = Sha256::new();
+        key.update(self.file);
+        match input {
+            InputMapping::Byte255 => key.update([0]),
+            InputMapping::FilmTransmission { floor } => {
+                key.update([1]);
+                key.update(floor.to_le_bytes());
+            }
+        }
+        key.update([match output {
+            OutputKind::Logits => 0,
+            OutputKind::Probability => 1,
+        }]);
+        key.update(threshold.to_le_bytes());
+        key.update([min_contrast.is_some() as u8]);
+        key.update(min_contrast.unwrap_or_default().to_le_bytes());
+        key.update([match dust {
+            Dust::Light => 0,
+            Dust::Dark => 1,
+        }]);
+        key.finalize().into()
+    }
+}
+
+/// Taken for every scan until the film type is known.
+const DUST: Dust = Dust::Light;
+
 struct LoadedDetector {
     detector: Detector,
-    hash: [u8; 32],
+    id: DetectorId,
 }
 
 /// Cheaply cloneable handle: Task 3's detect command clones it into a
@@ -33,15 +80,15 @@ struct LoadedDetector {
 pub struct DetectorState {
     env: Environment,
     model: Arc<Mutex<Option<LoadedDetector>>>,
-    /// The loaded model's file hash, mirrored out of `model` into its own
-    /// briefly-held lock so `hash()` never waits on `model`. Detection holds
+    /// The loaded model's id, mirrored out of `model` into its own
+    /// briefly-held lock so `key()` never waits on `model`. Detection holds
     /// `model` for the whole tile sweep (~9s per frame, a full roll during a
-    /// scan), and `enqueue_exports` reads this hash from the main thread --
+    /// scan), and `enqueue_exports` reads this id from the main thread --
     /// reading it through `model` would freeze the app for that window, the
     /// same defect fixed for the inpainter (TheUnduster-2jv). Written only at
     /// load, so this lock is never held long enough to contend.
-    hash: Arc<Mutex<Option<[u8; 32]>>>,
-    /// Set together with `hash`, and separate from `model` for the same
+    id: Arc<Mutex<Option<DetectorId>>>,
+    /// Set together with `id`, and separate from `model` for the same
     /// reason.
     provider: Arc<Mutex<Option<DetectorProvider>>>,
     /// Folder that holds one compiled CoreML copy per model. `None` compiles
@@ -68,7 +115,7 @@ impl DetectorState {
         DetectorState {
             env,
             model: Arc::new(Mutex::new(None)),
-            hash: Arc::new(Mutex::new(None)),
+            id: Arc::new(Mutex::new(None)),
             provider: Arc::new(Mutex::new(None)),
             coreml_cache_root: Arc::new(Mutex::new(None)),
         }
@@ -144,32 +191,30 @@ impl DetectorState {
             eprintln!("[models] detector runs on the CPU: {reason}");
         }
         *self.provider.lock().map_err(|e| e.to_string())? = Some(provider);
-        let hash = model.hash();
-        // Mirror the hash before taking `model`, matching the inpainter: the
-        // standalone `hash()` read stays cheap and current.
-        *self.hash.lock().map_err(|e| e.to_string())? = Some(hash);
-        *self.model.lock().map_err(|e| e.to_string())? = Some(LoadedDetector {
-            detector: det,
-            hash,
-        });
+        let id = DetectorId {
+            file: model.hash(),
+            spec,
+        };
+        // Mirror the id before taking `model`, matching the inpainter: the
+        // standalone `key()` read stays cheap and current.
+        *self.id.lock().map_err(|e| e.to_string())? = Some(id);
+        *self.model.lock().map_err(|e| e.to_string())? = Some(LoadedDetector { detector: det, id });
         Ok(())
     }
 
     #[cfg(test)]
     pub fn detect(&self, img: &ImageBuf) -> Result<Vec<u8>, String> {
-        self.detect_hashed_with_progress(img, Dust::Light, &mut |_, _| ControlFlow::Continue(()))
+        self.detect_keyed(img, &mut |_, _| ControlFlow::Continue(()))
             .map(|(probs, _)| probs)
     }
 
-    /// Runs `Detector::detect` and reads the model's file hash under one lock
+    /// Runs `Detector::detect` and works out the result's key under one lock
     /// acquisition, mirroring `InpainterState::with_inpainter_hashed`: with two
-    /// separate locks a model load could complete between them, and the hash
-    /// recorded for cache provenance would name a model that did not make
-    /// `probs`.
-    pub fn detect_hashed_with_progress(
+    /// separate locks a model load could complete between them, and the result
+    /// would be stored under the name of a model that did not make it.
+    pub fn detect_keyed(
         &self,
         img: &ImageBuf,
-        dust: Dust,
         progress: &mut dyn FnMut(usize, usize) -> ControlFlow<()>,
     ) -> Result<(Vec<u8>, [u8; 32]), String> {
         let mut guard = self.model.lock().map_err(|e| e.to_string())?;
@@ -177,25 +222,25 @@ impl DetectorState {
             Some(loaded) => {
                 let probs = loaded
                     .detector
-                    .detect(img, dust, progress)
+                    .detect(img, DUST, progress)
                     .map_err(|e| e.to_string())?;
-                Ok((probs, loaded.hash))
+                Ok((probs, loaded.id.key(DUST)))
             }
             None => Err("no detector loaded".to_string()),
         }
     }
 
-    /// The producing detector's file hash, for cache provenance. `None` on
-    /// no detector loaded, or (via `.ok()`) on a poisoned mutex -- unlike
-    /// sibling methods, poisoning is not propagated as `Err` here: a
-    /// poisoned state already fails `detect()` loudly on the hot path, so a
-    /// cache write/read on this path just skips instead of erroring.
+    /// The key of what the loaded detector finds. `None` on no detector
+    /// loaded, or (via `.ok()`) on a poisoned mutex -- unlike sibling methods,
+    /// poisoning is not propagated as `Err` here: a poisoned state already
+    /// fails `detect_keyed` loudly on the hot path, so a cache write/read on
+    /// this path just skips instead of erroring.
     ///
-    /// Reads the `hash` mirror, NOT `model`: detection holds `model` for
+    /// Reads the `id` mirror, NOT `model`: detection holds `model` for
     /// seconds-to-minutes and this runs on the main-thread `enqueue_exports`
     /// command, so locking `model` here would freeze the app (TheUnduster-2jv).
-    pub fn hash(&self) -> Option<[u8; 32]> {
-        *self.hash.lock().ok()?
+    pub fn key(&self) -> Option<[u8; 32]> {
+        Some((*self.id.lock().ok()?)?.key(DUST))
     }
 
     /// What the loaded detector runs on, or `None` when none is loaded. Never
@@ -400,10 +445,10 @@ mod tests {
     }
 
     #[test]
-    fn detect_hashed_with_progress_fires_the_callback_and_pairs_the_hash() {
+    fn detect_keyed_fires_the_callback_and_pairs_the_key() {
         let state = DetectorState::default();
         state.load_fixture(&fixture()).unwrap();
-        let expected_hash = state.hash().unwrap();
+        let expected_key = state.key().unwrap();
         let img = ImageBuf {
             width: 64,
             height: 48,
@@ -413,14 +458,14 @@ mod tests {
             exif: None,
         };
         let mut calls: Vec<(usize, usize)> = Vec::new();
-        let (probs, hash) = state
-            .detect_hashed_with_progress(&img, Dust::Light, &mut |done, total| {
+        let (probs, key) = state
+            .detect_keyed(&img, &mut |done, total| {
                 calls.push((done, total));
                 ControlFlow::Continue(())
             })
             .unwrap();
         assert_eq!(probs.len(), 64 * 48);
-        assert_eq!(hash, expected_hash);
+        assert_eq!(key, expected_key);
         assert!(
             !calls.is_empty(),
             "at least one tile should fire the callback"
@@ -433,7 +478,7 @@ mod tests {
     }
 
     #[test]
-    fn detect_hashed_with_progress_errors_without_a_model() {
+    fn detect_keyed_errors_without_a_model() {
         let state = DetectorState::default();
         let img = ImageBuf {
             width: 8,
@@ -444,7 +489,7 @@ mod tests {
             exif: None,
         };
         assert!(state
-            .detect_hashed_with_progress(&img, Dust::Light, &mut |_, _| ControlFlow::Continue(()))
+            .detect_keyed(&img, &mut |_, _| ControlFlow::Continue(()))
             .unwrap_err()
             .contains("no detector"));
     }
@@ -485,7 +530,7 @@ mod tests {
         if !runs_on_coreml(&state) {
             return;
         }
-        let hex = hex_encode(&state.hash().unwrap());
+        let hex = hex_encode(&ModelBytes::read(&fixture()).unwrap().hash());
         let cached = dir.path().join("coreml").join(hex);
         assert!(std::fs::read_dir(&cached).unwrap().next().is_some());
     }
@@ -559,14 +604,60 @@ mod tests {
     }
 
     #[test]
-    fn loaded_detector_exposes_file_hash() {
+    fn a_loaded_detector_has_a_key() {
         let state = DetectorState::default();
-        assert!(state.hash().is_none());
+        assert!(state.key().is_none());
         state.load_fixture(&fixture()).unwrap();
-        let h = state.hash().expect("hash after load");
+        let key = state.key().expect("key after load");
         // stable across loads of the same file
         state.load_fixture(&fixture()).unwrap();
-        assert_eq!(state.hash().unwrap(), h);
+        assert_eq!(state.key().unwrap(), key);
+    }
+
+    #[test]
+    fn the_key_tells_apart_everything_that_changes_a_result() {
+        let film = DetectorId {
+            file: [1; 32],
+            spec: fd_infer::FILM_DUST,
+        };
+        let with = |spec| DetectorId { spec, ..film }.key(Dust::Light);
+        let keys = [
+            film.key(Dust::Light),
+            film.key(Dust::Dark),
+            DetectorId {
+                file: [2; 32],
+                ..film
+            }
+            .key(Dust::Light),
+            with(DetectorSpec {
+                input: InputMapping::FilmTransmission { floor: 0.04 },
+                ..film.spec
+            }),
+            with(DetectorSpec {
+                input: InputMapping::Byte255,
+                ..film.spec
+            }),
+            with(DetectorSpec {
+                output: OutputKind::Logits,
+                ..film.spec
+            }),
+            with(DetectorSpec {
+                threshold: 0.4,
+                ..film.spec
+            }),
+            with(DetectorSpec {
+                min_contrast: Some(2.0),
+                ..film.spec
+            }),
+            with(DetectorSpec {
+                min_contrast: None,
+                ..film.spec
+            }),
+        ];
+        let different: std::collections::HashSet<_> = keys.iter().collect();
+        assert_eq!(different.len(), keys.len());
+        // Zeros stand for "no detector" in a heal's provenance.
+        assert!(!keys.contains(&[0; 32]));
     }
 
     #[test]
@@ -627,8 +718,8 @@ mod tests {
     }
 
     #[test]
-    fn detector_hash_does_not_block_while_a_detect_holds_the_model() {
-        // Detection holds `model` for its whole tile sweep; `hash()` must read
+    fn detector_key_does_not_block_while_a_detect_holds_the_model() {
+        // Detection holds `model` for its whole tile sweep; `key()` must read
         // the mirror instead, so the main-thread enqueue_exports command never
         // waits on it. Mirror of the inpainter test. See TheUnduster-2jv.
         use std::sync::mpsc;
@@ -649,19 +740,19 @@ mod tests {
 
         entered_rx.recv().unwrap();
 
-        let hash_state = state.clone();
-        let (hash_tx, hash_rx) = mpsc::channel();
+        let key_state = state.clone();
+        let (key_tx, key_rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let _ = hash_tx.send(hash_state.hash());
+            let _ = key_tx.send(key_state.key());
         });
-        let answered = hash_rx.recv_timeout(Duration::from_secs(2));
+        let answered = key_rx.recv_timeout(Duration::from_secs(2));
 
         release_tx.send(()).unwrap();
         detect.join().unwrap();
 
         assert!(
             matches!(answered, Ok(Some(_))),
-            "hash() blocked on the model lock held by a running detect"
+            "key() blocked on the model lock held by a running detect"
         );
     }
 

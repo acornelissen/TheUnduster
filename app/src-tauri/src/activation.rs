@@ -412,8 +412,8 @@ pub(crate) async fn activate_frame<R: tauri::Runtime>(
     // id is harmless: set_probs_built validates and drops the result.
     // Read path only (cache lookup, not a write): a race against a
     // concurrent model swap is a benign cache miss.
-    if let (Some((roll_dir, file_name)), Some(hash)) =
-        (roll.frame_for_image(info.id)?, detector.hash())
+    if let (Some((roll_dir, file_name)), Some(key)) =
+        (roll.frame_for_image(info.id)?, detector.key())
     {
         let cache_path = roll::probs_cache_path(&roll_dir, &file_name);
         let source_path = roll_dir.join(&file_name);
@@ -424,7 +424,7 @@ pub(crate) async fn activate_frame<R: tauri::Runtime>(
         tauri::async_runtime::spawn(async move {
             let hit = tauri::async_runtime::spawn_blocking(move || {
                 let stamp = stamp_or_skip(&source_path)?;
-                cache::read_probs(&cache_path, width, height, &hash, &stamp)
+                cache::read_probs(&cache_path, width, height, &key, &stamp)
                     .map(|probs| (build_prob_pyramid_u8(&probs, &level_dims), probs))
             })
             .await
@@ -432,7 +432,7 @@ pub(crate) async fn activate_frame<R: tauri::Runtime>(
             .flatten();
             if let Some((pyramid, probs)) = hit {
                 if let Ok(mut guard) = app_for_restore.state::<Mutex<Images>>().lock() {
-                    guard.set_probs_built(id, probs, pyramid, hash);
+                    guard.set_probs_built(id, probs, pyramid, key);
                 }
                 emit_tiles_revised(&app_for_restore, id);
             }

@@ -6,7 +6,6 @@ use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use fd_infer::Dust;
 use fd_io::ImageBuf;
 
 use crate::cache::{self, SourceStamp};
@@ -102,7 +101,7 @@ pub(crate) struct Models {
 /// and the heal itself must agree on it. Zeros stand for "no model loaded".
 fn digest(
     inputs: &HealInputs,
-    detector_hash: Option<[u8; 32]>,
+    detection: Option<[u8; 32]>,
     inpainter_hash: Option<[u8; 32]>,
     stamp: &SourceStamp,
 ) -> [u8; 32] {
@@ -110,7 +109,7 @@ fn digest(
         inputs.filter,
         HEAL_DILATE_RADIUS,
         &inputs.strokes,
-        &detector_hash.unwrap_or([0u8; 32]),
+        &detection.unwrap_or([0u8; 32]),
         &inpainter_hash.unwrap_or([0u8; 32]),
         stamp,
     )
@@ -120,7 +119,7 @@ impl Models {
     /// Why nothing can be detected right now, in words for the operator;
     /// None when a detector is loaded.
     pub(crate) fn detector_problem(&self) -> Option<String> {
-        if self.detector.hash().is_some() {
+        if self.detector.key().is_some() {
             return None;
         }
         Some(match &self.detector_error {
@@ -137,7 +136,7 @@ impl Models {
     /// key a comparison but never a cache write; a model swap racing it only
     /// ever produces a mismatch, i.e. a spare heal or re-export.
     pub(crate) fn current_digest(&self, inputs: &HealInputs, stamp: &SourceStamp) -> [u8; 32] {
-        digest(inputs, self.detector.hash(), self.inpainter.hash(), stamp)
+        digest(inputs, self.detector.key(), self.inpainter.hash(), stamp)
     }
 }
 
@@ -182,43 +181,39 @@ pub(crate) struct Healed {
 }
 
 fn cached_probs(
-    detector_hash: Option<[u8; 32]>,
+    detection: Option<[u8; 32]>,
     frame: &SourceFrame,
     cache: Option<&Path>,
 ) -> Option<(Vec<u8>, [u8; 32])> {
-    let hash = detector_hash?;
+    let key = detection?;
     let (width, height) = (frame.image.width, frame.image.height);
-    let probs = cache::read_probs(cache?, width, height, &hash, frame.stamp.as_ref()?)?;
-    Some((probs, hash))
+    let probs = cache::read_probs(cache?, width, height, &key, frame.stamp.as_ref()?)?;
+    Some((probs, key))
 }
 
-/// Runs the model and caches the result. The returned hash is that of the
-/// model that ran, observed under one lock with the run (see
-/// `detect_hashed_with_progress`), so a model loaded meanwhile can never be
-/// credited with another's output.
+/// Runs the model and caches the result. The returned key is that of the model
+/// that ran, observed under one lock with the run (see `detect_keyed`), so a
+/// model loaded meanwhile can never be credited with another's output.
 fn run_detector(
     detector: &DetectorState,
     frame: &SourceFrame,
     cache: Option<&Path>,
     progress: OnStep,
 ) -> Result<(Vec<u8>, [u8; 32]), String> {
-    let (probs, hash) = detector
-        // The same for every scan until the film type is known.
-        .detect_hashed_with_progress(&frame.image, Dust::Light, &mut |done, total| {
-            progress(Step::Detected { done, total })
-        })?;
+    let (probs, key) = detector.detect_keyed(&frame.image, &mut |done, total| {
+        progress(Step::Detected { done, total })
+    })?;
     if let (Some(path), Some(stamp)) = (cache, &frame.stamp) {
         let (width, height) = (frame.image.width, frame.image.height);
-        if let Err(_e) = cache::write_probs(path, &probs, width, height, &hash, stamp) {
+        if let Err(_e) = cache::write_probs(path, &probs, width, height, &key, stamp) {
             #[cfg(debug_assertions)]
             eprintln!("[cache] probs write failed for {}: {_e}", path.display());
         }
     }
-    Ok((probs, hash))
+    Ok((probs, key))
 }
 
-/// Dust probabilities for `frame` and the hash of the detector that made
-/// them: from `cache` when it has them, else from a model run.
+/// Dust probabilities for `frame` and their key (`DetectorId::key`): from `cache` when it has them, else from a model run.
 pub(crate) fn detect_probs(
     models: &Models,
     frame: &SourceFrame,
@@ -228,7 +223,7 @@ pub(crate) fn detect_probs(
     if let Some(problem) = models.detector_problem() {
         return Err(problem);
     }
-    match cached_probs(models.detector.hash(), frame, cache) {
+    match cached_probs(models.detector.key(), frame, cache) {
         Some(hit) => Ok(hit),
         None => run_detector(&models.detector, frame, cache, progress),
     }
@@ -251,10 +246,10 @@ pub(crate) fn ensure_healed(
     masks::validate_strokes(&inputs.strokes)?;
 
     // Right unless this heal ends up running a detector loaded since, which
-    // brings its own hash.
-    let detector_hash = models.detector.hash();
+    // brings its own key.
+    let detection = models.detector.key();
     let nothing_painted = inputs.strokes.iter().all(|s| s.erase);
-    if detector_hash.is_none() && (models.detector_error.is_some() || nothing_painted) {
+    if detection.is_none() && (models.detector_error.is_some() || nothing_painted) {
         return Err(models
             .detector_problem()
             .unwrap_or_else(|| NO_DETECTOR.to_string()));
@@ -273,7 +268,7 @@ pub(crate) fn ensure_healed(
                 });
             }
         }
-        resident_probs = detector_hash.and_then(|hash| Some((images.probs_from(id, &hash)?, hash)));
+        resident_probs = detection.and_then(|key| Some((images.probs_from(id, &key)?, key)));
     } // the registry serves tiles; it must not wait for a heal
 
     // Everything provenance-dependent happens under this one lock: the model
@@ -282,12 +277,12 @@ pub(crate) fn ensure_healed(
     // the other's name.
     models.inpainter.with_inpainter_hashed(|pair| {
         let inpainter_hash = pair.as_ref().map(|(_, hash)| *hash);
-        let provenance_with = |detector_hash| {
+        let provenance_with = |detection| {
             let stamp = frame.stamp.as_ref()?;
-            Some(digest(inputs, detector_hash, inpainter_hash, stamp))
+            Some(digest(inputs, detection, inpainter_hash, stamp))
         };
 
-        if let Some((cache, provenance)) = cache.zip(provenance_with(detector_hash)) {
+        if let Some((cache, provenance)) = cache.zip(provenance_with(detection)) {
             if let Some((healed, mask)) = cache::read_heal(&cache.heal, &frame.image, &provenance) {
                 return Ok(Healed {
                     parts: (frame.image.clone(), Arc::new(healed), Arc::new(mask)),
@@ -301,20 +296,20 @@ pub(crate) fn ensure_healed(
         let probs_cache = cache.map(|c| c.probs.as_path());
         let (width, height) = (frame.image.width, frame.image.height);
         let from_probs = |probs: &[u8]| images::marked_pixels(probs, width, height, inputs.filter);
-        let (detected, detector_hash) = if detector_hash.is_none() {
+        let (detected, detection) = if detection.is_none() {
             (vec![false; width as usize * height as usize], None)
-        } else if let Some((probs, hash)) = resident_probs {
-            (from_probs(&probs), Some(hash))
-        } else if let Some((probs, hash)) = cached_probs(detector_hash, frame, probs_cache) {
-            (from_probs(&probs), Some(hash))
+        } else if let Some((probs, key)) = resident_probs {
+            (from_probs(&probs), Some(key))
+        } else if let Some((probs, key)) = cached_probs(detection, frame, probs_cache) {
+            (from_probs(&probs), Some(key))
         } else {
             if progress(Step::DetectStarted).is_break() {
                 return Err("heal cancelled".to_string());
             }
-            let (probs, hash) = run_detector(&models.detector, frame, probs_cache, progress)?;
-            (from_probs(&probs), Some(hash))
+            let (probs, key) = run_detector(&models.detector, frame, probs_cache, progress)?;
+            (from_probs(&probs), Some(key))
         };
-        let provenance = provenance_with(detector_hash);
+        let provenance = provenance_with(detection);
 
         let mask =
             masks::compose_heal_mask(detected, width, height, HEAL_DILATE_RADIUS, &inputs.strokes)
@@ -519,7 +514,7 @@ mod tests {
         let setup = Setup::new();
         let frame = setup.activate();
         // Detected: pixel 0, all on its own.
-        let detector = setup.models.detector.hash().unwrap();
+        let detector = setup.models.detector.key().unwrap();
         setup.set_probs(frame.resident.unwrap(), detector);
         let all = inputs(vec![]);
         let (healed, _) = setup.heal(&frame, &all);
@@ -543,7 +538,7 @@ mod tests {
         let setup = Setup::new();
         let frame = setup.activate();
         let id = frame.resident.unwrap();
-        setup.set_probs(id, setup.models.detector.hash().unwrap());
+        setup.set_probs(id, setup.models.detector.key().unwrap());
         let (healed, detected) = setup.heal(&frame, &inputs(vec![]));
         assert!(!detected);
         // Pixel 0 plus the 2 px dilation.

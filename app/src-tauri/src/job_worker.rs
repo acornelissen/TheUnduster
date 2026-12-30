@@ -233,8 +233,8 @@ async fn run_job<R: tauri::Runtime>(
                 let images = images_state.lock().map_err(|e| e.to_string())?;
                 if models
                     .detector
-                    .hash()
-                    .is_some_and(|hash| images.probs_from(id, &hash).is_some())
+                    .key()
+                    .is_some_and(|key| images.probs_from(id, &key).is_some())
                 {
                     return Ok(()); // resident and already detected: nothing to do
                 }
@@ -249,7 +249,7 @@ async fn run_job<R: tauri::Runtime>(
             let resident_id = resident.as_ref().and_then(|frame| frame.resident);
             let cache_path = cache_paths.probs;
             let app_for_progress = app.clone();
-            let (probs, detector_hash, stamp, pyramid, marks) =
+            let (probs, key, stamp, pyramid, marks) =
                 tauri::async_runtime::spawn_blocking(move || {
                     let frame = match resident {
                         Some(frame) => frame,
@@ -258,7 +258,7 @@ async fn run_job<R: tauri::Runtime>(
                     // A valid cache entry for the current detector replaces the
                     // (seconds-long) model run: a detect job means detection is
                     // wanted, not necessarily recomputed.
-                    let (probs, hash) =
+                    let (probs, key) =
                         detect_probs(&models, &frame, Some(&cache_path), &mut |step| {
                             narrate(&app_for_progress, resident_id, step);
                             cancel_check(&app_for_progress)
@@ -274,7 +274,7 @@ async fn run_job<R: tauri::Runtime>(
                         filter,
                     );
                     let pyramid = level_dims.map(|dims| build_prob_pyramid_u8(&probs, &dims));
-                    Ok::<_, String>((probs, hash, frame.stamp, pyramid, marks))
+                    Ok::<_, String>((probs, key, frame.stamp, pyramid, marks))
                 })
                 .await
                 .map_err(|e| e.to_string())??;
@@ -324,7 +324,7 @@ async fn run_job<R: tauri::Runtime>(
                     }
                     // A frame closed mid-job is benign for a background detect:
                     // the sidecar result below still lands.
-                    images.set_probs_built(id, probs, pyramid, detector_hash);
+                    images.set_probs_built(id, probs, pyramid, key);
                     drop(images); // emitting reads the new revision from it
                     emit_tiles_revised(app, id);
                 }
@@ -335,7 +335,7 @@ async fn run_job<R: tauri::Runtime>(
                 index,
                 Some(count),
                 Some(bboxes.clone()),
-                stamp.map(|stamp| roll::CountSource::new(&detector_hash, stamp)),
+                stamp.map(|stamp| roll::CountSource::new(&key, stamp)),
             )?;
             // The existing scan event shape, so the filmstrip count/rings
             // update exactly like a roll scan.

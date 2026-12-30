@@ -109,10 +109,10 @@ async fn run_detect(
         .map(|(roll_dir, file_name)| roll::probs_cache_path(&roll_dir, &file_name));
     let models = models(app);
     let app_for_progress = app.clone();
-    let (probs, detector_hash, pyramid) = tauri::async_runtime::spawn_blocking(move || {
+    let (probs, key, pyramid) = tauri::async_runtime::spawn_blocking(move || {
         // Progress narrates tile by tile, mirroring run_heal's per-defect
         // heal-progress emit.
-        let (probs, hash) = detect_probs(&models, &frame, cache_path.as_deref(), &mut |step| {
+        let (probs, key) = detect_probs(&models, &frame, cache_path.as_deref(), &mut |step| {
             if let Step::Detected { done, total } = step {
                 let _ =
                     app_for_progress.emit("detect-progress", DetectProgress { id, done, total });
@@ -120,13 +120,13 @@ async fn run_detect(
             std::ops::ControlFlow::Continue(())
         })?;
         let pyramid = build_prob_pyramid_u8(&probs, &level_dims);
-        Ok::<_, String>((probs, hash, pyramid))
+        Ok::<_, String>((probs, key, pyramid))
     })
     .await
     .map_err(|e| e.to_string())??;
     {
         let mut images = images.lock().map_err(|e| e.to_string())?;
-        if !images.set_probs_built(id, probs, pyramid, detector_hash) {
+        if !images.set_probs_built(id, probs, pyramid, key) {
             return Err(format!(
                 "image {id} closed during detection or detector output size mismatch"
             ));

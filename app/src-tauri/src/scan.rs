@@ -69,7 +69,7 @@ pub(crate) fn scan_roll<R: tauri::Runtime>(
     }
     // The flag is set; if the lookup fails (no roll open) it must be cleared
     // here, since the task carrying the drop guard never spawns.
-    let plan = match roll.scan_plan(models(&app).detector.hash()) {
+    let plan = match roll.scan_plan(models(&app).detector.key()) {
         Ok(plan) => plan,
         Err(e) => {
             roll.clear_scanning();
@@ -103,7 +103,7 @@ pub(crate) fn scan_roll<R: tauri::Runtime>(
             // (a read-only folder), and would only do so again. A new roll
             // goes round even with nothing to scan: its own scan_roll call
             // was turned away, so its roll-done has to come from here.
-            let next = match roll_state.scan_plan(models(&app).detector.hash()) {
+            let next = match roll_state.scan_plan(models(&app).detector.key()) {
                 Ok(next) if next.generation != plan.generation => next,
                 _ => break,
             };
@@ -225,7 +225,7 @@ async fn scan_once<R: tauri::Runtime>(app: &tauri::AppHandle<R>, plan: &roll::Sc
         let app_for_task = app.clone();
         let outcome = tauri::async_runtime::spawn_blocking(move || {
             let frame = SourceFrame::decode(&path)?;
-            let (probs, detector) = detect_probs(&models, &frame, Some(&cache_path), &mut |_| {
+            let (probs, key) = detect_probs(&models, &frame, Some(&cache_path), &mut |_| {
                 // The next roll waits for the detector; stop at the next tile.
                 if app_for_task.state::<roll::RollState>().generation() != generation {
                     return ControlFlow::Break(());
@@ -243,9 +243,7 @@ async fn scan_once<R: tauri::Runtime>(app: &tauri::AppHandle<R>, plan: &roll::Sc
                 frame.image.height,
                 filter,
             );
-            let counted_from = frame
-                .stamp
-                .map(|stamp| roll::CountSource::new(&detector, stamp));
+            let counted_from = frame.stamp.map(|stamp| roll::CountSource::new(&key, stamp));
             Ok::<_, String>((marks, counted_from))
             // `frame` (the full-res pixels) drops here, before the task
             // moves to the next frame.

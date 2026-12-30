@@ -34,7 +34,7 @@ pub const PROBS_MAGIC: &[u8; 8] = b"UNDPROB1";
 /// 3: algorithm version in the header, checksummed payload.
 const PROBS_VERSION: u32 = 3;
 /// magic(8) | version(4) | algo version(4) | width(4) | height(4) |
-/// detector hash(32) | size(8) | mtime_nanos(8) | comp_len(8)
+/// detection key(32) | size(8) | mtime_nanos(8) | comp_len(8)
 const PROBS_HEADER_LEN: usize = 8 + 4 + 4 + 4 + 4 + 32 + 8 + 8 + 8;
 
 /// Compresses one cache payload with a checksum of its content, which every
@@ -174,14 +174,14 @@ pub fn sweep_stale_temps(dir: &Path, max_age: std::time::Duration) -> usize {
 /// Writes width*height u8-quantized probabilities (see
 /// `fd_tiles::quantize_prob` for the quantization rule -- callers quantize
 /// once at their own boundary; this function no longer quantizes), zstd-
-/// compressed, with the producing detector's file hash and the source
+/// compressed, with their key (`detect::DetectorId::key`) and the source
 /// file's stamp in the header. Atomic.
 pub fn write_probs(
     path: &Path,
     probs: &[u8],
     width: u32,
     height: u32,
-    detector_hash: &[u8; 32],
+    detection: &[u8; 32],
     stamp: &SourceStamp,
 ) -> Result<(), String> {
     // Validate dimensions
@@ -203,7 +203,7 @@ pub fn write_probs(
     header.extend_from_slice(&DETECT_ALGO_VERSION.to_le_bytes());
     header.extend_from_slice(&width.to_le_bytes());
     header.extend_from_slice(&height.to_le_bytes());
-    header.extend_from_slice(detector_hash);
+    header.extend_from_slice(detection);
     header.extend_from_slice(&stamp.size.to_le_bytes());
     header.extend_from_slice(&stamp.mtime_nanos.to_le_bytes());
 
@@ -219,14 +219,14 @@ pub fn write_probs(
 
 /// Reads a probs cache written by write_probs. Returns None (never Err) when
 /// the file is absent, malformed, dimension-mismatched, produced by a
-/// different detector, or stamped for a different source file -- malformed
+/// detector or for another kind of dust, or stamped for a different source file -- malformed
 /// files (including any file of another format or algorithm version) are
 /// deleted on sight; well-formed-but-mismatched files are kept.
 pub fn read_probs(
     path: &Path,
     width: u32,
     height: u32,
-    detector_hash: &[u8; 32],
+    detection: &[u8; 32],
     stamp: &SourceStamp,
 ) -> Option<Vec<u8>> {
     let bytes = match std::fs::read(path) {
@@ -283,12 +283,12 @@ pub fn read_probs(
         return None; // dimension mismatch is not corruption
     }
 
-    // Check detector hash
-    let stored_hash: &[u8] = &bytes[offset..offset + 32];
+    // Check the detection key
+    let stored_key: &[u8] = &bytes[offset..offset + 32];
     offset += 32;
 
-    if stored_hash != detector_hash {
-        return None; // hash mismatch is not corruption
+    if stored_key != detection {
+        return None; // key mismatch is not corruption
     }
 
     // Check the source stamp (size, mtime_nanos).
@@ -351,7 +351,7 @@ pub fn read_probs(
     Some(quantized)
 }
 
-/// The detector hash and source stamp a probs cache was made from, read from
+/// The detection key and source stamp a probs cache was made from, read from
 /// the header alone: the roll scan asks this of every frame when a roll
 /// opens. None when there is no such file or `read_probs` would purge it;
 /// like `heal_cache_matches`, a probe never deletes anything.
@@ -397,7 +397,7 @@ const HEAL_HEADER_LEN: usize = 8 + 4 + 4 + 4 + 1 + 1 + 32 + 8;
 /// Strokes are canonicalized as serde_json bytes (deterministic for
 /// identical f32 bit patterns, which is exactly the invariant we want).
 /// Hashed in a fixed, documented order: detection and healing algorithm
-/// versions, threshold, dilate radius, strokes, detector hash, inpainter
+/// versions, threshold, dilate radius, strokes, detection key, inpainter
 /// hash, then the source stamp (size LE, then mtime_nanos LE), and last the
 /// smallest mark, only when it leaves something out: heals and exports from
 /// before it existed keep their names.
@@ -405,7 +405,7 @@ pub fn heal_provenance(
     filter: crate::images::MarkFilter,
     dilate_radius: u32,
     strokes: &[crate::masks::Stroke],
-    detector_hash: &[u8; 32],
+    detection: &[u8; 32],
     inpainter_hash: &[u8; 32],
     source: &SourceStamp,
 ) -> [u8; 32] {
@@ -415,7 +415,7 @@ pub fn heal_provenance(
     hasher.update(filter.threshold.to_le_bytes());
     hasher.update(dilate_radius.to_le_bytes());
     hasher.update(serde_json::to_vec(strokes).unwrap_or_default());
-    hasher.update(detector_hash);
+    hasher.update(detection);
     hasher.update(inpainter_hash);
     hasher.update(source.size.to_le_bytes());
     hasher.update(source.mtime_nanos.to_le_bytes());

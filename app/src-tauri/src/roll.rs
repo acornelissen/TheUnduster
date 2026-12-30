@@ -81,16 +81,17 @@ pub struct Frame {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct CountSource {
     algo_version: u32,
-    /// Hex file hash of the detector.
+    /// Hex detection key (`detect::DetectorId::key`). Versions before it
+    /// existed wrote the detector's file hash, which matches no key.
     detector: String,
     stamp: SourceStamp,
 }
 
 impl CountSource {
-    pub fn new(detector: &[u8; 32], stamp: SourceStamp) -> CountSource {
+    pub fn new(detection: &[u8; 32], stamp: SourceStamp) -> CountSource {
         CountSource {
             algo_version: crate::cache::DETECT_ALGO_VERSION,
-            detector: crate::export_commands::hex(detector),
+            detector: crate::export_commands::hex(detection),
             stamp,
         }
     }
@@ -1057,7 +1058,7 @@ impl RollState {
     /// than the ones here now, and those whose probabilities are not cached
     /// (any more). With no detector there is nothing to compare against, and
     /// old counts stand.
-    pub fn scan_plan(&self, detector: Option<[u8; 32]>) -> Result<ScanPlan, String> {
+    pub fn scan_plan(&self, detection: Option<[u8; 32]>) -> Result<ScanPlan, String> {
         let (dir, generation, frames) = {
             let guard = self.roll.lock().map_err(|e| e.to_string())?;
             let roll = guard.as_ref().ok_or("no roll open")?;
@@ -1077,13 +1078,13 @@ impl RollState {
         let mut to_scan = Vec::new();
         for (index, (file_name, counted, counted_from)) in frames.into_iter().enumerate() {
             let stamp = crate::stamp_or_skip(&dir.join(&file_name));
-            let current = match (detector, stamp) {
+            let current = match (detection, stamp) {
                 (None, _) => true,
                 (Some(_), None) => false,
-                (Some(detector), Some(stamp)) => {
+                (Some(key), Some(stamp)) => {
                     let cached = crate::cache::probs_cache_key(&probs_cache_path(&dir, &file_name));
-                    counted_from == Some(CountSource::new(&detector, stamp))
-                        && cached == Some((detector, stamp))
+                    counted_from == Some(CountSource::new(&key, stamp))
+                        && cached == Some((key, stamp))
                 }
             };
             if !counted || !current {
