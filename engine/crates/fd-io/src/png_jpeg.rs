@@ -11,6 +11,23 @@ use crate::{decode_err, encode_err, ImageBuf, IoError, PixelData};
 /// profiles and text that a small file can inflate without end.
 const MAX_SIDE_BYTES: u64 = 64 * 1024 * 1024;
 
+/// Whether an end-of-image marker follows the start of the picture data. The
+/// decoder fills whatever is missing from a truncated file with grey and
+/// reports success, so this has to be checked here.
+fn jpeg_has_end(bytes: &[u8]) -> bool {
+    // Step over the header segments by their length: an embedded thumbnail
+    // has an end marker of its own.
+    let mut at = 2;
+    while let Some(&[0xff, marker, hi, lo]) = bytes.get(at..at + 4) {
+        match marker {
+            0xda => return bytes[at..].windows(2).any(|m| m == [0xff, 0xd9]),
+            0xff => at += 1, // padding
+            _ => at += 2 + usize::from(u16::from_be_bytes([hi, lo])),
+        }
+    }
+    false
+}
+
 pub fn decode(path: &Path) -> Result<ImageBuf, IoError> {
     let file = File::open(path).map_err(|e| decode_err(path, e))?;
     let file_len = file.metadata().map_err(|e| decode_err(path, e))?.len();
@@ -18,8 +35,14 @@ pub fn decode(path: &Path) -> Result<ImageBuf, IoError> {
         .with_guessed_format()
         .map_err(|e| decode_err(path, e))?;
     // The JPEG decoder starts by reading the whole file into memory.
-    if reader.format() == Some(ImageFormat::Jpeg) && file_len > MAX_DECODED_BYTES {
-        return Err(decode_err(path, "the file is too large for a JPEG"));
+    if reader.format() == Some(ImageFormat::Jpeg) {
+        if file_len > MAX_DECODED_BYTES {
+            return Err(decode_err(path, "the file is too large for a JPEG"));
+        }
+        let bytes = std::fs::read(path).map_err(|e| decode_err(path, e))?;
+        if !jpeg_has_end(&bytes) {
+            return Err(decode_err(path, "the JPEG is cut short"));
+        }
     }
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(MAX_SIDE_BYTES);

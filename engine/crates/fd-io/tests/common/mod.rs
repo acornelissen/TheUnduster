@@ -76,6 +76,22 @@ impl Tiff {
 
     pub fn build_with(&self, pixels: &[u16]) -> Vec<u8> {
         let chunks = self.chunks(pixels);
+        let counts: Vec<u64> = chunks.iter().map(|c| c.len() as u64).collect();
+        // Pixels go last, so truncating a file hits them and not the
+        // directory. The offsets do not change the length of what is before.
+        let mut at = self.directory(&counts, &counts).len() as u64;
+        let mut offsets = Vec::new();
+        for count in &counts {
+            offsets.push(at);
+            at += count;
+        }
+        let mut out = self.directory(&offsets, &counts);
+        out.extend(chunks.concat());
+        out
+    }
+
+    /// Everything before the pixels: file header, tag values and directory.
+    fn directory(&self, offsets: &[u64], counts: &[u64]) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend(if self.big_endian { b"MM" } else { b"II" });
         if self.big_tiff {
@@ -88,13 +104,6 @@ impl Tiff {
         let word = if self.big_tiff { 8 } else { 4 };
         let ifd_pointer = out.len();
         self.put(&mut out, word, 0);
-
-        let mut offsets = Vec::new();
-        for c in &chunks {
-            offsets.push(out.len() as u64);
-            out.extend(c);
-        }
-        let counts = chunks.iter().map(|c| c.len() as u64).collect();
 
         // (tag, field type, values); type 3 = SHORT, 4 = LONG
         let mut entries: Vec<(u16, u16, Vec<u64>)> = vec![
@@ -110,13 +119,13 @@ impl Tiff {
             Some((w, h)) => {
                 entries.push((322, 4, vec![w.into()]));
                 entries.push((323, 4, vec![h.into()]));
-                entries.push((324, 4, offsets));
-                entries.push((325, 4, counts));
+                entries.push((324, 4, offsets.to_vec()));
+                entries.push((325, 4, counts.to_vec()));
             }
             None => {
-                entries.push((273, 4, offsets));
+                entries.push((273, 4, offsets.to_vec()));
                 entries.push((278, 4, vec![self.rows_per_strip.into()]));
-                entries.push((279, 4, counts));
+                entries.push((279, 4, counts.to_vec()));
             }
         }
         if self.predictor {

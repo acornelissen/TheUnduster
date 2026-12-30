@@ -4,7 +4,7 @@
 mod common;
 
 use common::{decode_bytes, Tiff};
-use fd_io::{decode, ImageBuf, PixelData};
+use fd_io::{decode, encode, ImageBuf, PixelData};
 
 /// The decode error text; panics when the file was accepted.
 fn refusal(ext: &str, bytes: &[u8]) -> String {
@@ -12,6 +12,18 @@ fn refusal(ext: &str, bytes: &[u8]) -> String {
         Ok(img) => panic!("decoded as {}x{}", img.width, img.height),
         Err(e) => e.to_string(),
     }
+}
+
+/// A small valid PNG or JPEG with a metadata block, as this crate writes it.
+fn encoded(ext: &str) -> Vec<u8> {
+    let (w, h) = (40u32, 30u32);
+    let data = (0..w * h * 3).map(|i| (i * 7 % 251) as u8).collect();
+    let icc = Some(vec![7; 300]);
+    let img = ImageBuf::new(w, h, 3, PixelData::U8(data), icc, None).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(format!("out.{ext}"));
+    encode(&path, &img).unwrap();
+    std::fs::read(&path).unwrap()
 }
 
 #[test]
@@ -64,4 +76,32 @@ fn jpeg_file_of_absurd_length_is_not_loaded_into_memory() {
     file.set_len(3 << 30).unwrap();
     let reason = decode(&path).unwrap_err().to_string();
     assert!(reason.contains("file is too large"), "{reason}");
+}
+
+#[test]
+fn truncated_files_are_refused() {
+    let tiff = |compression| {
+        Tiff {
+            compression,
+            ..Tiff::rgb(40, 30, 16)
+        }
+        .build()
+    };
+    let mut accepted = Vec::new();
+    for (name, ext, bytes) in [
+        ("png", "png", encoded("png")),
+        ("jpeg", "jpg", encoded("jpg")),
+        ("raw tiff", "tif", tiff(common::NONE)),
+        ("lzw tiff", "tif", tiff(common::LZW)),
+        ("deflate tiff", "tif", tiff(common::DEFLATE)),
+    ] {
+        assert!(decode_bytes(ext, &bytes).is_ok(), "{name}");
+        for tenths in 0..10 {
+            let cut = &bytes[..bytes.len() * tenths / 10];
+            if decode_bytes(ext, cut).is_ok() {
+                accepted.push(format!("{name} cut at {tenths}/10"));
+            }
+        }
+    }
+    assert!(accepted.is_empty(), "{accepted:?}");
 }
