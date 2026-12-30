@@ -12,6 +12,7 @@
     "dialog:allow-save",
     "dialog:allow-message",
     "allow-log-js-error",
+    "allow-set-menu-state",
     "allow-open-image",
     "allow-close-image",
     "allow-detect",

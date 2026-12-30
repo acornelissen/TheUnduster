@@ -94,7 +94,7 @@ describe("ipc", () => {
       [...source.matchAll(/\.emit\(\s*"([a-z-]+)"/g)].map((match) => match[1]),
     );
     const events = ipcSource.match(/interface AppEvents \{([^]*?)\n\}/)![1];
-    const typed = [...events.matchAll(/^ {2}"([a-z-]+)":/gm)].map((match) => match[1]);
+    const typed = [...events.matchAll(/^ {2}"?([a-z-]+)"?:/gm)].map((match) => match[1]);
     expect(typed.sort()).toEqual([...new Set(emitted)].sort());
   });
 

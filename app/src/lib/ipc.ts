@@ -10,6 +10,7 @@ import type { PathKind } from "./drop";
 import type { ExportFormat, ExportOutcome } from "./export";
 import type { Film } from "./film";
 import type { ModelReport } from "./model";
+import type { AppAction, ViewerAction } from "./shortcuts";
 import type { TileRevs } from "./tilerevs";
 import type { Level, Orientation, Point } from "./viewport";
 
@@ -122,6 +123,16 @@ export type SingleExport =
   /** Not written: nobody has looked at this heal, revision `rev`. */
   | { outcome: "held"; rev: number };
 
+/** What the menu bar has beside the actions with a shortcut. */
+export type FileCommand =
+  | "openScan"
+  | "openRoll"
+  | "export"
+  | "resetRollDecisions"
+  | "deleteRollData";
+
+export type MenuCommand = FileCommand | AppAction | ViewerAction;
+
 /** Every event the Rust side emits, and what it carries. */
 export interface AppEvents {
   "app-progress": { id: number; stage: string };
@@ -158,10 +169,7 @@ export interface AppEvents {
   "model-done": { asset: string };
   "model-cancelled": { asset: string };
   "model-error": { asset: string; message: string };
-  "menu-open-scan": null;
-  "menu-open-roll": null;
-  "menu-reset-roll-decisions": null;
-  "menu-delete-roll-data": null;
+  menu: MenuCommand;
 }
 
 /** Subscribes until the returned function is called, which is the shape
@@ -178,6 +186,10 @@ export function onEvent<K extends keyof AppEvents>(
 
 export const ipc = {
   logJsError: (message: string) => invoke<void>("log_js_error", { message }),
+  /** Which menu items can act: those for the image on screen, those for a
+   * roll, and Export. */
+  setMenuState: (image: boolean, roll: boolean, canExport: boolean) =>
+    invoke<void>("set_menu_state", { image, roll, export: canExport }),
   pathKind: (path: string) => invoke<PathKind>("path_kind", { path }),
 
   openImage: (path: string) => invoke<ImageInfo>("open_image", { path }),

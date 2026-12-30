@@ -2,6 +2,7 @@
 /// and only the ones in `capabilities/default.json` can be called.
 const COMMANDS: &[&str] = &[
     "log_js_error",
+    "set_menu_state",
     "open_image",
     "close_image",
     "detect",

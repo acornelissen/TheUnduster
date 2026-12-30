@@ -14,6 +14,7 @@ mod job_worker;
 mod jobs;
 mod logfile;
 mod masks;
+mod menu;
 mod model_download;
 mod models;
 mod protocol;
@@ -109,71 +110,6 @@ fn models<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> heal_pipeline::Models
     }
 }
 
-/// Builds the app menu for the main window: the platform's default menu set
-/// (app menu with Quit, Edit with clipboard shortcuts, Window, Help, and on
-/// macOS a "File" submenu that ships with only Close Window) with two more
-/// items -- Open Scan.../Open Roll... -- appended to that existing File
-/// submenu.
-///
-/// Built from `Menu::default(handle)` rather than a bare `MenuBuilder` menu:
-/// the latter replaces the whole menu bar, which on macOS drops the app menu
-/// (Quit, About, hide/services) and the Edit menu (cut/copy/paste, needed by
-/// the threshold input and any future text field) entirely. `Menu::default`
-/// is the only way in this tauri version to keep those, since neither it nor
-/// the File submenu it creates carries a fixed id to `Menu::get` by --
-/// `items()`'s positional order is the only handle available, so the macOS
-/// layout `[app, File, Edit, View, Window, Help]` (see
-/// `tauri::menu::Menu::default`'s source) is relied on directly and asserted
-/// against by name as a guard.
-fn build_menu(handle: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-    use tauri::menu::{Menu, MenuItemBuilder, PredefinedMenuItem};
-
-    let menu = Menu::default(handle)?;
-
-    let file_submenu = menu
-        .items()?
-        .into_iter()
-        .find_map(|item| {
-            let submenu = item.as_submenu()?.clone();
-            (submenu.text().ok()?.trim_start_matches('&') == "File").then_some(submenu)
-        })
-        .ok_or_else(|| {
-            tauri::Error::AssetNotFound("default menu has no \"File\" submenu".into())
-        })?;
-
-    let open_scan = MenuItemBuilder::with_id("open-scan", "Open Scan...")
-        .accelerator("CmdOrCtrl+O")
-        .build(handle)?;
-    let open_roll = MenuItemBuilder::with_id("open-roll", "Open Roll...")
-        .accelerator("CmdOrCtrl+Shift+O")
-        .build(handle)?;
-    // The destructive pair (TheUnduster-vem). No accelerators on purpose --
-    // these are deliberate, occasional actions, and both confirm in the
-    // frontend before touching anything.
-    let reset_roll = MenuItemBuilder::with_id("reset-roll-decisions", "Reset Roll Decisions...")
-        .build(handle)?;
-    let delete_roll_data =
-        MenuItemBuilder::with_id("delete-roll-data", "Delete Roll Data...").build(handle)?;
-
-    // Prepended (position 0), so insert in reverse of the intended reading
-    // order: open actions first, then a separator, then the destructive
-    // pair, then the original separator above the platform-provided Close
-    // Window.
-    file_submenu.insert(&PredefinedMenuItem::separator(handle)?, 0)?;
-    file_submenu.insert(&delete_roll_data, 0)?;
-    file_submenu.insert(&reset_roll, 0)?;
-    file_submenu.insert(&PredefinedMenuItem::separator(handle)?, 0)?;
-    file_submenu.insert(&open_roll, 0)?;
-    file_submenu.insert(&open_scan, 0)?;
-
-    if let Some(help) = menu.get(tauri::menu::HELP_SUBMENU_ID) {
-        let show_log = MenuItemBuilder::with_id("show-log", "Show Log in Finder").build(handle)?;
-        help.as_submenu_unchecked().append(&show_log)?;
-    }
-
-    Ok(menu)
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let context = tauri::generate_context!();
@@ -191,25 +127,11 @@ pub fn run() {
         .manage(roll::RollState::default())
         .manage(jobs::JobQueue::default())
         .manage(models::ModelStore::new())
-        .menu(build_menu)
-        .on_menu_event(|app, event| match event.id().as_ref() {
-            "open-scan" => {
-                let _ = app.emit("menu-open-scan", ());
-            }
-            "open-roll" => {
-                let _ = app.emit("menu-open-roll", ());
-            }
-            "reset-roll-decisions" => {
-                let _ = app.emit("menu-reset-roll-decisions", ());
-            }
-            "delete-roll-data" => {
-                let _ = app.emit("menu-delete-roll-data", ());
-            }
-            "show-log" => logfile::show_in_finder(),
-            _ => {}
-        })
+        .menu(menu::build)
+        .on_menu_event(menu::on_event)
         .invoke_handler(tauri::generate_handler![
             logfile::log_js_error,
+            menu::set_menu_state,
             image_commands::open_image,
             image_commands::close_image,
             image_commands::detect,

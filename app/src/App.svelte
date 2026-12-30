@@ -41,10 +41,12 @@
   import {
     ipc,
     onEvent,
+    type FileCommand,
     type FrameInfo,
     type ImageInfo,
     type JobId,
     type MarkFilter,
+    type MenuCommand,
     type RollInfo,
   } from "./lib/ipc";
   import {
@@ -936,32 +938,18 @@
     });
   });
 
-  // Native File menu items emit these instead of invoking a command
-  // directly, so the picker flow (permission prompt, dialog) stays owned by
-  // the webview exactly as it is from the toolbar buttons -- the menu only
-  // triggers the same picker functions a click would.
-  $effect(() => {
-    return onEvent("menu-open-scan", () => {
-      void openScan();
-    });
-  });
+  // The menu bar only names a command; what it does is decided here, exactly
+  // as for the toolbar and the keys.
+  $effect(() => onEvent("menu", runMenuCommand));
 
-  $effect(() => {
-    return onEvent("menu-open-roll", () => {
-      void openRoll();
-    });
+  const canExport = $derived.by(() => {
+    const r = roll;
+    return r ? r.frames.some((f) => f.approved) : revs.healed > 0 && !exportingSingle;
   });
-
+  const imageOpen = $derived(info !== null);
+  const rollOpen = $derived(roll !== null);
   $effect(() => {
-    return onEvent("menu-reset-roll-decisions", () => {
-      void resetRollDecisions();
-    });
-  });
-
-  $effect(() => {
-    return onEvent("menu-delete-roll-data", () => {
-      void deleteRollData();
-    });
+    void ipc.setMenuState(imageOpen, rollOpen, canExport).catch(() => {});
   });
 
   // The destructive File-menu pair (TheUnduster-vem). Both confirm before
@@ -2043,6 +2031,31 @@
     leave,
   };
 
+  function perform(action: AppAction | ViewerAction, fast: boolean) {
+    if (action in appActions) appActions[action as AppAction]();
+    else viewer?.perform(action as ViewerAction, fast);
+  }
+
+  const fileCommands: Record<FileCommand, () => Promise<void>> = {
+    openScan,
+    openRoll,
+    export: () => (roll ? exportApproved() : exportSingle()),
+    resetRollDecisions,
+    deleteRollData,
+  };
+
+  function runMenuCommand(command: MenuCommand) {
+    if (command in fileCommands) {
+      void fileCommands[command as FileCommand]();
+    } else if ((command === "undo" || command === "redo") && keepsKey(document.activeElement, "z")) {
+      // The key came by here and was left to the text field, whose own undo
+      // is not in the menu any more.
+      document.execCommand(command);
+    } else if (!shortcutsOpen || command === "help") {
+      perform(command as AppAction | ViewerAction, false);
+    }
+  }
+
   /** On the window, so that shortcuts work wherever the focus is. A control
    * that uses a key itself has either handled it by now or keeps it. */
   function onWindowKey(e: KeyboardEvent) {
@@ -2057,8 +2070,7 @@
     const onImage = e.target instanceof HTMLCanvasElement;
     if (keysOnImageOnly && !onImage && isSingleCharacter(shortcut)) return;
     e.preventDefault();
-    if (action in appActions) appActions[action as AppAction]();
-    else viewer?.perform(action as ViewerAction, e.shiftKey);
+    perform(action, e.shiftKey);
   }
 </script>
 
