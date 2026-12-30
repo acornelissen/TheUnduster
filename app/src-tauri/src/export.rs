@@ -203,6 +203,10 @@ pub fn export_healed(
 /// TIFF or PNG is decoded again after it is written and must match: pixels
 /// outside the mask the scan, pixels inside the heal, and the ICC profile.
 /// Otherwise the temp file is deleted and the export fails.
+///
+/// When `options.format` renames `dest`, a confirmed `replace` does not count
+/// for the new name, because the operator was asked about another file. Ask
+/// about `format.destination(dest)` and pass that as `dest` instead.
 pub fn export_healed_with(
     original: &ImageBuf,
     healed: &ImageBuf,
@@ -212,7 +216,12 @@ pub fn export_healed_with(
     replace: Replace,
     options: ExportOptions,
 ) -> Result<ExportReport, String> {
-    let dest = &options.format.destination(dest);
+    let requested = dest;
+    let dest = &options.format.destination(requested);
+    let replace = match replace {
+        Replace::Confirmed if dest != requested => Replace::OwnExport(None),
+        other => other,
+    };
     if original.width != healed.width
         || original.height != healed.height
         || original.channels != healed.channels
@@ -326,7 +335,7 @@ fn verify_written(
     if (back.width, back.height, back.channels) != (healed.width, healed.height, healed.channels) {
         return Err(wrong("size"));
     }
-    if back.icc != healed.icc {
+    if profile(&back) != profile(original) {
         return Err(wrong("ICC profile"));
     }
     let ch = healed.channels as usize;
@@ -348,6 +357,12 @@ fn verify_written(
         return Err(wrong("orientation"));
     }
     Ok(())
+}
+
+/// The ICC profile. An empty one says nothing, and the PNG encoder leaves
+/// it out, so it counts as none.
+fn profile(img: &ImageBuf) -> Option<&[u8]> {
+    img.icc.as_deref().filter(|icc| !icc.is_empty())
 }
 
 /// The first pixel where `written` is not the scan (outside the mask) or the
@@ -687,6 +702,65 @@ mod tests {
         fd_io::encode_with(&path, &healed, &fd_io::Metadata::default()).unwrap();
         let err = verify_written(&path, &original, &healed, &mask, &meta).unwrap_err();
         assert!(err.contains("orientation"), "{err}");
+    }
+
+    /// The PNG decoder refuses a profile this size and the encoder does not,
+    /// so the file on disk really is not what was meant to be written.
+    #[test]
+    fn an_export_that_does_not_read_back_leaves_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut original = img(2, 2, 10);
+        original.icc = Some(vec![0; 65 * 1024 * 1024]);
+        let dest = dir.path().join("out.png");
+        let err = export_healed(
+            &original,
+            &original,
+            &[false; 4],
+            &dest,
+            &[],
+            Replace::Confirmed,
+        )
+        .unwrap_err();
+        assert!(err.contains("exported file"), "{err}");
+        assert!(!dest.exists());
+        assert_eq!(temp_files(dir.path()), 0);
+    }
+
+    #[test]
+    fn an_empty_icc_profile_does_not_fail_the_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut original = img(2, 2, 10);
+        original.icc = Some(Vec::new());
+        for ext in ["png", "tif"] {
+            let dest = dir.path().join(format!("out.{ext}"));
+            let replace = Replace::Confirmed;
+            export_healed(&original, &original, &[false; 4], &dest, &[], replace).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_yes_for_the_jpeg_name_does_not_cover_the_lossless_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let asked = dir.path().join("scan.jpg");
+        let stranger = dir.path().join("scan.tif");
+        std::fs::write(&stranger, b"someone else's work").unwrap();
+        let (original, healed, mask) = rich_scan(&dir.path().join("source.png"), 8);
+        let options = ExportOptions {
+            format: fd_io::ExportFormat::Tiff,
+            ..ExportOptions::default()
+        };
+        let export = |dest: &Path| {
+            let replace = Replace::Confirmed;
+            export_healed_with(&original, &healed, &mask, dest, &[], replace, options)
+        };
+        let err = export(&asked).unwrap_err();
+        assert!(err.contains("already exists"), "{err}");
+        assert_eq!(std::fs::read(&stranger).unwrap(), b"someone else's work");
+        assert_eq!(temp_files(dir.path()), 0);
+
+        // Asked about the real name, the yes counts.
+        export(&stranger).unwrap();
+        assert_eq!(fd_io::decode(&stranger).unwrap().data, healed.data);
     }
 
     /// Encodes a scan at `path` and returns an export of it with one healed
