@@ -23,7 +23,7 @@ use sha2::{Digest, Sha256};
 ///
 /// Detection: tiling, blending, input scaling or quantization of
 /// probabilities. Heals are made from those, so heal provenance includes it.
-pub const DETECT_ALGO_VERSION: u32 = 1;
+pub const DETECT_ALGO_VERSION: u32 = 2;
 /// Healing: dilation, stroke rasterising, grouping, fill, grain, inpainting
 /// windows.
 pub const HEAL_ALGO_VERSION: u32 = 2;
