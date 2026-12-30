@@ -67,6 +67,12 @@ def quantize(probs: np.ndarray) -> np.ndarray:
     return np.floor(np.clip(probs, 0, 1) * 255 + 0.5).astype(np.uint8)
 
 
+def detected(probs: np.ndarray, threshold: float) -> np.ndarray:
+    """The mask the app heals at this threshold: it compares quantized values, so
+    a probability that rounds to the threshold is not above it."""
+    return quantize(probs) > quantize(threshold)
+
+
 def demote_faint(
     probs: np.ndarray, light: np.ndarray, threshold: float, min_contrast: float
 ) -> np.ndarray:
@@ -132,7 +138,7 @@ class OnnxDetector:
         return acc[:h, :w]
 
     def __call__(self, img: np.ndarray) -> np.ndarray:
-        return self.probabilities(img) > self.threshold
+        return detected(self.probabilities(img), self.threshold)
 
 
 class FilmDustDetector(OnnxDetector):

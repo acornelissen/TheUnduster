@@ -7,7 +7,7 @@ from pathlib import Path
 import imageio.v3 as iio
 import numpy as np
 
-from .detectors import FilmDustDetector, OnnxDetector, classical_detect, implied_mask
+from .detectors import FilmDustDetector, OnnxDetector, classical_detect, detected, implied_mask
 from .io import load_image
 from .metrics import KINDS, derived, score_masks
 
@@ -111,8 +111,8 @@ def run_benchmark(frames_dir, labels_dir, detectors: dict, groups: dict | None =
             if name in sweeps:
                 probs = det.probabilities(img)
                 for t in SWEEP:
-                    sweeps[name][t].append(score_masks(probs > t, gt))
-                scores[name].append(score_masks(probs > det.threshold, gt))
+                    sweeps[name][t].append(score_masks(detected(probs, t), gt))
+                scores[name].append(score_masks(detected(probs, det.threshold), gt))
             else:
                 scores[name].append(score_masks(det(img), gt))
     results = {}

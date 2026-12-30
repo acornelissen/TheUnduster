@@ -166,6 +166,22 @@ def test_threshold_sweep_for_probability_detectors(tmp_path):
     assert s["precision"] == s["sweep"]["0.5"]["precision"]  # headline is the detector's own threshold
 
 
+def test_masks_are_cut_as_the_app_cuts_them(tmp_path):
+    """The app compares quantized values, so 128 of 255 is not above 0.5. The rim
+    of a detection that FilmDustDetector lowered has pixels like that."""
+    root = _make_roll(tmp_path)
+
+    class AtTheThreshold:
+        threshold = 0.5
+
+        def probabilities(self, img):
+            return np.full(img.shape[:2], np.float32(128) / 255)
+
+    s = run_benchmark(root / "frames", root / "labels", {"p": AtTheThreshold()})["p"]
+    assert s["mask_share"] == s["sweep"]["0.5"]["mask_share"] == 0.0
+    assert s["sweep"]["0.4"]["mask_share"] == 1.0
+
+
 def test_plain_detectors_have_no_sweep(tmp_path):
     root = _make_roll(tmp_path)
     s = run_benchmark(root / "frames", root / "labels", {"x": lambda img: np.zeros((200, 200), bool)})["x"]
