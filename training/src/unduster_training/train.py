@@ -135,6 +135,7 @@ def run_training(
 ) -> list[float]:
     """Train and save to out. With resume, continue from out if it exists."""
     out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)  # fail on a bad path now, not at the first save
     seed_everything(seed)
     device = device or pick_device()
     start_step, resume_state = 0, None
@@ -142,6 +143,10 @@ def run_training(
         ck = torch.load(out, map_location="cpu", weights_only=True)
         if ck["variant"] != variant:
             raise ValueError(f"{out} has variant {ck['variant']}, not {variant}")
+        planned = ck["scheduler"]["T_max"]
+        if planned != steps:
+            # the cosine schedule is built for a fixed length; past its end the rate climbs again
+            raise ValueError(f"{out} was started with --steps {planned}; resume with the same value")
         model, _ = load_checkpoint(out)
         start_step, resume_state = ck["step"], ck
         print(f"resuming {out} at step {start_step}")

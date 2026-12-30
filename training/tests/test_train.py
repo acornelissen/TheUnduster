@@ -81,6 +81,14 @@ def test_training_creates_missing_output_folder(data):
     assert [p.name for p in out.parent.iterdir()] == ["bw.pt"]  # no temp files left behind
 
 
+def test_output_folder_is_created_before_training(data, monkeypatch):
+    out = data / "ckpt" / "bw.pt"
+    seen = []
+    monkeypatch.setattr(train_mod, "train_steps", lambda *a, **kw: seen.append(out.parent.is_dir()) or [])
+    _run(data, out)
+    assert seen == [True]  # an unusable path must fail now, not at the first checkpoint
+
+
 def test_resume_continues_from_last_checkpoint(data, monkeypatch):
     out = data / "ck" / "bw.pt"
     real_save = train_mod.save_checkpoint
@@ -100,7 +108,21 @@ def test_resume_continues_from_last_checkpoint(data, monkeypatch):
 
     losses = _run(data, out, steps=6, resume=True)
     assert len(losses) == 2  # only steps 5 and 6 ran
-    assert load_checkpoint(out)[1]["step"] == 6
+    model, meta = load_checkpoint(out)
+    assert meta["step"] == 6
+
+    # optimiser, schedule and data stream all carried over: same as never being killed
+    _run(data, data / "straight.pt", steps=6)
+    straight, _ = load_checkpoint(data / "straight.pt")
+    for name, value in straight.state_dict().items():
+        assert torch.equal(value, model.state_dict()[name]), name
+
+
+def test_resume_rejects_other_step_count(data):
+    out = data / "bw.pt"
+    _run(data, out, steps=4)
+    with pytest.raises(ValueError, match="--steps 4"):
+        _run(data, out, steps=8, resume=True)
 
 
 def test_resume_without_checkpoint_starts_fresh(data):
