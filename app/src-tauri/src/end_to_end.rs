@@ -7,6 +7,7 @@ use std::sync::{mpsc, Mutex};
 use std::time::Duration;
 
 use fd_io::{ImageBuf, PixelData};
+use moxcms::ColorProfile;
 use serde_json::Value;
 use tauri::{Listener, Manager};
 
@@ -342,6 +343,65 @@ fn a_roll_from_open_to_export_and_back() {
     assert_eq!(session.export(), (0, 2));
 
     assert!(session.sources() == sources, "a scan was changed");
+}
+
+#[test]
+fn a_colour_profile_changes_the_screen_and_nothing_else() {
+    // The same samples with and without a profile, through scan, heal and
+    // export.
+    let run = |tagged: bool| {
+        let session = Session::with_detector();
+        if tagged {
+            for (name, profile) in [
+                ("raw0.tif", ColorProfile::new_pro_photo_rgb()),
+                ("raw1.png", ColorProfile::new_gray_with_gamma(1.0)),
+            ] {
+                let path = session.roll.path().join(name);
+                let mut scan = fd_io::decode(&path).unwrap();
+                scan.icc = Some(profile.encode().unwrap());
+                fd_io::encode(&path, &scan).unwrap();
+            }
+        }
+        session.open();
+        session.scan();
+        ["raw0.tif", "raw1.png"].map(|name| {
+            let index = (name == "raw1.png") as usize;
+            let id = session.activate(index);
+            session.heal(index);
+            roll_commands::approve_frame(session.app.state(), index, true).unwrap();
+            assert_eq!(session.export().0, 1);
+            session.check_export(name, 0.5, &[]);
+
+            let images = session.app.state::<Mutex<Images>>();
+            let images = images.lock().unwrap();
+            let revs = images.tile_revs(id).unwrap();
+            let (probs, _, _) = images.probs_snapshot(id).unwrap();
+            let original = images.pyramid(id).unwrap();
+            let healed = images.healed_pyramid(id, revs.healed).unwrap();
+            assert!(!original.profile_ignored);
+            // Side by side, only what was healed may look different.
+            for (a, b) in [(0, 0), (90, 60), (50, 10)].map(|(x, y)| {
+                let at = (y * W + x) * 4;
+                let pixel = at..at + 4;
+                (
+                    &original.levels[0].rgba[pixel.clone()],
+                    &healed.levels[0].rgba[pixel],
+                )
+            }) {
+                assert_eq!(a, b);
+            }
+            let exported = fd_io::decode(&session.out.path().join(name)).unwrap();
+            let on_screen = original.levels[0].rgba.clone();
+            (exported.data, probs, images.image(id).unwrap(), on_screen)
+        })
+    };
+    for (plain, tagged) in run(false).into_iter().zip(run(true)) {
+        assert!(plain.0 == tagged.0, "exported pixels");
+        assert!(plain.1 == tagged.1, "detected probabilities");
+        assert!(plain.2.data == tagged.2.data, "samples given to a heal");
+        assert!(plain.2.icc.is_none() && tagged.2.icc.is_some());
+        assert!(plain.3 != tagged.3, "the profile never reached the screen");
+    }
 }
 
 #[test]

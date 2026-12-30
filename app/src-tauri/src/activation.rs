@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use tauri::{Emitter, Manager, State};
 
-use crate::images::{self, build_prob_pyramid_u8, ImageInfo, Images, Prepared};
+use crate::images::{build_prob_pyramid_u8, ImageInfo, Images, Prepared};
 use crate::{cache, detect, emit_tiles_revised, jobs, roll, stamp_or_skip, Progress};
 
 /// Retained-pixel budget for activated roll frames. Frames stay decoded
@@ -292,28 +292,8 @@ pub(crate) async fn activate_frame<R: tauri::Runtime>(
     eprintln!("[activate] frame {index} requested");
     // Reuse path: already activated and the registry still has it.
     if let Some(id) = roll.image_id(index)? {
-        let known = {
-            let images = images.lock().map_err(|e| e.to_string())?;
-            images.image(id)
-        };
-        if let Some(image) = known {
-            let (levels, revs) = {
-                let images = images.lock().map_err(|e| e.to_string())?;
-                let levels = images
-                    .level_dims(id)
-                    .ok_or_else(|| format!("no image {id}"))?;
-                (levels, images.tile_revs(id).unwrap_or_default())
-            };
-            let info = ImageInfo {
-                id,
-                width: image.width,
-                height: image.height,
-                levels: levels
-                    .into_iter()
-                    .map(|(width, height)| images::LevelInfo { width, height })
-                    .collect(),
-                revs,
-            };
+        let known = images.lock().map_err(|e| e.to_string())?.info(id);
+        if let Some(info) = known {
             // Reuse path never emits "decoding"/"building-pyramid", but the
             // frontend's loading state is only cleared on "ready" -- without
             // this emit, reactivating a cached frame wedges the loader

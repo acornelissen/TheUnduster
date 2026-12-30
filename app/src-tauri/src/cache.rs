@@ -753,13 +753,14 @@ pub fn read_heal(
 }
 
 pub const PYRAMID_MAGIC: &[u8; 8] = b"UNDPYRA1";
-/// 2: algorithm version in the header, checksummed payloads.
-pub const PYRAMID_VERSION: u32 = 2;
+/// 3: whether the scan's colour profile was ignored.
+pub const PYRAMID_VERSION: u32 = 3;
 
 /// Top-level header length: magic(8) | version(4) | algo version(4) |
-/// level_count(4) | size(8) | mtime_nanos(8). Per-level header (width(4) |
-/// height(4) | comp_len(8)) follows separately, once per level.
-const PYRAMID_HEADER_LEN: usize = 8 + 4 + 4 + 4 + 8 + 8;
+/// level_count(4) | size(8) | mtime_nanos(8) | profile ignored(1). Per-level
+/// header (width(4) | height(4) | comp_len(8)) follows separately, once per
+/// level.
+const PYRAMID_HEADER_LEN: usize = 8 + 4 + 4 + 4 + 8 + 8 + 1;
 const PYRAMID_LEVEL_HEADER_LEN: usize = 4 + 4 + 8;
 
 /// A pyramid always has a base level; anything claiming more than this is
@@ -780,7 +781,7 @@ const MAX_PYRAMID_LEVEL_BYTES: usize = 2 << 30;
 
 /// Writes the display pyramid: header
 /// magic(8) | version(4) | algo version(4) | level_count(4) | size(8) |
-/// mtime_nanos(8)
+/// mtime_nanos(8) | profile ignored(1)
 /// then per level: width(4) | height(4) | comp_len(8) | zstd payload.
 /// zstd level 1, not the probs codec's 3: RGBA film grain barely
 /// compresses at any level, and this write runs once per fresh build --
@@ -799,6 +800,7 @@ pub fn write_pyramid(path: &Path, pyramid: &Pyramid, stamp: &SourceStamp) -> Res
     header.extend_from_slice(&level_count.to_le_bytes());
     header.extend_from_slice(&stamp.size.to_le_bytes());
     header.extend_from_slice(&stamp.mtime_nanos.to_le_bytes());
+    header.push(pyramid.profile_ignored as u8);
 
     for level in &pyramid.levels {
         let expected_len = (level.width as usize)
@@ -912,6 +914,13 @@ pub fn read_pyramid(
         return None; // stamp mismatch is not corruption
     }
 
+    let profile_ignored = match bytes[offset] {
+        0 => false,
+        1 => true,
+        _ => return corrupt(),
+    };
+    offset += 1;
+
     // PASS 1: header-only structure + shape walk. Payloads are skipped by
     // offset arithmetic; nothing is decompressed until the entire chain of
     // dims has been proven coherent (see the doc comment for why this
@@ -1023,7 +1032,10 @@ pub fn read_pyramid(
         });
     }
 
-    Some(Pyramid { levels })
+    Some(Pyramid {
+        levels,
+        profile_ignored,
+    })
 }
 
 /// Deletes the oldest-mtime `*.pyr` files under `dir` until the total size
@@ -1692,6 +1704,7 @@ mod tests {
     fn synth_pyramid() -> fd_tiles::Pyramid {
         fd_tiles::Pyramid {
             levels: vec![synth_level(1000, 1000, 11), synth_level(500, 500, 97)],
+            profile_ignored: true,
         }
     }
 
@@ -1712,6 +1725,7 @@ mod tests {
         bytes.extend_from_slice(&(dims.len() as u32).to_le_bytes());
         bytes.extend_from_slice(&s.size.to_le_bytes());
         bytes.extend_from_slice(&s.mtime_nanos.to_le_bytes());
+        bytes.push(0); // profile not ignored
         for &(w, h) in dims {
             let rgba = vec![0u8; (w as usize) * (h as usize) * 4];
             let compressed = zstd::encode_all(&rgba[..], 1).unwrap();
@@ -1731,6 +1745,7 @@ mod tests {
         let s = stamp();
         write_pyramid(&p, &pyramid, &s).unwrap();
         let back = read_pyramid(&p, &s, SYNTH_DIMS).expect("cache readable");
+        assert_eq!(back.profile_ignored, pyramid.profile_ignored);
         assert_eq!(back.levels.len(), pyramid.levels.len());
         for (a, b) in pyramid.levels.iter().zip(&back.levels) {
             assert_eq!(a.width, b.width);
@@ -1748,6 +1763,7 @@ mod tests {
         let p = dir.path().join("a.pyr");
         let pyramid = fd_tiles::Pyramid {
             levels: vec![synth_level(4, 4, 11)],
+            profile_ignored: false,
         };
         let s = stamp();
         write_pyramid(&p, &pyramid, &s).unwrap();
@@ -1843,6 +1859,7 @@ mod tests {
         bytes.extend_from_slice(&1u32.to_le_bytes()); // level_count
         bytes.extend_from_slice(&s.size.to_le_bytes());
         bytes.extend_from_slice(&s.mtime_nanos.to_le_bytes());
+        bytes.push(0); // profile not ignored
         bytes.extend_from_slice(&4u32.to_le_bytes()); // width
         bytes.extend_from_slice(&4u32.to_le_bytes()); // height
         bytes.extend_from_slice(&(compressed.len() as u64).to_le_bytes());
@@ -1988,6 +2005,7 @@ mod tests {
                 height: 32,
                 rgba: noise(32 * 32 * 4),
             }],
+            profile_ignored: false,
         };
         write_pyramid(&p, &pyramid, &s).unwrap();
         flip_byte(&p, 1000);
@@ -2099,6 +2117,7 @@ mod tests {
         bytes.extend_from_slice(&8u32.to_le_bytes()); // level_count
         bytes.extend_from_slice(&s.size.to_le_bytes());
         bytes.extend_from_slice(&s.mtime_nanos.to_le_bytes());
+        bytes.push(0); // profile not ignored
         bytes.extend_from_slice(&65535u32.to_le_bytes()); // width
         bytes.extend_from_slice(&65535u32.to_le_bytes()); // height
         bytes.extend_from_slice(&(compressed.len() as u64).to_le_bytes());

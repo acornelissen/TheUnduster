@@ -9,3 +9,5 @@ workspace = true
 
 [dependencies]
 fd-io = { path = "../fd-io" }
+# The version `image` already uses.
+moxcms = "0.8"

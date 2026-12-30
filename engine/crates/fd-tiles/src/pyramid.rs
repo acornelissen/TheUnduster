@@ -1,6 +1,7 @@
 use fd_io::{ImageBuf, PixelData};
 
 use crate::bands::fill_rows;
+use crate::color::{srgb_rgba, to_u8};
 
 pub const TILE_SIZE: u32 = 512;
 
@@ -19,16 +20,20 @@ pub struct Tile {
 /// Not `Clone`: a full pyramid is hundreds of megabytes. Share an `Arc`.
 pub struct Pyramid {
     pub levels: Vec<Level>,
+    /// The scan has a colour profile that could not be used, so its colours
+    /// are shown as if they were sRGB and may look wrong.
+    pub profile_ignored: bool,
 }
 
-fn base_rgba(img: &ImageBuf) -> Vec<u8> {
+/// Samples taken to be sRGB already, which is what no profile means.
+fn plain_rgba(img: &ImageBuf) -> Vec<u8> {
     let (w, ch) = (img.width as usize, img.channels as usize);
     let mut out = vec![0u8; w * img.height as usize * 4];
     fill_rows(&mut out, w * 4, |first_row, band| {
         let samples = first_row * w * ch..(first_row * w + band.len() / 4) * ch;
         match &img.data {
             PixelData::U8(v) => write_rgba(band, &v[samples], ch, |x| x),
-            PixelData::U16(v) => write_rgba(band, &v[samples], ch, |x| (x >> 8) as u8),
+            PixelData::U16(v) => write_rgba(band, &v[samples], ch, to_u8),
         }
     });
     out
@@ -95,11 +100,14 @@ pub fn downsample_2x(rgba: &[u8], width: u32, height: u32) -> (Vec<u8>, u32, u32
 }
 
 impl Pyramid {
+    /// Colours are converted to sRGB for the screen; `img` stays as it is.
     pub fn build(img: &ImageBuf) -> Pyramid {
+        let converted = img.icc.as_deref().and_then(|icc| srgb_rgba(img, icc));
+        let profile_ignored = img.icc.is_some() && converted.is_none();
         let mut levels = vec![Level {
             width: img.width,
             height: img.height,
-            rgba: base_rgba(img),
+            rgba: converted.unwrap_or_else(|| plain_rgba(img)),
         }];
         while levels
             .last()
@@ -116,7 +124,10 @@ impl Pyramid {
                 rgba,
             });
         }
-        Pyramid { levels }
+        Pyramid {
+            levels,
+            profile_ignored,
+        }
     }
 
     pub fn tiles_at(&self, level: u8) -> (u32, u32) {

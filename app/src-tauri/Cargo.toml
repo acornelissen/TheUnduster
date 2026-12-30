@@ -32,3 +32,4 @@ zstd = "0.13"
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }
 tempfile = "3"
+moxcms = "0.8"

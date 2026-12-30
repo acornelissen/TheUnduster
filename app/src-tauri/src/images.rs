@@ -57,6 +57,9 @@ pub struct ImageInfo {
     pub height: u32,
     pub levels: Vec<LevelInfo>,
     pub revs: TileRevs,
+    /// The scan's colour profile could not be used, so its colours on screen
+    /// may be wrong; see [`Pyramid::profile_ignored`].
+    pub profile_ignored: bool,
 }
 
 /// A frame's healed pixels: a deep copy of the original with defects filled,
@@ -220,22 +223,6 @@ impl Images {
     pub fn insert(&mut self, prepared: Prepared) -> ImageInfo {
         let id = self.next_id;
         self.next_id += 1;
-        let levels = prepared
-            .pyramid
-            .levels
-            .iter()
-            .map(|l| LevelInfo {
-                width: l.width,
-                height: l.height,
-            })
-            .collect();
-        let info = ImageInfo {
-            id,
-            width: prepared.image.width,
-            height: prepared.image.height,
-            levels,
-            revs: TileRevs::default(),
-        };
         self.entries.insert(
             id,
             Entry {
@@ -250,7 +237,26 @@ impl Images {
                 source: prepared.source,
             },
         );
-        info
+        self.info(id).expect("inserted above")
+    }
+
+    /// What the UI needs to know to show `id`; None when it is not resident.
+    pub fn info(&self, id: u64) -> Option<ImageInfo> {
+        let entry = self.entries.get(&id)?;
+        let levels = entry.pyramid.levels.iter();
+        Some(ImageInfo {
+            id,
+            width: entry.image.width,
+            height: entry.image.height,
+            levels: levels
+                .map(|l| LevelInfo {
+                    width: l.width,
+                    height: l.height,
+                })
+                .collect(),
+            revs: entry.revs,
+            profile_ignored: entry.pyramid.profile_ignored,
+        })
     }
 
     /// The source stamp captured when this entry's pixels were decoded, for
