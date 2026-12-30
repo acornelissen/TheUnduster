@@ -1,4 +1,6 @@
 use ndarray::Array4;
+use ort::ep;
+use ort::session::builder::SessionBuilder;
 use ort::session::Session;
 use ort::value::{Outlet, TensorElementType, ValueType};
 
@@ -85,8 +87,16 @@ impl Inpainter {
         model: &[u8],
         output: OutputRange,
     ) -> Result<Inpainter, HealError> {
+        let mk_err = |e: ort::Error<SessionBuilder>| HealError::Model(e.to_string());
+        // No arena, as in the detector's session. For LaMa it takes 60 MB off
+        // the peak, which makes up for `model` being in memory twice while it
+        // loads. Speed and output are the same.
         let session = fd_infer::session_builder(env)
             .map_err(HealError::Model)?
+            .with_memory_pattern(false)
+            .map_err(mk_err)?
+            .with_execution_providers([ep::CPU::default().with_arena_allocator(false).build()])
+            .map_err(mk_err)?
             .commit_from_memory(model)
             .map_err(|e| HealError::Model(e.to_string()))?;
         let window =
