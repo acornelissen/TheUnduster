@@ -21,6 +21,10 @@ describe("isHealStale", () => {
     expect(isHealStale(captured, { ...captured, strokeCount: 1 })).toBe(true);
   });
 
+  it("is stale when another detector took over", () => {
+    expect(isHealStale({ ...captured, outdated: true }, captured)).toBe(true);
+  });
+
   it("is never stale without a capture (never healed or just re-healed)", () => {
     expect(isHealStale(undefined, captured)).toBe(false);
   });

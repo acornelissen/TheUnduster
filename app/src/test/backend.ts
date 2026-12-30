@@ -28,6 +28,7 @@ export function frame(index: number, extra: object = {}) {
     threshold: 0.5,
     min_area: 0,
     approved: false,
+    look_again: false,
     exported: false,
     defect_count: null,
     bboxes: null,

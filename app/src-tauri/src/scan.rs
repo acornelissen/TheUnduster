@@ -2,11 +2,14 @@
 
 use std::ops::ControlFlow;
 use std::sync::atomic::Ordering;
+use std::sync::Mutex;
 
 use tauri::{Emitter, Manager, State};
 
+use crate::detect::DetectorId;
 use crate::heal_pipeline::{detect_probs, SourceFrame};
-use crate::{images, models, roll};
+use crate::images::Images;
+use crate::{emit_tiles_revised, images, models, roll};
 
 #[derive(serde::Serialize, Clone)]
 pub(crate) struct RollProgress {
@@ -34,6 +37,14 @@ struct RollThumb {
     generation: u64,
 }
 
+/// These frames go by another detection now: whatever was known about their
+/// marks is out of date.
+#[derive(serde::Serialize, Clone)]
+struct RollRevised {
+    generation: u64,
+    frames: Vec<roll::FrameRevision>,
+}
+
 /// One pass over the roll is finished.
 #[derive(serde::Serialize, Clone)]
 struct RollDone {
@@ -54,22 +65,62 @@ impl<R: tauri::Runtime> Drop for ScanFlagGuard<R> {
     }
 }
 
+/// Brings the open roll in line with the loaded detector, before anything is
+/// detected with it.
+fn adopt_detector<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    detector: &DetectorId,
+) -> Result<(), String> {
+    let roll = app.state::<roll::RollState>();
+    let (generation, frames, save) = roll.adopt_detector(detector)?;
+    if frames.is_empty() {
+        return Ok(());
+    }
+    // Only now: a detection that lands after this has asked the roll first.
+    for frame in &frames {
+        let Some(id) = frame.image_id else { continue };
+        let images = app.state::<Mutex<Images>>();
+        let forgotten = images
+            .lock()
+            .map_err(|e| e.to_string())?
+            .forget_other_probs(id, &frame.key);
+        if forgotten {
+            emit_tiles_revised(app, id);
+        }
+    }
+    // A roll on a read-only drive can be scanned too; it only forgets.
+    if let Err(_e) = roll.commit_sidecar(save) {
+        #[cfg(debug_assertions)]
+        eprintln!("[queue] new detector not recorded: {_e}");
+    }
+    let _ = app.emit("roll-revised", RollRevised { generation, frames });
+    Ok(())
+}
+
+/// Scans what the loaded detector has not seen yet. Called again it starts
+/// over with whatever changed, and a scan that is running makes way.
+///
 /// Off the main thread because `models` may wait right after launch.
 #[tauri::command(async)]
 pub(crate) fn scan_roll<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     roll: State<'_, roll::RollState>,
 ) -> Result<(), String> {
+    roll.scan_epoch.fetch_add(1, Ordering::SeqCst);
+    let detector = models(&app).detector.id();
+    if let Some(detector) = &detector {
+        adopt_detector(&app, detector)?;
+    }
     if roll
         .scanning
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
     {
-        return Ok(()); // already running; idempotent from the caller's view
+        return Ok(()); // the running scan goes round again for this one
     }
     // The flag is set; if the lookup fails (no roll open) it must be cleared
     // here, since the task carrying the drop guard never spawns.
-    let plan = match roll.scan_plan(models(&app).detector.key()) {
+    let plan = match roll.scan_plan(detector) {
         Ok(plan) => plan,
         Err(e) => {
             roll.clear_scanning();
@@ -81,11 +132,11 @@ pub(crate) fn scan_roll<R: tauri::Runtime>(
         // Re-arm loop, closing the lost-wakeup window between the
         // final frame of a drain and the scanning flag actually clearing: if
         // `open_roll` swaps in roll B while roll A's scan is still draining,
-        // B's own `scan_roll` call sees `scanning == true`, returns its
-        // idempotent Ok, and never scans -- unless this task notices the new
-        // roll after it finishes A's and re-arms itself. Each round needs
-        // another roll opened, so the operator bounds it; a cap would leave
-        // the roll opened after the last round unscanned.
+        // B's own `scan_roll` call sees `scanning == true`, returns Ok, and
+        // never scans -- unless this task notices the new roll after it
+        // finishes A's and re-arms itself. The same goes for a `scan_roll`
+        // after the detector changed. Each round needs another such call, so
+        // the operator bounds it; a cap would leave the last one unscanned.
         let mut plan = plan;
         loop {
             scan_once(&app, &plan).await;
@@ -98,13 +149,13 @@ pub(crate) fn scan_roll<R: tauri::Runtime>(
             let roll_state = app.state::<roll::RollState>();
             roll_state.clear_scanning();
 
-            // Only for a roll swapped in meanwhile. The same roll was just
-            // scanned: what is still listed failed, or could not be cached
-            // (a read-only folder), and would only do so again. A new roll
-            // goes round even with nothing to scan: its own scan_roll call
-            // was turned away, so its roll-done has to come from here.
-            let next = match roll_state.scan_plan(models(&app).detector.key()) {
-                Ok(next) if next.generation != plan.generation => next,
+            // Only for a scan_roll call that was turned away meanwhile. Without
+            // one, the roll was just scanned: what is still listed failed, or
+            // could not be cached (a read-only folder), and would only do so
+            // again. It goes round even with nothing to scan: the roll-done
+            // that caller waits for has to come from here.
+            let next = match roll_state.scan_plan(models(&app).detector.id()) {
+                Ok(next) if (next.generation, next.epoch) != (plan.generation, plan.epoch) => next,
                 _ => break,
             };
             // Only one of this task's re-arm and a racing scan_roll's own
@@ -124,18 +175,24 @@ pub(crate) fn scan_roll<R: tauri::Runtime>(
     Ok(())
 }
 
+fn is_replaced<R: tauri::Runtime>(app: &tauri::AppHandle<R>, generation: u64, epoch: u64) -> bool {
+    let roll = app.state::<roll::RollState>();
+    roll.generation() != generation || roll.scan_epoch.load(Ordering::SeqCst) != epoch
+}
+
 /// Two passes over the plan: thumbnails first (cheap, seconds each) so the
 /// filmstrip fills in immediately, then detections (slow, ~9s each) trickle
 /// in behind them.
 ///
 /// `RollState::open` and `close` bump the generation, so a roll replaced or
-/// torn down mid-scan shows as a mismatch with the plan's. Every frame checks
-/// it before starting and again before reporting: a stale scan stops, rather
-/// than writing into the old folder or naming the new roll's frames.
+/// torn down mid-scan shows as a mismatch with the plan's, and another
+/// `scan_roll` call bumps the epoch. Every frame checks both before starting
+/// and again before reporting: a stale scan stops without a word, rather than
+/// writing into the old folder or naming the new roll's frames.
 async fn scan_once<R: tauri::Runtime>(app: &tauri::AppHandle<R>, plan: &roll::ScanPlan) {
     let roll_state = app.state::<roll::RollState>();
     let generation = plan.generation;
-    let replaced = || app.state::<roll::RollState>().generation() != generation;
+    let replaced = || is_replaced(app, plan.generation, plan.epoch);
     let report_error = |index, message| {
         let _ = app.emit(
             "roll-frame-error",
@@ -222,12 +279,13 @@ async fn scan_once<R: tauri::Runtime>(app: &tauri::AppHandle<R>, plan: &roll::Sc
         let models = models.clone();
         let path = plan.dir.join(file_name);
         let cache_path = roll::probs_cache_path(&plan.dir, file_name);
+        let epoch = plan.epoch;
         let app_for_task = app.clone();
         let outcome = tauri::async_runtime::spawn_blocking(move || {
             let frame = SourceFrame::decode(&path)?;
             let (probs, key) = detect_probs(&models, &frame, Some(&cache_path), &mut |_| {
-                // The next roll waits for the detector; stop at the next tile.
-                if app_for_task.state::<roll::RollState>().generation() != generation {
+                // The next scan waits for the detector; stop at the next tile.
+                if is_replaced(&app_for_task, generation, epoch) {
                     return ControlFlow::Break(());
                 }
                 ControlFlow::Continue(())
@@ -281,6 +339,9 @@ async fn scan_once<R: tauri::Runtime>(app: &tauri::AppHandle<R>, plan: &roll::Sc
             }
         }
     }
+    if replaced() {
+        return;
+    }
     let _ = app.emit(
         "roll-done",
         RollDone {
@@ -293,14 +354,15 @@ async fn scan_once<R: tauri::Runtime>(app: &tauri::AppHandle<R>, plan: &roll::Sc
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{cache, detect};
+    use crate::cache;
+    use crate::detect::{self, DUST};
 
     fn fixture_detector() -> std::path::PathBuf {
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../engine/fixtures/tiny-detector.onnx")
     }
 
-    fn planned(state: &roll::RollState, detector: Option<[u8; 32]>) -> Vec<usize> {
+    fn planned(state: &roll::RollState, detector: Option<DetectorId>) -> Vec<usize> {
         let plan = state.scan_plan(detector).unwrap();
         plan.frames.into_iter().map(|frame| frame.index).collect()
     }
@@ -313,18 +375,19 @@ mod tests {
         std::fs::write(dir.path().join("b.png"), b"x").unwrap();
         let state = roll::RollState::default();
         state.open(dir.path()).unwrap();
-        let (old, new) = ([7u8; 32], [8u8; 32]);
+        let [old, new] = [7, 8].map(|n| DetectorId::numbered(n, 0.5));
         let generation = state.generation();
-        let count = |detector: &[u8; 32]| {
-            let from = roll::CountSource::new(detector, cache::source_stamp(&source).unwrap());
+        let count = |detector: &DetectorId| {
+            let key = detector.key(DUST);
+            let from = roll::CountSource::new(&key, cache::source_stamp(&source).unwrap());
             state
                 .record_scan_result(generation, 0, Some(2), Some(vec![]), Some(from))
                 .unwrap();
         };
         let cache_path = roll::probs_cache_path(dir.path(), "a.png");
-        let write_probs = |detector: &[u8; 32]| {
+        let write_probs = |detector: &DetectorId| {
             let stamp = cache::source_stamp(&source).unwrap();
-            cache::write_probs(&cache_path, &[128u8], 1, 1, detector, &stamp).unwrap();
+            cache::write_probs(&cache_path, &[128u8], 1, 1, &detector.key(DUST), &stamp).unwrap();
         };
         count(&old);
         // Frame 0 is counted but has no probs cache file: it backfills, so

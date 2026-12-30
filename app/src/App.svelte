@@ -381,6 +381,37 @@
     });
   });
 
+  $effect(() => {
+    return onEvent("roll-revised", (e) => {
+      if (!roll || e.generation !== rollGeneration) return;
+      for (const { index, threshold, look_again } of e.frames) {
+        Object.assign(roll.frames[index], {
+          threshold,
+          look_again,
+          defect_count: null,
+          bboxes: null,
+          error: undefined,
+        });
+        const heal = healInputs[`roll:${index}`];
+        if (heal) heal.outdated = true;
+        if (index === currentIndex) overlay.threshold = threshold;
+        if (index === displayedIndex) {
+          detected = false;
+          liveDefectCount = null;
+        }
+      }
+      const again = e.frames.filter((f) => f.look_again).length;
+      if (again > 0) {
+        pushInfo(
+          again === 1
+            ? "The marks are being found again. 1 approved frame needs a second look."
+            : `The marks are being found again. ${again} approved frames need a second look.`,
+        );
+      }
+      void probeHealedCachedAll();
+    });
+  });
+
   // Of the scan that is running: reported together when it ends, because a
   // folder of files in a wrong format would bury the window in messages.
   let scanFailures: string[] = [];
@@ -600,6 +631,7 @@
       if (e.generation !== rollGeneration) return;
       if (e.index < 0 || e.index >= roll.frames.length) return;
       roll.frames[e.index].exported = true;
+      roll.frames[e.index].look_again = false;
       exportDetail = null; // this frame is done; the next one narrates itself
       // Per-frame receipt of what healed the shipped file (TheUnduster-80i):
       // a quiet log line each, plus ONE toast per export batch when the
@@ -1387,6 +1419,7 @@
   function approveCurrent() {
     if (!roll || !frameOnScreen) return;
     roll.frames[currentIndex].approved = true;
+    roll.frames[currentIndex].look_again = false;
     void saveDecision(ipc.approveFrame(currentIndex, true, roll.generation));
   }
 
@@ -1394,6 +1427,7 @@
   function unapproveCurrent() {
     if (!roll || !frameOnScreen) return;
     roll.frames[currentIndex].approved = false;
+    roll.frames[currentIndex].look_again = false;
     delete held[currentIndex];
     void saveDecision(ipc.unapproveFrame(currentIndex, roll.generation));
   }
@@ -1686,8 +1720,9 @@
   announceChanges(() => {
     if (!frameOnScreen) return null;
     if (!roll) return scanFileName;
-    const { file_name, approved } = roll.frames[displayedIndex];
+    const { file_name, approved, look_again } = roll.frames[displayedIndex];
     const place = `${file_name}, ${displayedIndex + 1} of ${roll.frames.length}`;
+    if (look_again) return `${place}, approved, look again`;
     return approved ? `${place}, approved` : place;
   });
   announceChanges(() => {
@@ -1917,7 +1952,8 @@
     <!-- Roll group: visible when roll exists -->
     {#if roll}
       <div class="toolbar-group">
-        {const approved = $derived(roll.frames[currentIndex].approved)}
+        {const lookAgain = $derived(roll.frames[currentIndex].look_again)}
+        {const approved = $derived(roll.frames[currentIndex].approved && !lookAgain)}
         <!-- One button, not one for each state: it keeps the focus. -->
         <button
           class="btn"
@@ -1926,7 +1962,7 @@
           disabled={!frameOnScreen}
         >
           <Icon name={approved ? "unapprove" : "approve"} />
-          {approved ? "Unapprove" : "Approve"}
+          {approved ? "Unapprove" : lookAgain ? "Approve again" : "Approve"}
         </button>
         <button
           class="btn btn-primary"

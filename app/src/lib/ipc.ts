@@ -52,6 +52,9 @@ export interface FrameInfo {
   threshold: number;
   min_area: number;
   approved: boolean;
+  /** Approved before the marks were found anew; still approved, but nothing
+   * leaves before somebody looks. */
+  look_again: boolean;
   exported: boolean;
   defect_count: number | null;
   bboxes: Bbox[] | null;
@@ -97,6 +100,12 @@ export interface AppEvents {
   "detect-progress": { id: number; done: number; total: number };
   "heal-progress": { id: number; done: number; total: number };
   "roll-thumb": { index: number; generation: number };
+  /** These frames go by another detector now: their counts and marks are out
+   * of date. */
+  "roll-revised": {
+    generation: number;
+    frames: { index: number; threshold: number; look_again: boolean }[];
+  };
   "roll-progress": {
     index: number;
     count: number | null;

@@ -83,6 +83,7 @@ impl Session {
             .unwrap();
         let (tx, events) = mpsc::channel();
         for name in [
+            "roll-revised",
             "roll-progress",
             "roll-frame-error",
             "roll-done",
@@ -106,12 +107,13 @@ impl Session {
 
     fn with_detector() -> Session {
         let session = Session::new();
+        session.load_detector("demo-detector.onnx");
         session
-            .app
-            .state::<detect::DetectorState>()
-            .load_fixture(&fixture("demo-detector.onnx"))
-            .unwrap();
-        session
+    }
+
+    fn load_detector(&self, name: &str) {
+        let detector = self.app.state::<detect::DetectorState>();
+        detector.load_fixture(&fixture(name)).unwrap();
     }
 
     /// The next event called `name`, and everything that came before it.
@@ -135,16 +137,18 @@ impl Session {
         roll_commands::open_roll(self.app.state(), self.app.state(), self.app.state(), dir).unwrap()
     }
 
-    /// Scans the open roll; returns roll-done and the events before it.
+    /// Scans the open roll; returns roll-done and the events before it, apart
+    /// from the roll being handed to the detector.
     fn scan(&self) -> (Value, Vec<(&'static str, Value)>) {
         scan::scan_roll(self.app.handle().clone(), self.app.state()).unwrap();
-        self.wait_for("roll-done")
+        let (done, mut events) = self.wait_for("roll-done");
+        events.retain(|(name, _)| *name != "roll-revised");
+        (done, events)
     }
 
     fn activate(&self, index: usize) -> u64 {
         let info = tauri::async_runtime::block_on(activation::activate_frame(
             self.app.handle().clone(),
-            self.app.state(),
             self.app.state(),
             self.app.state(),
             index,
@@ -590,7 +594,6 @@ fn a_detection_of_the_old_scan_does_not_land_on_the_one_that_replaced_it() {
             app.clone(),
             app.state(),
             app.state(),
-            app.state(),
             1,
             app.state::<RollState>().generation(),
         ));
@@ -645,4 +648,93 @@ fn a_scan_replaced_while_open_is_exported_and_checked_anew() {
     assert_eq!(events.len(), 1, "only the replaced frame: {events:?}");
     assert_eq!(events[0].1["index"], 1);
     assert_ne!(std::fs::read(&thumb).unwrap(), old_thumb);
+}
+
+/// Another detector is installed for a roll that is half finished.
+#[test]
+fn a_new_detector_starts_the_marks_over_and_keeps_the_operators_work() {
+    let session = Session::with_detector();
+    let generation = session.open().generation;
+    session.scan();
+    let id = session.activate(0);
+    let strokes = [dab([70.0, 50.0], false)];
+    session.paint(0, &strokes);
+    session.heal(0);
+    session.look_at_heal(id);
+    session.approve(0);
+    assert_eq!(session.export(), (1, 0));
+    session.enqueue(JobKind::Detect, 0);
+    session.wait_for("job-done");
+
+    session.load_detector("tiny-detector.onnx");
+    scan::scan_roll(session.app.handle().clone(), session.app.state()).unwrap();
+    let (revised, _) = session.wait_for("roll-revised");
+    assert_eq!(revised["generation"], generation);
+    let frames = revised["frames"].as_array().unwrap();
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[0]["look_again"], true);
+    assert_eq!(frames[1]["look_again"], false, "it was never approved");
+    {
+        let images = session.app.state::<Mutex<Images>>();
+        let images = images.lock().unwrap();
+        assert!(images.probs_snapshot(id).is_none(), "the old marks show");
+    }
+    let (_, events) = session.wait_for("roll-done");
+    assert_eq!(events.len(), 2, "both counted again: {events:?}");
+
+    // Exported before, but this is not the heal that was looked at.
+    assert_eq!(session.try_export(), (0, 0, vec![0]));
+    session.look_at_heal(id);
+    assert_eq!(session.export(), (1, 0));
+
+    let info = session.open();
+    assert!(info.frames[0].approved && !info.frames[0].look_again);
+    assert_eq!(info.frames[0].strokes, strokes);
+    let (_, events) = session.scan();
+    assert!(events.is_empty(), "scanned again: {events:?}");
+}
+
+#[test]
+fn a_scan_that_is_running_makes_way_for_a_new_detector() {
+    let session = Session::with_detector();
+    session.open();
+    let app = session.app.handle().clone();
+    session.app.once_any("roll-progress", move |_| {
+        let detector = app.state::<detect::DetectorState>();
+        detector
+            .load_fixture(&fixture("tiny-detector.onnx"))
+            .unwrap();
+        scan::scan_roll(app.clone(), app.state()).unwrap();
+    });
+    let (_, events) = session.scan();
+    // One count from the first detector, then both from the second.
+    let counted: Vec<_> = events.iter().map(|(_, e)| &e["index"]).collect();
+    assert_eq!(counted, [&0, &0, &1], "{events:?}");
+    let later = session.events.recv_timeout(Duration::from_millis(300));
+    assert!(later.is_err(), "a second roll-done: {later:?}");
+    let (_, events) = session.scan();
+    assert!(events.is_empty(), "scanned again: {events:?}");
+}
+
+/// The detector finds nothing any more, so there is nothing to heal. The
+/// approval was still given for a picture with marks on it.
+#[test]
+fn an_old_approval_is_not_exported_unseen_even_with_nothing_to_heal() {
+    let session = Session::with_detector();
+    let generation = session.open().generation;
+    session.scan();
+    session.approve(1);
+    session.load_detector("tiny-detector.onnx");
+    session.scan();
+    // Above everything it can find.
+    let nothing = images::MarkFilter {
+        threshold: 1.0,
+        min_area: 0,
+    };
+    let roll = session.app.state::<RollState>();
+    roll.set_filter_and_components(generation, 1, nothing, None, None)
+        .unwrap();
+    assert_eq!(session.try_export(), (0, 0, vec![1]));
+    session.approve(1);
+    assert_eq!(session.export(), (1, 0));
 }

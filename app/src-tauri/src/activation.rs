@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager, State};
 
 use crate::images::{build_prob_pyramid_u8, ImageInfo, Images, Prepared};
-use crate::{cache, detect, emit_tiles_revised, jobs, roll, stamp_or_skip, Progress};
+use crate::{cache, emit_tiles_revised, jobs, models, roll, stamp_or_skip, Progress};
 
 const GB: usize = 1024 * 1024 * 1024;
 
@@ -329,7 +329,6 @@ pub(crate) async fn activate_frame<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     images: State<'_, Mutex<Images>>,
     roll: State<'_, roll::RollState>,
-    detector: State<'_, detect::DetectorState>,
     index: usize,
     generation: u64,
 ) -> Result<Option<ImageInfo>, String> {
@@ -412,9 +411,7 @@ pub(crate) async fn activate_frame<R: tauri::Runtime>(
     // id is harmless: set_probs_built validates and drops the result.
     // Read path only (cache lookup, not a write): a race against a
     // concurrent model swap is a benign cache miss.
-    if let (Some((roll_dir, file_name)), Some(key)) =
-        (roll.frame_for_image(info.id)?, detector.key())
-    {
+    if let Some((roll_dir, file_name)) = roll.frame_for_image(info.id)? {
         let cache_path = roll::probs_cache_path(&roll_dir, &file_name);
         let source_path = roll_dir.join(&file_name);
         let (width, height) = (info.width, info.height);
@@ -422,17 +419,23 @@ pub(crate) async fn activate_frame<R: tauri::Runtime>(
         let app_for_restore = app.clone();
         let id = info.id;
         tauri::async_runtime::spawn(async move {
+            let app = app_for_restore.clone();
             let hit = tauri::async_runtime::spawn_blocking(move || {
+                // Waits for the detector right after launch.
+                let key = models(&app).detector.key()?;
                 let stamp = stamp_or_skip(&source_path)?;
                 cache::read_probs(&cache_path, width, height, &key, &stamp)
-                    .map(|probs| (build_prob_pyramid_u8(&probs, &level_dims), probs))
+                    .map(|probs| (build_prob_pyramid_u8(&probs, &level_dims), probs, key))
             })
             .await
             .ok()
             .flatten();
-            if let Some((pyramid, probs)) = hit {
+            if let Some((pyramid, probs, key)) = hit {
                 if let Ok(mut guard) = app_for_restore.state::<Mutex<Images>>().lock() {
-                    guard.set_probs_built(id, probs, pyramid, key);
+                    let roll = app_for_restore.state::<roll::RollState>();
+                    if roll.takes_detection(index, &key).unwrap_or(false) {
+                        guard.set_probs_built(id, probs, pyramid, key);
+                    }
                 }
                 emit_tiles_revised(&app_for_restore, id);
             }

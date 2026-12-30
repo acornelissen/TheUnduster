@@ -10,6 +10,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::cache::SourceStamp;
+use crate::detect::{DetectorId, DUST};
 use crate::images::MarkFilter;
 
 /// Roll-relative sidecar and thumbnail directory, e.g. `<roll_dir>/.unduster/`.
@@ -39,6 +40,14 @@ pub struct Frame {
     /// it without counting.
     #[serde(default)]
     pub counted_from: Option<CountSource>,
+    /// The detection that sensitivity and approval were decided on. None
+    /// before the first, and in a sidecar from before this was kept.
+    #[serde(default)]
+    detection: Option<Detection>,
+    /// Approved on another detection than the current one. Still approved, but
+    /// an export asks first; see `hold_unless_seen`.
+    #[serde(default)]
+    pub look_again: bool,
     #[serde(default)]
     pub strokes: Vec<crate::masks::Stroke>,
     #[serde(default)]
@@ -77,6 +86,15 @@ pub struct Frame {
     strokes_seq: u64,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+struct Detection {
+    /// Hex detection key.
+    key: String,
+    /// The sensitivity this detector starts with. A frame that still has it
+    /// was never adjusted.
+    threshold: f32,
+}
+
 /// The detection behind a stored defect count.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct CountSource {
@@ -97,6 +115,7 @@ impl CountSource {
     }
 }
 
+/// The sensitivity of a frame no detector has been at.
 fn default_threshold() -> f32 {
     0.5
 }
@@ -112,6 +131,8 @@ impl Frame {
             defect_count: None,
             bboxes: None,
             counted_from: None,
+            detection: None,
+            look_again: false,
             strokes: Vec::new(),
             redo_strokes: Vec::new(),
             export_provenance: None,
@@ -393,6 +414,14 @@ impl Roll {
         // with empty vectors. Strokes and redo_strokes are validated independently.
         let mut dropped: Vec<&str> = Vec::new();
         for frame in &mut frames {
+            // Would become a sensitivity.
+            if frame
+                .detection
+                .as_ref()
+                .is_some_and(|d| !(0.0..=1.0).contains(&d.threshold))
+            {
+                frame.detection = None;
+            }
             if crate::masks::validate_strokes(&frame.strokes).is_err() {
                 frame.strokes = Vec::new();
                 dropped.push(&frame.file_name);
@@ -507,6 +536,7 @@ pub struct ExportCandidate {
 pub struct ScanPlan {
     pub dir: PathBuf,
     pub generation: u64,
+    pub epoch: u64,
     pub frames: Vec<ScanFrame>,
 }
 
@@ -534,6 +564,8 @@ pub struct FrameInfo {
     pub threshold: f32,
     pub min_area: u32,
     pub approved: bool,
+    /// See `Frame::look_again`.
+    pub look_again: bool,
     pub exported: bool,
     pub defect_count: Option<usize>,
     pub bboxes: Option<Vec<[u32; 4]>>,
@@ -541,7 +573,52 @@ pub struct FrameInfo {
     pub redo_strokes: Vec<crate::masks::Stroke>,
 }
 
+/// What is left of a frame's record when another detection takes over: no
+/// count and no marks, and these.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct FrameRevision {
+    pub index: usize,
+    pub threshold: f32,
+    pub look_again: bool,
+    /// The registry entry to clear of the old detection.
+    #[serde(skip)]
+    pub image_id: Option<u64>,
+    /// Key of the new detection.
+    #[serde(skip)]
+    pub key: [u8; 32],
+}
+
 impl Frame {
+    /// The sensitivity this frame starts with.
+    fn initial_threshold(&self) -> f32 {
+        self.detection
+            .as_ref()
+            .map_or_else(default_threshold, |d| d.threshold)
+    }
+
+    /// Makes room for what `detector` finds. The count and the marks were
+    /// another detection's, and so was a sensitivity nobody touched. What the
+    /// operator did stays: strokes, a sensitivity they set, and the approval,
+    /// which was given for another picture and says so from now on. False if
+    /// the frame goes by this detection already.
+    fn adopt(&mut self, key: &[u8; 32], detector: &DetectorId) -> bool {
+        let detection = Detection {
+            key: crate::export_commands::hex(key),
+            threshold: detector.threshold(),
+        };
+        if self.detection.as_ref() == Some(&detection) {
+            return false;
+        }
+        if self.threshold == self.initial_threshold() {
+            self.threshold = detection.threshold;
+        }
+        self.defect_count = None;
+        self.bboxes = None;
+        self.look_again |= self.approved;
+        self.detection = Some(detection);
+        true
+    }
+
     fn filter(&self) -> MarkFilter {
         MarkFilter {
             threshold: self.threshold,
@@ -556,6 +633,7 @@ impl Frame {
             threshold: self.threshold,
             min_area: self.min_area,
             approved: self.approved,
+            look_again: self.look_again,
             exported: self.exported,
             defect_count: self.defect_count,
             bboxes: self.bboxes.clone(),
@@ -615,6 +693,9 @@ pub struct RollState {
     /// via `generation()` -- see that function's doc comment for where the
     /// enforcement actually happens.
     pub generation: AtomicU64,
+    /// Incremented by every `scan_roll`, so that a scan already running makes
+    /// way for one with another detector.
+    pub scan_epoch: AtomicU64,
     /// Frame view recency (most recent last), driving byte-budget eviction:
     /// least-recently-viewed frames release their pixels first.
     lru: Mutex<Vec<usize>>,
@@ -672,7 +753,7 @@ impl RollState {
     /// already landed. Holding `sidecar_written` across the write keeps
     /// writes serial; a superseded snapshot returns Ok as a no-op -- its
     /// state is fully contained in the newer bytes already on disk.
-    fn commit_sidecar(&self, pending: PendingSave) -> Result<(), String> {
+    pub fn commit_sidecar(&self, pending: PendingSave) -> Result<(), String> {
         let mut written = self.sidecar_written.lock().map_err(|e| e.to_string())?;
         if *written >= pending.seq {
             return Ok(());
@@ -1016,6 +1097,7 @@ impl RollState {
             .get_mut(index)
             .ok_or_else(|| format!("no frame {index}"))?;
         frame.approved = approved;
+        frame.look_again = false;
         let pending = self.snapshot_sidecar(roll)?;
         drop(guard); // the disk write below must not hold the roll lock
         self.commit_sidecar(pending)
@@ -1053,12 +1135,50 @@ impl RollState {
         self.commit_sidecar(pending)
     }
 
+    /// Hands the open roll over to `detector` (see `Frame::adopt`). Returns the
+    /// roll's generation and the frames that changed. What is in the registry
+    /// has to follow, and the sidecar has to be saved with `commit_sidecar`.
+    pub fn adopt_detector(
+        &self,
+        detector: &DetectorId,
+    ) -> Result<(u64, Vec<FrameRevision>, PendingSave), String> {
+        let mut guard = self.roll.lock().map_err(|e| e.to_string())?;
+        let roll = guard.as_mut().ok_or("no roll open")?;
+        let mut revised = Vec::new();
+        for (index, frame) in roll.frames.iter_mut().enumerate() {
+            let key = detector.key(DUST);
+            if frame.adopt(&key, detector) {
+                revised.push(FrameRevision {
+                    index,
+                    threshold: frame.threshold,
+                    look_again: frame.look_again,
+                    image_id: frame.image_id,
+                    key,
+                });
+            }
+        }
+        Ok((self.generation(), revised, self.snapshot_sidecar(roll)?))
+    }
+
+    /// Whether a detection with this key may go on frame `index`: not when the
+    /// frame was handed over to another while it ran. Ask with the `Images`
+    /// lock held, or the answer is old by the time the pixels land.
+    pub fn takes_detection(&self, index: usize, key: &[u8; 32]) -> Result<bool, String> {
+        let guard = self.roll.lock().map_err(|e| e.to_string())?;
+        let roll = guard.as_ref().ok_or("no roll open")?;
+        let frame = roll.frames.get(index);
+        let frame = frame.ok_or_else(|| format!("no frame {index}"))?;
+        let key = crate::export_commands::hex(key);
+        Ok(frame.detection.as_ref().is_none_or(|d| d.key == key))
+    }
+
     /// The frames the roll scan has to visit, in order: those without a
     /// defect count, those counted by another detector or from another file
     /// than the ones here now, and those whose probabilities are not cached
     /// (any more). With no detector there is nothing to compare against, and
     /// old counts stand.
-    pub fn scan_plan(&self, detection: Option<[u8; 32]>) -> Result<ScanPlan, String> {
+    pub fn scan_plan(&self, detector: Option<DetectorId>) -> Result<ScanPlan, String> {
+        let epoch = self.scan_epoch.load(Ordering::SeqCst);
         let (dir, generation, frames) = {
             let guard = self.roll.lock().map_err(|e| e.to_string())?;
             let roll = guard.as_ref().ok_or("no roll open")?;
@@ -1078,7 +1198,7 @@ impl RollState {
         let mut to_scan = Vec::new();
         for (index, (file_name, counted, counted_from)) in frames.into_iter().enumerate() {
             let stamp = crate::stamp_or_skip(&dir.join(&file_name));
-            let current = match (detection, stamp) {
+            let current = match (detector.map(|d| d.key(DUST)), stamp) {
                 (None, _) => true,
                 (Some(_), None) => false,
                 (Some(key), Some(stamp)) => {
@@ -1098,6 +1218,7 @@ impl RollState {
         Ok(ScanPlan {
             dir,
             generation,
+            epoch,
             frames: to_scan,
         })
     }
@@ -1260,6 +1381,7 @@ impl RollState {
             .get_mut(index)
             .ok_or_else(|| format!("no frame {index}"))?;
         frame.exported = true;
+        frame.look_again = false;
         frame.export_provenance = provenance;
         frame.export_stamp = stamp;
         let pending = self.snapshot_sidecar(roll)?;
@@ -1289,6 +1411,15 @@ impl RollState {
         let known = frame.seen_heal == heal || frame.export_provenance == heal;
         frame.held_heal = if known { None } else { heal };
         Ok(!known)
+    }
+
+    /// Whether frame `index` was approved on another detection; see
+    /// `Frame::look_again`.
+    pub fn look_again(&self, index: usize) -> Result<bool, String> {
+        let guard = self.roll.lock().map_err(|e| e.to_string())?;
+        let roll = guard.as_ref().ok_or("no roll open")?;
+        let frame = roll.frames.get(index);
+        Ok(frame.ok_or_else(|| format!("no frame {index}"))?.look_again)
     }
 
     /// Records that the operator is looking at `heal` on the frame activated
@@ -1355,13 +1486,15 @@ impl RollState {
         let mut guard = self.roll.lock().map_err(|e| e.to_string())?;
         let roll = guard.as_mut().ok_or("no roll open")?;
         for frame in &mut roll.frames {
-            if (frame.threshold, frame.min_area) != (default_threshold(), 0) {
-                frame.threshold = default_threshold();
+            let initial = frame.initial_threshold();
+            if (frame.threshold, frame.min_area) != (initial, 0) {
+                frame.threshold = initial;
                 frame.min_area = 0;
                 frame.defect_count = None;
                 frame.bboxes = None;
             }
             frame.approved = false;
+            frame.look_again = false;
             frame.exported = false;
             frame.export_provenance = None;
             frame.seen_heal = None;
@@ -1425,6 +1558,100 @@ impl RollState {
 #[cfg(test)]
 mod state_tests {
     use super::*;
+
+    /// A sidecar as the versions before film-dust wrote it: counted by one of
+    /// the repo's own detectors, named by its file hash.
+    #[test]
+    fn a_roll_from_an_older_version_is_handed_to_the_new_detector() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["adjusted.png", "approved.png", "new.png", "plain.png"] {
+            std::fs::write(dir.path().join(name), b"x").unwrap();
+        }
+        let old_frame = |name: &str, threshold: f32, approved: bool| {
+            serde_json::json!({
+                "file_name": name,
+                "threshold": threshold,
+                "min_area": 12,
+                "approved": approved,
+                "exported": false,
+                "defect_count": 3,
+                "bboxes": [[1, 2, 3, 4]],
+                "counted_from": {
+                    "algo_version": 2,
+                    "detector": "ab".repeat(32),
+                    "stamp": { "size": 1, "mtime_nanos": 5 },
+                },
+                "strokes": [{ "erase": false, "radius": 4.0, "points": [[1.0, 1.0]] }],
+                "redo_strokes": [],
+                "export_provenance": null,
+                "export_stamp": null,
+                "seen_heal": "cd".repeat(32),
+            })
+        };
+        let sidecar = serde_json::json!({
+            "version": 1,
+            "frames": [
+                old_frame("adjusted.png", 0.7, false),
+                old_frame("approved.png", 0.5, true),
+                old_frame("plain.png", 0.5, false),
+            ],
+        });
+        std::fs::create_dir(sidecar_dir(dir.path())).unwrap();
+        std::fs::write(sidecar_path(dir.path()), sidecar.to_string()).unwrap();
+
+        let state = RollState::default();
+        let (info, _) = state.open(dir.path()).unwrap();
+        assert_eq!(info.notice, None);
+        // Without a detector the old counts are the best there is.
+        assert_eq!(info.frames[0].defect_count, Some(3));
+        assert!(info.frames.iter().all(|f| !f.look_again));
+
+        let detector = DetectorId::numbered(1, 0.4);
+        let (_, revised, save) = state.adopt_detector(&detector).unwrap();
+        state.commit_sidecar(save).unwrap();
+        assert_eq!(revised.len(), 4);
+        let (info, _) = state.open(dir.path()).unwrap();
+        let frame = |name: &str| info.frames.iter().find(|f| f.file_name == name).unwrap();
+        for f in &info.frames {
+            assert_eq!((f.defect_count, &f.bboxes), (None, &None), "{f:?}");
+        }
+        assert_eq!(frame("adjusted.png").threshold, 0.7);
+        for untouched in ["approved.png", "new.png", "plain.png"] {
+            assert_eq!(frame(untouched).threshold, 0.4, "{untouched}");
+        }
+        assert_eq!(frame("plain.png").min_area, 12);
+        assert_eq!(frame("plain.png").strokes.len(), 1);
+        assert!(frame("approved.png").approved && frame("approved.png").look_again);
+        assert!(!frame("plain.png").look_again);
+
+        // Once is enough, and approving again is the second look.
+        let (_, revised, _) = state.adopt_detector(&detector).unwrap();
+        assert!(revised.is_empty());
+        let index = frame("approved.png").index;
+        state.set_approved(info.generation, index, true).unwrap();
+        assert!(!state.look_again(index).unwrap());
+        // "Reset" goes back to this detector's sensitivity, not the old one.
+        state.reset_decisions().unwrap();
+        let (info, _) = state.open(dir.path()).unwrap();
+        assert!(info.frames.iter().all(|f| f.threshold == 0.4));
+    }
+
+    #[test]
+    fn a_detection_lands_only_while_the_frame_goes_by_it() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.png"), b"x").unwrap();
+        let state = RollState::default();
+        state.open(dir.path()).unwrap();
+        let [old, new] = [1, 2].map(|n| DetectorId::numbered(n, 0.5));
+        let (old_key, new_key) = (old.key(DUST), new.key(DUST));
+        // Detected before the first scan got to it.
+        assert!(state.takes_detection(0, &old_key).unwrap());
+        state.adopt_detector(&old).unwrap();
+        assert!(state.takes_detection(0, &old_key).unwrap());
+        state.adopt_detector(&new).unwrap();
+        assert!(!state.takes_detection(0, &old_key).unwrap());
+        assert!(state.takes_detection(0, &new_key).unwrap());
+    }
 
     fn at(threshold: f32) -> MarkFilter {
         MarkFilter {

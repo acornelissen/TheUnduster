@@ -579,6 +579,20 @@ impl Images {
         true
     }
 
+    /// Lets go of probabilities other than those of `key`: the marks on screen
+    /// come from here. True if there were any, which is a new revision.
+    pub fn forget_other_probs(&mut self, id: u64, key: &[u8; 32]) -> bool {
+        match self.entries.get_mut(&id) {
+            Some(entry) if entry.probs.is_some() && entry.probs_key != *key => {
+                entry.probs = None;
+                entry.components_memo = None;
+                entry.revs.probs += 1;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// None unless `rev` is the detection that is resident now.
     pub fn prob_layers(&self, id: u64, rev: u64) -> Option<ProbLayers> {
         let entry = self.entries.get(&id)?;

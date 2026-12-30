@@ -213,7 +213,8 @@ fn run_detector(
     Ok((probs, key))
 }
 
-/// Dust probabilities for `frame` and their key (`DetectorId::key`): from `cache` when it has them, else from a model run.
+/// Dust probabilities for `frame` and their key (`DetectorId::key`): from
+/// `cache` when it has them, else from a model run.
 pub(crate) fn detect_probs(
     models: &Models,
     frame: &SourceFrame,

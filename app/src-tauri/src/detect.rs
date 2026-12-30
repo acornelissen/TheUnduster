@@ -64,10 +64,30 @@ impl DetectorId {
         }]);
         key.finalize().into()
     }
+
+    /// The sensitivity it starts with.
+    pub fn threshold(&self) -> f32 {
+        self.spec.threshold
+    }
+}
+
+#[cfg(test)]
+impl DetectorId {
+    /// One for tests that need no model, told apart by `n`.
+    pub fn numbered(n: u8, threshold: f32) -> DetectorId {
+        let spec = DetectorSpec {
+            threshold,
+            ..DetectorSpec::default()
+        };
+        DetectorId {
+            file: [n; 32],
+            spec,
+        }
+    }
 }
 
 /// Taken for every scan until the film type is known.
-const DUST: Dust = Dust::Light;
+pub const DUST: Dust = Dust::Light;
 
 struct LoadedDetector {
     detector: Detector,
@@ -230,6 +250,12 @@ impl DetectorState {
         }
     }
 
+    /// The loaded detector, `None` without one. Like `key`, it never waits on a
+    /// running detect.
+    pub fn id(&self) -> Option<DetectorId> {
+        *self.id.lock().ok()?
+    }
+
     /// The key of what the loaded detector finds. `None` on no detector
     /// loaded, or (via `.ok()`) on a poisoned mutex -- unlike sibling methods,
     /// poisoning is not propagated as `Err` here: a poisoned state already
@@ -240,7 +266,7 @@ impl DetectorState {
     /// seconds-to-minutes and this runs on the main-thread `enqueue_exports`
     /// command, so locking `model` here would freeze the app (TheUnduster-2jv).
     pub fn key(&self) -> Option<[u8; 32]> {
-        Some((*self.id.lock().ok()?)?.key(DUST))
+        Some(self.id()?.key(DUST))
     }
 
     /// What the loaded detector runs on, or `None` when none is loaded. Never

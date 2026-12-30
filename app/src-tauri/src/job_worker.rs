@@ -322,6 +322,14 @@ async fn run_job<R: tauri::Runtime>(
                                     detect it again"
                             .to_string());
                     }
+                    if !app
+                        .state::<roll::RollState>()
+                        .takes_detection(index, &key)?
+                    {
+                        return Err("the dust detector was replaced meanwhile; \
+                                    detect it again"
+                            .to_string());
+                    }
                     // A frame closed mid-job is benign for a background detect:
                     // the sidecar result below still lands.
                     images.set_probs_built(id, probs, pyramid, key);
@@ -482,13 +490,15 @@ async fn run_job<R: tauri::Runtime>(
                 if cancel_check(&app).is_break() {
                     return Err("export cancelled".to_string());
                 }
-                // A heal that changes nothing has nothing to look at. One
-                // without provenance (a drive that keeps no file times) can
+                // A heal that changes nothing has nothing to look at, except
+                // that another detector found something here when the frame
+                // was approved. One without provenance (a drive that keeps no file times) can
                 // never be recorded as seen, so holding it would hold it
                 // forever.
                 let changes_something = healed.parts.2.iter().any(|&healed| healed);
-                if let Some(heal) = healed.provenance.filter(|_| changes_something) {
-                    let roll = app.state::<roll::RollState>();
+                let roll = app.state::<roll::RollState>();
+                let worth_a_look = changes_something || roll.look_again(index)?;
+                if let Some(heal) = healed.provenance.filter(|_| worth_a_look) {
                     if roll.hold_unless_seen(generation, index, &heal)? {
                         let to_show = (healed.origin != Origin::Registry).then(|| {
                             let pyramid = fd_tiles::Pyramid::build(&healed.parts.1);

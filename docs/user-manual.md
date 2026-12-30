@@ -54,6 +54,8 @@ The Paint, Erase, and Overlay buttons in the bottom-left corner of the image do 
 
 Your brush strokes are saved automatically as part of the frame's working state.
 
+When a new version of the dust detector takes over, a roll you open is checked again. Your brush strokes, your approvals and every slider you moved stay as they are; the old counts and circles go, and a sensitivity you never touched becomes the new detector's own.
+
 ## Healing
 
 Click "Heal" (or press `h`) to repair the current frame — both the automatically detected defects and anything you painted by hand. Healing can take a little while, especially on a large scan, and shows its progress in the status bar.
@@ -73,6 +75,7 @@ Changed your mind? Press `shift-a`, or click the "Unapprove" button that replace
 Each thumbnail can show small badges in its corners:
 
 - A checkmark means the frame is approved.
+- A "?" in place of the checkmark means you approved the frame, but its marks have been found again since, for example by a newer dust detector. Look at it once more and click "Approve again".
 - "out" means the frame has already been exported.
 - A red "!" means the frame couldn't be checked for dust, for example because the file is damaged. Point at it to see why. When several frames fail, you get one message at the end of the scan, and the log lists the reason for each.
 - A colored dot in the bottom-left corner means work is queued or running on that frame: grey for detection (and for the automatic background prefetching that warms up nearby frames as you browse), amber for healing, blue for exporting. A hollow dot means the work is waiting in the queue; a solid, pulsing dot means it's running right now.
@@ -101,7 +104,7 @@ A heal you haven't looked at isn't exported straight away. Looking means having 
 - Once you've seen them all, "Export" sends them to the folder you chose before.
 - "Not now" closes the list. The next export brings it back.
 
-A frame where nothing needed healing is exported without asking.
+A frame where nothing needed healing is exported without asking, unless it still has a "?" on its thumbnail.
 
 Exported files keep the names of your scans, so they can't go in the same folder. If you choose the roll's own folder, TheUnduster offers to create an "Unduster export" folder inside it instead. If the folder already has files with the same names that this roll didn't export, or that you've edited since, you're asked once before any of them is replaced.
 

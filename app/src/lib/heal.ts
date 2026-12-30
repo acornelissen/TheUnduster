@@ -10,6 +10,8 @@ import { sameFilter } from "./marks";
  * on-screen healed pixels actually match. */
 export interface HealCapture extends MarkFilter {
   strokeCount: number;
+  /** The marks have been found anew since, by another detector. */
+  outdated?: boolean;
 }
 
 /** True when the displayed frame's heal no longer matches its inputs: a
@@ -20,5 +22,6 @@ export interface HealCapture extends MarkFilter {
  * before/after; a re-heal overwrites the capture and clears this naturally. */
 export function isHealStale(captured: HealCapture | undefined, current: HealCapture): boolean {
   if (!captured) return false;
+  if (captured.outdated) return true;
   return !sameFilter(captured, current) || current.strokeCount !== captured.strokeCount;
 }

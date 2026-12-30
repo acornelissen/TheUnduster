@@ -67,7 +67,7 @@
     } else {
       parts.push(scanning ? "scanning" : "not checked for dust");
     }
-    if (frame.approved) parts.push("approved");
+    if (frame.approved) parts.push(frame.look_again ? "approved, look again" : "approved");
     if (frame.exported) parts.push("exported");
     if (healedCached[frame.index]) parts.push("healed");
     const job = jobs[frame.index];
@@ -132,7 +132,13 @@
             {formatCount(frame.defect_count)}
           </span>
         {/if}
-        {#if frame.approved}
+        {#if frame.look_again}
+          <span
+            class="badge approved-badge look-again"
+            title="Approved before the marks were found again: look once more"
+            aria-hidden="true">?</span
+          >
+        {:else if frame.approved}
           <span class="badge approved-badge" title="Approved" aria-hidden="true">&#10003;</span>
         {/if}
         {#if frame.exported}
@@ -229,6 +235,10 @@
     background: var(--badge);
     color: var(--ok);
     line-height: 1;
+  }
+  .look-again {
+    color: var(--accent);
+    font-weight: 700;
   }
   .exported-badge {
     position: absolute;
