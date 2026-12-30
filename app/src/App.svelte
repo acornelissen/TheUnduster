@@ -17,6 +17,16 @@
   import { enqueueExport, healedFileName, type ExportOutcome } from "./lib/export";
   import { routeDrop, type PathKind } from "./lib/drop";
   import type { Level } from "./lib/viewport";
+  import {
+    downloadCancelling,
+    downloadEnded,
+    downloadProgressed,
+    downloadStarted,
+    installedReported,
+    modelStatusOf,
+    type InstalledModel,
+    type ModelState,
+  } from "./lib/model";
   import { ThresholdSaver } from "./lib/threshold";
   import { latestRevs, type TileRevs } from "./lib/tilerevs";
   import { undoStroke, redoStroke, type StrokeData } from "./lib/brush";
@@ -227,15 +237,17 @@
   // still runs, but produces flat grey fills on brushed areas instead of an
   // actual inpaint, so the toolbar and status bar must make that
   // unmissable (see `healingStubbed` below and the Model toolbar group).
-  type ModelStatus = "loaded" | "available" | "missing" | "downloading" | "fixture";
-  let modelStatus: ModelStatus = $state("loaded");
-  let modelReceived = $state(0);
-  let modelTotal: number | null = $state(null);
-  // True between clicking the download's Cancel button and the terminal
-  // model-cancelled/-error/-done event: the abort is cooperative (the
-  // backend notices between chunks), so the button reads "Cancelling" and
-  // goes inert in the meantime.
-  let modelCancelRequested = $state(false);
+  let model: ModelState = $state({ installed: "loaded", download: null });
+  const modelStatus = $derived(modelStatusOf(model));
+
+  async function refreshInstalledModel() {
+    try {
+      const installed = await invoke<InstalledModel>("inpainter_status");
+      model = installedReported(model, installed);
+    } catch (e) {
+      pushError(String(e));
+    }
+  }
 
   let roll: RollInfo | null = $state(null);
   let currentIndex = $state(0);
@@ -744,12 +756,11 @@
   $effect(() => {
     (async () => {
       try {
-        modelStatus = await invoke<"loaded" | "available" | "missing" | "fixture">(
-          "inpainter_status",
-        );
+        const installed = await invoke<InstalledModel>("inpainter_status");
+        model = installedReported(model, installed);
       } catch (e) {
         pushError(String(e));
-        modelStatus = "missing";
+        model = installedReported(model, "missing");
         return;
       }
       // Fetch the load-error detail regardless of which status came back,
@@ -778,8 +789,7 @@
 
   $effect(() => {
     const un = listen<{ received: number; total: number | null }>("model-progress", (e) => {
-      modelReceived = e.payload.received;
-      modelTotal = e.payload.total;
+      model = downloadProgressed(model, e.payload.received, e.payload.total);
     });
     return () => {
       un.then((f) => f());
@@ -788,11 +798,8 @@
 
   $effect(() => {
     const un = listen("model-done", () => {
-      modelStatus = "loaded";
-      modelReceived = 0;
-      modelTotal = null;
-      // A cancel that raced completion: the model made it, better outcome.
-      modelCancelRequested = false;
+      // Also when a cancel raced completion: the model made it, better outcome.
+      model = installedReported(downloadEnded(model), "loaded");
     });
     return () => {
       un.then((f) => f());
@@ -803,9 +810,7 @@
     // The operator's own cancel: same state reset as model-error, but a
     // quiet activity-log line instead of an error toast.
     const un = listen("model-cancelled", () => {
-      modelReceived = 0;
-      modelTotal = null;
-      modelCancelRequested = false;
+      model = downloadEnded(model);
       activityLog = pushLog(
         activityLog,
         {
@@ -816,18 +821,7 @@
         },
         100,
       );
-      (async () => {
-        try {
-          const s = await invoke<"loaded" | "available" | "missing" | "fixture">(
-            "inpainter_status",
-          );
-          // Same guard as model-error's refetch: a retry click may already
-          // be downloading again.
-          if (modelStatus !== "downloading") modelStatus = s;
-        } catch (e2) {
-          pushError(String(e2));
-        }
-      })();
+      void refreshInstalledModel();
     });
     return () => {
       un.then((f) => f());
@@ -837,21 +831,8 @@
   $effect(() => {
     const un = listen<{ message: string }>("model-error", (e) => {
       pushError(e.payload.message);
-      modelReceived = 0;
-      modelTotal = null;
-      modelCancelRequested = false;
-      (async () => {
-        try {
-          const s = await invoke<"loaded" | "available" | "missing" | "fixture">(
-            "inpainter_status",
-          );
-          // A retry click may have started a new download while this refetch
-          // was in flight; never clobber the live downloading state.
-          if (modelStatus !== "downloading") modelStatus = s;
-        } catch (e2) {
-          pushError(String(e2));
-        }
-      })();
+      model = downloadEnded(model);
+      void refreshInstalledModel();
     });
     return () => {
       un.then((f) => f());
@@ -1586,38 +1567,28 @@
 
   async function downloadModel() {
     if (modelStatus === "downloading" || modelStatus === "loaded") return;
-    modelStatus = "downloading";
-    modelReceived = 0;
-    modelTotal = null;
-    modelCancelRequested = false;
+    model = downloadStarted(model);
     try {
       await invoke("download_inpaint_model");
     } catch (e) {
-      // model-error also fires and re-fetches inpainter_status; this catch
-      // just guards against a rejected invoke that never reaches the backend
-      // event path at all.
+      // A rejected invoke never started a download, so no terminal event
+      // will come to end it.
       pushError(String(e));
-      try {
-        const s = await invoke<"loaded" | "available" | "missing" | "fixture">(
-          "inpainter_status",
-        );
-        if (modelStatus !== "downloading") modelStatus = s;
-      } catch (e2) {
-        pushError(String(e2));
-      }
+      model = downloadEnded(model);
+      void refreshInstalledModel();
     }
   }
 
   function modelProgressText(): string {
-    return formatModelProgress(modelReceived, modelTotal);
+    return formatModelProgress(model.download?.received ?? 0, model.download?.total ?? null);
   }
 
   async function cancelModelDownload() {
-    modelCancelRequested = true;
+    model = downloadCancelling(model, true);
     try {
       await invoke("cancel_model_download");
     } catch (e) {
-      modelCancelRequested = false;
+      model = downloadCancelling(model, false);
       pushError(String(e));
     }
   }
@@ -2018,23 +1989,24 @@
     <!-- Model group: visible when modelStatus !== "loaded" -->
     {#if modelStatus !== "loaded"}
       <div class="toolbar-group">
-        {#if modelStatus === "downloading"}
+        {#if model.download}
+          {@const { received, total, cancelling } = model.download}
           <!-- aria-live so screen readers hear progress without focus; the
                text only changes every 250ms (backend throttle), so "polite"
                stays quiet enough. -->
           <div class="model-download" aria-live="polite">
-            {#if modelTotal !== null && modelTotal > 0}
+            {#if total !== null && total > 0}
               <div
                 class="model-progress-track"
                 role="progressbar"
-                aria-valuenow={Math.floor((modelReceived / modelTotal) * 100)}
+                aria-valuenow={Math.floor((received / total) * 100)}
                 aria-valuemin={0}
                 aria-valuemax={100}
                 aria-label="Healing model download"
               >
                 <div
                   class="model-progress-fill"
-                  style:width={`${(modelReceived / modelTotal) * 100}%`}
+                  style:width={`${(received / total) * 100}%`}
                 ></div>
               </div>
             {/if}
@@ -2042,10 +2014,10 @@
             <button
               class="btn"
               onclick={cancelModelDownload}
-              disabled={modelCancelRequested}
+              disabled={cancelling}
               aria-label="Cancel healing model download"
             >
-              {modelCancelRequested ? "Cancelling" : "Cancel"}
+              {cancelling ? "Cancelling" : "Cancel"}
             </button>
           </div>
         {:else}

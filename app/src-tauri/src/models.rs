@@ -343,7 +343,7 @@ pub fn download_inpaint_model(
     let inpainter = inpainter.inner().clone();
     let app_for_task = app.clone();
     tauri::async_runtime::spawn(async move {
-        let _flag_guard = DownloadFlagGuard(app_for_task.clone());
+        let flag_guard = DownloadFlagGuard(app_for_task.clone());
         let result = run_download(&app_for_task, &inpainter).await;
         // Read the cancel flag BEFORE the guard drops and clears it: an Err
         // after a cancel request is the operator's own stop, not a failure
@@ -352,21 +352,20 @@ pub fn download_inpaint_model(
         let was_cancelled = app_for_task
             .state::<ModelDownloadState>()
             .cancel_requested();
-        match result {
-            Ok(()) => {
-                let _ = app_for_task.emit("model-done", ());
-            }
-            Err(message) => {
-                if let Ok(tmp) = lama_tmp_path(&app_for_task) {
-                    let _ = std::fs::remove_file(&tmp);
-                }
-                if was_cancelled {
-                    let _ = app_for_task.emit("model-cancelled", ());
-                } else {
-                    let _ = app_for_task.emit("model-error", ModelError { message });
-                }
+        if result.is_err() {
+            if let Ok(tmp) = lama_tmp_path(&app_for_task) {
+                let _ = std::fs::remove_file(&tmp);
             }
         }
+        // The terminal event brings the download button back, so everything a
+        // retry would trip over goes first: the temp file it would share and
+        // the flag that would swallow its request without any event at all.
+        drop(flag_guard);
+        let _ = match result {
+            Ok(()) => app_for_task.emit("model-done", ()),
+            Err(_) if was_cancelled => app_for_task.emit("model-cancelled", ()),
+            Err(message) => app_for_task.emit("model-error", ModelError { message }),
+        };
     });
     Ok(())
 }

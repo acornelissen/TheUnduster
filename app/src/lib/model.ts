@@ -1,0 +1,44 @@
+/** The backend's `inpainter_status`: what is installed, whether or not a
+ * download is running. "fixture" is the debug-only stub. */
+export type InstalledModel = "loaded" | "available" | "missing" | "fixture";
+
+/** The download is kept apart from what is installed, not stored as one more
+ * status: ending it then always uncovers a status the operator can act on. */
+export interface ModelState {
+  installed: InstalledModel;
+  download: { received: number; total: number | null; cancelling: boolean } | null;
+}
+
+export type ModelStatus = InstalledModel | "downloading";
+
+export function modelStatusOf(state: ModelState): ModelStatus {
+  return state.download ? "downloading" : state.installed;
+}
+
+export function downloadStarted(state: ModelState): ModelState {
+  return { ...state, download: { received: 0, total: null, cancelling: false } };
+}
+
+export function downloadProgressed(
+  state: ModelState,
+  received: number,
+  total: number | null,
+): ModelState {
+  return state.download ? { ...state, download: { ...state.download, received, total } } : state;
+}
+
+/** The abort is cooperative (the backend notices between chunks), so a
+ * cancelled download stays on screen until its terminal event. */
+export function downloadCancelling(state: ModelState, cancelling: boolean): ModelState {
+  return state.download ? { ...state, download: { ...state.download, cancelling } } : state;
+}
+
+/** Done, cancelled or failed. */
+export function downloadEnded(state: ModelState): ModelState {
+  return { ...state, download: null };
+}
+
+/** Safe at any time: a download running meanwhile stays on screen. */
+export function installedReported(state: ModelState, installed: InstalledModel): ModelState {
+  return { ...state, installed };
+}
