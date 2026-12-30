@@ -82,6 +82,9 @@ pub fn source_stamp(path: &Path) -> Result<SourceStamp, String> {
     })
 }
 
+/// What tells a `write_via_temp` temp from the file it becomes.
+const TEMP_MARK: &str = ".tmp-unduster-";
+
 /// Creates `path` anew by way of a temp file beside it: `write` fills the
 /// temp (given both as a path and open), then a rename puts it in place.
 /// Readers see the old file or the whole new one, never half of either, and
@@ -109,7 +112,7 @@ pub(crate) fn write_via_temp(
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("bin");
     let (tmp, mut file) = loop {
         let tmp = path.with_file_name(format!(
-            "{file_name}.tmp-unduster-{}-{}.{ext}",
+            "{file_name}{TEMP_MARK}{}-{}.{ext}",
             std::process::id(),
             WRITE_SEQ.fetch_add(1, Ordering::Relaxed),
         ));
@@ -153,7 +156,7 @@ pub fn sweep_stale_temps(dir: &Path, max_age: std::time::Duration) -> usize {
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        if !name.contains(".tmp-unduster-") {
+        if !name.contains(TEMP_MARK) {
             continue;
         }
         let stale = entry
@@ -1044,6 +1047,10 @@ pub fn prune_pyramid_cache(dir: &Path, budget_bytes: u64, keep: &Path) {
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("pyr") {
+            continue;
+        }
+        // Another frame's write in progress; its temp keeps the extension.
+        if entry.file_name().to_string_lossy().contains(TEMP_MARK) {
             continue;
         }
         let Ok(meta) = entry.metadata() else {
@@ -2052,6 +2059,19 @@ mod tests {
         std::fs::write(&a, vec![0u8; 100]).unwrap();
         prune_pyramid_cache(dir.path(), 1_000_000, &a);
         assert!(a.exists());
+    }
+
+    #[test]
+    fn prune_pyramid_cache_leaves_a_write_in_progress_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let kept = dir.path().join("a.pyr");
+        std::fs::write(&kept, vec![0u8; 100]).unwrap();
+        write_via_temp(&dir.path().join("b.pyr"), |tmp, _| {
+            prune_pyramid_cache(dir.path(), 50, &kept);
+            assert!(tmp.exists(), "another frame's half-written file is gone");
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]
