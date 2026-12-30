@@ -89,8 +89,10 @@ fn load_detector_file(app: &tauri::AppHandle, path: &std::path::Path) -> Result<
     result
 }
 
-/// Handles to the two loaded models, for work that outlives a command.
+/// Handles to the two loaded models, for work that outlives a command. Right
+/// after launch this waits for them to load.
 fn models<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> heal_pipeline::Models {
+    app.state::<models::ModelStore>().wait_for_startup();
     heal_pipeline::Models {
         detector: app.state::<detect::DetectorState>().inner().clone(),
         detector_error: app
@@ -174,6 +176,7 @@ pub fn run() {
         .manage(detect::InpainterState::new(env))
         .manage(roll::RollState::default())
         .manage(jobs::JobQueue::default())
+        .manage(models::ModelStore::new())
         .manage(models::ModelDownloadState::default())
         .menu(build_menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
@@ -244,49 +247,7 @@ pub fn run() {
                     let _ = load_detector_file(app, &fixtures.join("tiny-detector.onnx"));
                 }
             }
-            let inpainter = app.state::<detect::InpainterState>();
-            let mut loaded = false;
-            if let Ok(lama) = models::lama_path(app.handle()) {
-                // A crash or quit mid-download orphans a 100MB+ temp file;
-                // it is never loaded, only wasted disk. Sweep any that have
-                // not been written to for an hour -- the age gate is what
-                // makes this safe alongside another instance's live download
-                // (see sweep_stale_temps).
-                if let Some(dir) = lama.parent() {
-                    let _ = models::sweep_stale_temps(dir, std::time::Duration::from_secs(3600));
-                }
-                if lama.exists() {
-                    let result = models::ModelBytes::read(&lama)
-                        .and_then(|model| inpainter.load(&model, models::LAMA_OUTPUT));
-                    match result {
-                        Ok(()) => loaded = true,
-                        Err(e) => {
-                            eprintln!("[models] lama load failed, falling back: {e}");
-                            // eprintln alone is invisible to the operator (no
-                            // terminal in a packaged app); recording it here
-                            // lets `inpainter_load_error` surface it through
-                            // the same polled-status channel the frontend
-                            // already uses for `inpainter_status`.
-                            inpainter.record_load_error(e);
-                        }
-                    }
-                }
-            }
-            // The fixture autoload makes dev builds report a loaded inpainter,
-            // which hides the model-download UI entirely; the env var lets a
-            // dev session exercise the missing/download states. `load_fixture`
-            // (not `load`) is the fixture-ness detection seam: this call site
-            // is the one place that KNOWS it is falling back to the mean-fill
-            // dev stub, so it records that fact explicitly rather than making
-            // `inpainter_status` guess later by comparing file hashes.
-            #[cfg(debug_assertions)]
-            if !loaded && std::env::var("UNDUSTER_NO_FIXTURE_INPAINT").is_err() {
-                let fixtures =
-                    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../engine/fixtures");
-                let _ = inpainter.load_fixture(&fixtures.join("tiny-inpaint.onnx"));
-            }
-            #[cfg(not(debug_assertions))]
-            let _ = loaded;
+            models::load_at_startup(app.handle());
             Ok(())
         })
         .run(tauri::generate_context!())

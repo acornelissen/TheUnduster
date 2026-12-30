@@ -54,7 +54,8 @@ impl<R: tauri::Runtime> Drop for ScanFlagGuard<R> {
     }
 }
 
-#[tauri::command]
+/// Off the main thread because `models` may wait right after launch.
+#[tauri::command(async)]
 pub(crate) fn scan_roll<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     roll: State<'_, roll::RollState>,

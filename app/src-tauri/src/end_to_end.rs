@@ -73,6 +73,7 @@ impl Session {
         app.manage(detect::DetectorState::default());
         app.manage(DetectorLoadError::default());
         app.manage(detect::InpainterState::default());
+        app.manage(models::ModelStore::default());
         app.manage(RollState::default());
         app.manage(JobQueue::default());
         app.state::<detect::InpainterState>()

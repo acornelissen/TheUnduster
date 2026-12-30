@@ -146,8 +146,7 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// behind forever. The age gate makes the sweep safe to run at roll open
 /// while a straggler write finishes: anything actively being written is
 /// seconds old, not an hour. A missing dir (roll never cached) is a no-op.
-/// Mirrors `models::sweep_stale_temps` (different name filter, same shape);
-/// third copy consolidates them.
+/// The models folder is swept with it too.
 pub fn sweep_stale_temps(dir: &Path, max_age: std::time::Duration) -> usize {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;

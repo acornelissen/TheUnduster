@@ -218,13 +218,6 @@ pub struct InpainterState {
     /// this flag directly -- comparing file hashes after the fact would be
     /// guessing at something the loader already knew for certain.
     fixture: Arc<AtomicBool>,
-    /// A real `lama.onnx` that exists on disk but failed to load (corrupt or
-    /// incompatible file), as opposed to no file at all. Recorded by the
-    /// setup path via `record_load_error` so `inpainter_load_error` can
-    /// surface it to the frontend through the same polled-status channel
-    /// `inpainter_status` already uses, instead of the previous eprintln-only
-    /// dead end. Cleared on the next successful `load`.
-    load_error: Arc<Mutex<Option<String>>>,
     /// The loaded model's file hash, mirrored out of `inner` into its own
     /// briefly-held lock so `hash()` can read it WITHOUT waiting on `inner`.
     /// A heal holds `inner` for its entire multi-minute run (see
@@ -248,7 +241,6 @@ impl InpainterState {
             env,
             inner: Arc::new(Mutex::new(None)),
             fixture: Arc::new(AtomicBool::new(false)),
-            load_error: Arc::new(Mutex::new(None)),
             hash: Arc::new(Mutex::new(None)),
         }
     }
@@ -256,7 +248,6 @@ impl InpainterState {
     pub fn load(&self, model: &ModelBytes, output: OutputRange) -> Result<(), String> {
         self.load_internal(model, output)?;
         self.fixture.store(false, Ordering::SeqCst);
-        *self.load_error.lock().map_err(|e| e.to_string())? = None;
         Ok(())
     }
 
@@ -267,7 +258,8 @@ impl InpainterState {
     /// readable without checking an argument).
     #[cfg(any(test, debug_assertions))]
     pub fn load_fixture(&self, path: &Path) -> Result<(), String> {
-        self.load_internal(&ModelBytes::read(path)?, OutputRange::ZeroToOne)?;
+        let model = ModelBytes::read(path).map_err(|e| e.to_string())?;
+        self.load_internal(&model, OutputRange::ZeroToOne)?;
         self.fixture.store(true, Ordering::SeqCst);
         Ok(())
     }
@@ -301,22 +293,6 @@ impl InpainterState {
     /// first, same as `models::inpainter_status` does.
     pub fn is_fixture(&self) -> bool {
         self.fixture.load(Ordering::SeqCst)
-    }
-
-    /// Records a real-LaMa load failure for `inpainter_load_error` to read
-    /// back. Swallows a poisoned lock the same way `DetectorState::hash`
-    /// does elsewhere in this file: recording a diagnostic detail is not
-    /// worth propagating a hard error over.
-    pub fn record_load_error(&self, message: String) {
-        if let Ok(mut guard) = self.load_error.lock() {
-            *guard = Some(message);
-        }
-    }
-
-    /// The most recent real-LaMa load failure, if any and if not since
-    /// superseded by a successful `load`.
-    pub fn load_error(&self) -> Option<String> {
-        self.load_error.lock().ok()?.clone()
     }
 
     /// Runs `f` with mutable access to the loaded inpainter (or None).
@@ -804,26 +780,5 @@ mod tests {
         assert!(state.is_fixture());
         load_as_real(&state);
         assert!(!state.is_fixture());
-    }
-
-    #[test]
-    fn fresh_state_has_no_load_error() {
-        let state = InpainterState::default();
-        assert!(state.load_error().is_none());
-    }
-
-    #[test]
-    fn record_load_error_is_readable_back() {
-        let state = InpainterState::default();
-        state.record_load_error("corrupt onnx header".to_string());
-        assert_eq!(state.load_error().as_deref(), Some("corrupt onnx header"));
-    }
-
-    #[test]
-    fn a_later_successful_load_clears_a_recorded_load_error() {
-        let state = InpainterState::default();
-        state.record_load_error("corrupt onnx header".to_string());
-        load_as_real(&state);
-        assert!(state.load_error().is_none());
     }
 }

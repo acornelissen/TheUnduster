@@ -19,16 +19,16 @@ use crate::{cache, jobs, masks, models, roll, stamp_or_skip};
 /// recipe a real heal uses, so a probe can never disagree with what a heal
 /// would actually hit or miss.
 ///
-/// A plain sync command, not async: unlike `heal_frame`, there is no image
-/// decode or zstd payload decompression on this path -- just a roll-lock
-/// read, a source stat, and `cache::heal_cache_matches`'s header-only file
-/// read (tens of bytes), the same cost class as `path_kind`/`approve_frame`.
+/// Cheap: unlike `heal_frame`, there is no image decode or zstd payload
+/// decompression on this path -- just a roll-lock read, a source stat, and
+/// `cache::heal_cache_matches`'s header-only file read (tens of bytes). Off
+/// the main thread only because `models` may wait right after launch.
 ///
 /// `Ok(false)` (not `Err`) on a source stat failure: a vanished or
 /// permission-denied source file is a benign "can't tell, so no" for a probe,
 /// mirroring `stamp_or_skip`'s cache-interaction-skip rule everywhere else.
 /// Errors are reserved for a genuinely bad `index` or no roll open.
-#[tauri::command]
+#[tauri::command(async)]
 pub(crate) fn heal_cached<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     roll: State<'_, roll::RollState>,
