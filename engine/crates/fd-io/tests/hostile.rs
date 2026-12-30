@@ -95,6 +95,18 @@ fn truncated_files_are_refused() {
 }
 
 #[test]
+fn a_jpeg_with_stray_bytes_between_segments_still_opens() {
+    // Some writers leave padding there, and decoders skip it.
+    let clean = encoded("jpg");
+    let frame = clean.windows(2).position(|m| m == [0xff, 0xc0]).unwrap();
+    for stray in [&[0, 0, 0][..], &[0xff, 0xff], &[0xff, 0]] {
+        let padded = [&clean[..frame], stray, &clean[frame..]].concat();
+        let img = decode_bytes("jpg", &padded).unwrap();
+        assert_eq!(img.data, decode_bytes("jpg", &clean).unwrap().data);
+    }
+}
+
+#[test]
 fn a_small_file_claiming_a_big_image_is_refused() {
     // All three are within the size limits. The JPEG decoder would paint the
     // missing 289 megapixels grey and report success.

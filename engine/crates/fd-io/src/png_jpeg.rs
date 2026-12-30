@@ -18,10 +18,11 @@ fn jpeg_has_end(bytes: &[u8]) -> bool {
     // Step over the header segments by their length: an embedded thumbnail
     // has an end marker of its own.
     let mut at = 2;
-    while let Some(&[0xff, marker, hi, lo]) = bytes.get(at..at + 4) {
-        match marker {
-            0xda => return bytes[at..].windows(2).any(|m| m == [0xff, 0xd9]),
-            0xff => at += 1, // padding
+    while let Some(&[lead, marker, hi, lo]) = bytes.get(at..at + 4) {
+        match (lead, marker) {
+            (0xff, 0xda) => return bytes[at..].windows(2).any(|m| m == [0xff, 0xd9]),
+            // Padding or stray bytes, which the decoder skips as well.
+            (0..=0xfe, _) | (_, 0 | 0xff) => at += 1,
             _ => at += 2 + usize::from(u16::from_be_bytes([hi, lo])),
         }
     }
