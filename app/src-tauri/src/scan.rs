@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 use tauri::{Emitter, Manager, State};
 
 use crate::heal_pipeline::{detect_probs, SourceFrame};
-use crate::{cache, images, models, roll, stamp_or_skip};
+use crate::{images, models, roll};
 
 #[derive(serde::Serialize, Clone)]
 pub(crate) struct RollProgress {
@@ -149,21 +149,17 @@ async fn scan_once<R: tauri::Runtime>(app: &tauri::AppHandle<R>, plan: &roll::Sc
     let mut undecodable = std::collections::HashSet::new();
 
     // Pass 1: thumbnails.
-    for (index, file_name) in &plan.frames {
+    for frame in &plan.frames {
         if replaced() {
             break;
         }
-        let index = *index;
+        let (index, file_name) = (frame.index, &frame.file_name);
         let path = plan.dir.join(file_name);
         // Thumbnails are keyed by file name, not index (see
         // `roll::thumb_path`), so indices that shift across sessions
         // never pair a frame with another image's stale thumbnail.
         let thumb_path = roll::thumb_path(&plan.dir, file_name);
-        // The scan this frame was last detected on is not the one here now,
-        // so neither is the thumbnail's.
-        let source_replaced = cache::probs_cache_key(&roll::probs_cache_path(&plan.dir, file_name))
-            .is_some_and(|(_, made_from)| Some(made_from) != stamp_or_skip(&path));
-        if thumb_path.exists() && !source_replaced {
+        if thumb_path.exists() && !frame.replaced {
             continue;
         }
         #[cfg(debug_assertions)]
@@ -197,7 +193,7 @@ async fn scan_once<R: tauri::Runtime>(app: &tauri::AppHandle<R>, plan: &roll::Sc
             // still has pixels, so it still detects in pass 2.
             Ok(Err(e)) => report_error(index, format!("thumbnail: {e}")),
             Err(message) => {
-                let _ = roll_state.record_scan_result(generation, index, None, None);
+                let _ = roll_state.record_scan_result(generation, index, None, None, None);
                 report_error(index, message);
                 undecodable.insert(index);
             }
@@ -209,11 +205,11 @@ async fn scan_once<R: tauri::Runtime>(app: &tauri::AppHandle<R>, plan: &roll::Sc
     let detector_problem = models
         .detector_problem()
         .filter(|_| !plan.frames.is_empty());
-    for (index, file_name) in &plan.frames {
+    for frame in &plan.frames {
         if detector_problem.is_some() || replaced() {
             break;
         }
-        let index = *index;
+        let (index, file_name) = (frame.index, &frame.file_name);
         if undecodable.contains(&index) {
             continue;
         }
@@ -228,7 +224,7 @@ async fn scan_once<R: tauri::Runtime>(app: &tauri::AppHandle<R>, plan: &roll::Sc
         let app_for_task = app.clone();
         let outcome = tauri::async_runtime::spawn_blocking(move || {
             let frame = SourceFrame::decode(&path)?;
-            let (probs, _) = detect_probs(&models, &frame, Some(&cache_path), &mut |_| {
+            let (probs, detector) = detect_probs(&models, &frame, Some(&cache_path), &mut |_| {
                 // The next roll waits for the detector; stop at the next tile.
                 if app_for_task.state::<roll::RollState>().generation() != generation {
                     return ControlFlow::Break(());
@@ -246,7 +242,10 @@ async fn scan_once<R: tauri::Runtime>(app: &tauri::AppHandle<R>, plan: &roll::Sc
                 frame.image.height,
                 threshold,
             );
-            Ok::<_, String>(bboxes)
+            let counted_from = frame
+                .stamp
+                .map(|stamp| roll::CountSource::new(&detector, stamp));
+            Ok::<_, String>((bboxes, counted_from))
             // `frame` (the full-res pixels) drops here, before the task
             // moves to the next frame.
         })
@@ -258,13 +257,14 @@ async fn scan_once<R: tauri::Runtime>(app: &tauri::AppHandle<R>, plan: &roll::Sc
         }
 
         match outcome {
-            Ok(bboxes) => {
+            Ok((bboxes, counted_from)) => {
                 let count = bboxes.len();
                 let _ = roll_state.record_scan_result(
                     generation,
                     index,
                     Some(count),
                     Some(bboxes.clone()),
+                    counted_from,
                 );
                 let _ = app.emit(
                     "roll-progress",
@@ -277,7 +277,7 @@ async fn scan_once<R: tauri::Runtime>(app: &tauri::AppHandle<R>, plan: &roll::Sc
                 );
             }
             Err(message) => {
-                let _ = roll_state.record_scan_result(generation, index, None, None);
+                let _ = roll_state.record_scan_result(generation, index, None, None, None);
                 report_error(index, message);
             }
         }
@@ -294,7 +294,7 @@ async fn scan_once<R: tauri::Runtime>(app: &tauri::AppHandle<R>, plan: &roll::Sc
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::detect;
+    use crate::{cache, detect};
 
     fn fixture_detector() -> std::path::PathBuf {
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -303,7 +303,7 @@ mod tests {
 
     fn planned(state: &roll::RollState, detector: Option<[u8; 32]>) -> Vec<usize> {
         let plan = state.scan_plan(detector).unwrap();
-        plan.frames.into_iter().map(|(index, _)| index).collect()
+        plan.frames.into_iter().map(|frame| frame.index).collect()
     }
 
     #[test]
@@ -314,31 +314,43 @@ mod tests {
         std::fs::write(dir.path().join("b.png"), b"x").unwrap();
         let state = roll::RollState::default();
         state.open(dir.path()).unwrap();
-        state
-            .record_scan_result(state.generation(), 0, Some(2), Some(vec![]))
-            .unwrap();
         let (old, new) = ([7u8; 32], [8u8; 32]);
+        let generation = state.generation();
+        let count = |detector: &[u8; 32]| {
+            let from = roll::CountSource::new(detector, cache::source_stamp(&source).unwrap());
+            state
+                .record_scan_result(generation, 0, Some(2), Some(vec![]), Some(from))
+                .unwrap();
+        };
+        let cache_path = roll::probs_cache_path(dir.path(), "a.png");
+        let write_probs = |detector: &[u8; 32]| {
+            let stamp = cache::source_stamp(&source).unwrap();
+            cache::write_probs(&cache_path, &[128u8], 1, 1, detector, &stamp).unwrap();
+        };
+        count(&old);
         // Frame 0 is counted but has no probs cache file: it backfills, so
         // both frames are queued (rolls scanned before the cache existed
         // must not silently never cache).
         assert_eq!(planned(&state, Some(old)), vec![0, 1]);
         // Once its probs cache exists, a counted frame leaves the queue.
-        let cache_path = roll::probs_cache_path(dir.path(), "a.png");
-        let write = |detector| {
-            let stamp = cache::source_stamp(&source).unwrap();
-            cache::write_probs(&cache_path, &[128u8], 1, 1, detector, &stamp).unwrap();
-        };
-        write(&old);
+        write_probs(&old);
         assert_eq!(planned(&state, Some(old)), vec![1]);
         // Another detector was installed: its counts replace the old ones.
         assert_eq!(planned(&state, Some(new)), vec![0, 1]);
         // None is: the old counts are all there is.
         assert_eq!(planned(&state, None), vec![1]);
-        // The scan itself was replaced.
-        write(&new);
+        // A heal ran the new detector and cached what it found, but the
+        // count is still the old one's.
+        write_probs(&new);
+        assert_eq!(planned(&state, Some(new)), vec![0, 1]);
+        count(&new);
         assert_eq!(planned(&state, Some(new)), vec![1]);
+        // The scan itself was replaced, and an export detected on it.
         std::fs::write(&source, b"another scan").unwrap();
         assert_eq!(planned(&state, Some(new)), vec![0, 1]);
+        write_probs(&new);
+        let plan = state.scan_plan(Some(new)).unwrap();
+        assert!(plan.frames[0].index == 0 && plan.frames[0].replaced);
     }
 
     #[test]
@@ -354,7 +366,7 @@ mod tests {
         let stale_generation = state.generation();
         state.open(dir_b.path()).unwrap();
         let err = state
-            .record_scan_result(stale_generation, 0, Some(9), Some(vec![]))
+            .record_scan_result(stale_generation, 0, Some(9), Some(vec![]), None)
             .unwrap_err();
         assert!(err.contains("roll changed"));
         assert_eq!(planned(&state, None), vec![0]); // B untouched

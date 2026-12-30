@@ -197,7 +197,7 @@ async fn run_job<R: tauri::Runtime>(
             let resident_id = resident.as_ref().and_then(|frame| frame.resident);
             let cache_path = cache_paths.probs;
             let app_for_progress = app.clone();
-            let (probs, detector_hash, pyramid, bboxes) =
+            let (probs, detector_hash, stamp, pyramid, bboxes) =
                 tauri::async_runtime::spawn_blocking(move || {
                     let frame = match resident {
                         Some(frame) => frame,
@@ -222,7 +222,7 @@ async fn run_job<R: tauri::Runtime>(
                         threshold,
                     );
                     let pyramid = level_dims.map(|dims| build_prob_pyramid_u8(&probs, &dims));
-                    Ok::<_, String>((probs, hash, pyramid, bboxes))
+                    Ok::<_, String>((probs, hash, frame.stamp, pyramid, bboxes))
                 })
                 .await
                 .map_err(|e| e.to_string())??;
@@ -276,6 +276,7 @@ async fn run_job<R: tauri::Runtime>(
                 index,
                 Some(count),
                 Some(bboxes.clone()),
+                stamp.map(|stamp| roll::CountSource::new(&detector_hash, stamp)),
             )?;
             // The existing scan event shape, so the filmstrip count/rings
             // update exactly like a roll scan.

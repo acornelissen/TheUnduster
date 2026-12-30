@@ -410,3 +410,31 @@ fn the_last_of_many_rolls_opened_during_scans_is_scanned() {
         assert_eq!(done["generation"], generation);
     }
 }
+
+#[test]
+fn a_scan_replaced_while_open_is_exported_and_checked_anew() {
+    let session = Session::with_detector();
+    session.open();
+    session.scan();
+    session.activate(1);
+    session.heal(1);
+    roll_commands::approve_frame(session.app.state(), 1, true).unwrap();
+    assert_eq!(session.export(), (1, 0));
+    let thumb = crate::roll::thumb_path(session.roll.path(), "raw1.png");
+    let old_thumb = std::fs::read(&thumb).unwrap();
+
+    // Scanned again, darker, while the old pixels are still on screen.
+    let source = session.roll.path().join("raw1.png");
+    let mut image = fd_io::decode(&source).unwrap();
+    image.data = PixelData::U8((0..W * H).map(|i| grey_level(i) / 2).collect());
+    fd_io::encode(&source, &image).unwrap();
+    assert_eq!(session.export(), (1, 0));
+    session.check_export("raw1.png", 0.5, &[]);
+
+    // The thumbnail and the count belong to the old scan too.
+    session.open();
+    let (_, events) = session.scan();
+    assert_eq!(events.len(), 1, "only the replaced frame: {events:?}");
+    assert_eq!(events[0].1["index"], 1);
+    assert_ne!(std::fs::read(&thumb).unwrap(), old_thumb);
+}

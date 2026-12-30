@@ -29,6 +29,11 @@ pub struct Frame {
     pub defect_count: Option<usize>,
     #[serde(default)]
     pub bboxes: Option<Vec<[u32; 4]>>,
+    /// What the last successful count was made from. The probabilities cache
+    /// cannot answer that: a heal or an export that has to detect rewrites
+    /// it without counting.
+    #[serde(default)]
+    pub counted_from: Option<CountSource>,
     #[serde(default)]
     pub strokes: Vec<crate::masks::Stroke>,
     #[serde(default)]
@@ -55,6 +60,25 @@ pub struct Frame {
     pub image_id: Option<u64>,
 }
 
+/// The detection behind a stored defect count.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct CountSource {
+    algo_version: u32,
+    /// Hex file hash of the detector.
+    detector: String,
+    stamp: SourceStamp,
+}
+
+impl CountSource {
+    pub fn new(detector: &[u8; 32], stamp: SourceStamp) -> CountSource {
+        CountSource {
+            algo_version: crate::cache::DETECT_ALGO_VERSION,
+            detector: crate::export_commands::hex(detector),
+            stamp,
+        }
+    }
+}
+
 fn default_threshold() -> f32 {
     0.5
 }
@@ -68,6 +92,7 @@ impl Frame {
             exported: false,
             defect_count: None,
             bboxes: None,
+            counted_from: None,
             strokes: Vec::new(),
             redo_strokes: Vec::new(),
             export_provenance: None,
@@ -460,8 +485,16 @@ pub struct ExportCandidate {
 pub struct ScanPlan {
     pub dir: PathBuf,
     pub generation: u64,
-    /// (index, file name).
-    pub frames: Vec<(usize, String)>,
+    pub frames: Vec<ScanFrame>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ScanFrame {
+    pub index: usize,
+    pub file_name: String,
+    /// The file is not the one last counted, so its thumbnail is out of date
+    /// as well.
+    pub replaced: bool,
 }
 
 /// Where the current export batch goes, and what it may replace there.
@@ -971,10 +1004,10 @@ impl RollState {
     }
 
     /// The frames the roll scan has to visit, in order: those without a
-    /// defect count, and those whose cached probabilities were not made by
-    /// `detector` from the scan as it is now (another detector was installed,
-    /// the file was replaced, the cache was wiped). With no detector there is
-    /// nothing to compare against, and old counts stand.
+    /// defect count, those counted by another detector or from another file
+    /// than the ones here now, and those whose probabilities are not cached
+    /// (any more). With no detector there is nothing to compare against, and
+    /// old counts stand.
     pub fn scan_plan(&self, detector: Option<[u8; 32]>) -> Result<ScanPlan, String> {
         let (dir, generation, frames) = {
             let guard = self.roll.lock().map_err(|e| e.to_string())?;
@@ -982,28 +1015,37 @@ impl RollState {
             let frames: Vec<_> = roll
                 .frames
                 .iter()
-                .map(|f| (f.file_name.clone(), f.defect_count.is_some()))
+                .map(|f| {
+                    let counted = f.defect_count.is_some();
+                    (f.file_name.clone(), counted, f.counted_from.clone())
+                })
                 .collect();
             (roll.dir.clone(), self.generation(), frames)
         }; // the file reads below must not hold the roll lock
-        let current = |file_name: &str| {
-            let Some(detector) = detector else {
-                return true;
+        let mut to_scan = Vec::new();
+        for (index, (file_name, counted, counted_from)) in frames.into_iter().enumerate() {
+            let stamp = crate::stamp_or_skip(&dir.join(&file_name));
+            let current = match (detector, stamp) {
+                (None, _) => true,
+                (Some(_), None) => false,
+                (Some(detector), Some(stamp)) => {
+                    let cached = crate::cache::probs_cache_key(&probs_cache_path(&dir, &file_name));
+                    counted_from == Some(CountSource::new(&detector, stamp))
+                        && cached == Some((detector, stamp))
+                }
             };
-            let made_from = crate::cache::probs_cache_key(&probs_cache_path(&dir, file_name));
-            let stamp = crate::stamp_or_skip(&dir.join(file_name));
-            stamp.is_some_and(|stamp| made_from == Some((detector, stamp)))
-        };
-        let frames = frames
-            .into_iter()
-            .enumerate()
-            .filter(|(_, (file_name, counted))| !counted || !current(file_name))
-            .map(|(index, (file_name, _))| (index, file_name))
-            .collect();
+            if !counted || !current {
+                to_scan.push(ScanFrame {
+                    index,
+                    file_name,
+                    replaced: counted_from.is_some_and(|from| Some(from.stamp) != stamp),
+                });
+            }
+        }
         Ok(ScanPlan {
             dir,
             generation,
-            frames,
+            frames: to_scan,
         })
     }
 
@@ -1111,12 +1153,15 @@ impl RollState {
     /// in roll B's sidecar when a swap happens mid-decode. The generation is
     /// re-checked under the same lock that guards the write, closing the
     /// window between the queue loop's top-of-iteration check and this write.
+    /// `counted_from` is None for a failure, or when the source could not be
+    /// statted; the frame then stays due for a scan.
     pub fn record_scan_result(
         &self,
         generation: u64,
         index: usize,
         count: Option<usize>,
         bboxes: Option<Vec<[u32; 4]>>,
+        counted_from: Option<CountSource>,
     ) -> Result<(), String> {
         let mut guard = self.roll.lock().map_err(|e| e.to_string())?;
         if self.generation.load(Ordering::SeqCst) != generation {
@@ -1129,6 +1174,9 @@ impl RollState {
             .ok_or_else(|| format!("no frame {index}"))?;
         frame.defect_count = count;
         frame.bboxes = bboxes;
+        if counted_from.is_some() {
+            frame.counted_from = counted_from;
+        }
         let pending = self.snapshot_sidecar(roll)?;
         drop(guard); // the disk write below must not hold the roll lock
         self.commit_sidecar(pending)
