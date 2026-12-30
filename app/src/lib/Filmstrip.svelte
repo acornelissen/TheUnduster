@@ -7,6 +7,8 @@
     exported: boolean;
     defect_count: number | null;
     bboxes: [number, number, number, number][] | null;
+    /** Why the scan could not check this frame. */
+    error?: string;
   }
 
   let {
@@ -70,6 +72,8 @@
     const parts = [frame.file_name];
     if (frame.defect_count !== null) {
       parts.push(`${frame.defect_count} ${frame.defect_count === 1 ? "defect" : "defects"}`);
+    } else if (frame.error) {
+      parts.push(`failed: ${frame.error}`);
     } else {
       parts.push(scanning ? "scanning" : "not checked for dust");
     }
@@ -123,7 +127,11 @@
           onload={(e) => ((e.currentTarget as HTMLImageElement).style.visibility = "visible")}
         />
         {#if frame.defect_count === null}
-          {#if scanning}<span class="spinner" aria-hidden="true"></span>{/if}
+          {#if frame.error}
+            <span class="badge failed-badge" title={`Failed: ${frame.error}`} aria-hidden="true">!</span>
+          {:else if scanning}
+            <span class="spinner" aria-hidden="true"></span>
+          {/if}
         {:else}
           <span
             class="badge defect-chip"
@@ -250,6 +258,15 @@
     font-weight: 600;
     letter-spacing: 0.02em;
     text-transform: uppercase;
+  }
+  .failed-badge {
+    position: absolute;
+    bottom: 2px;
+    right: 2px;
+    background: rgba(0, 0, 0, 0.8);
+    color: var(--err);
+    font-weight: 700;
+    line-height: 1;
   }
   .defect-chip {
     position: absolute;

@@ -277,6 +277,7 @@ async fn run_job(app: &tauri::AppHandle, generation: u64, job: jobs::Job) -> Res
                     index,
                     count: Some(count),
                     bboxes: Some(bboxes),
+                    generation,
                 },
             );
             Ok(())
@@ -689,6 +690,11 @@ pub(crate) fn spawn_worker_if_idle(app: &tauri::AppHandle, spawn_generation: u64
             // (falls through to the handshake below with a None-shaped pop,
             // same as a genuinely empty queue).
             while let Ok(Some(job)) = app_for_task.state::<jobs::JobQueue>().pop() {
+                // begin_job records this job as the cancel target (and clears
+                // any request left over from the previous job); the flag is
+                // read back BEFORE end_job clears it, so "did the operator
+                // ask this job to stop" survives into the emit decision.
+                app_for_task.state::<jobs::JobQueue>().begin_job(job);
                 // Per-job check, not a snapshot-at-drain-start break: the
                 // drain loop pops before it can know whether the job belongs
                 // to the roll open when the worker started or a roll swapped
@@ -697,16 +703,14 @@ pub(crate) fn spawn_worker_if_idle(app: &tauri::AppHandle, spawn_generation: u64
                 // swap; this only catches the one straggler popped
                 // mid-swap) while a job tagged with the CURRENT generation
                 // always runs, regardless of when this worker began
-                // draining.
+                // draining. After begin_job on purpose: a swap bumps the
+                // generation and then cancels the running job, so it either
+                // finds this job recorded or is seen by this check.
                 if job.generation != app_for_task.state::<roll::RollState>().generation() {
+                    app_for_task.state::<jobs::JobQueue>().end_job();
                     continue;
                 }
                 let generation = job.generation;
-                // begin_job records this job as the cancel target (and clears
-                // any request left over from the previous job); the flag is
-                // read back BEFORE end_job clears it, so "did the operator
-                // ask this job to stop" survives into the emit decision.
-                app_for_task.state::<jobs::JobQueue>().begin_job(job);
                 let outcome = run_job(&app_for_task, generation, job).await;
                 let was_cancelled = app_for_task.state::<jobs::JobQueue>().cancel_requested();
                 app_for_task.state::<jobs::JobQueue>().end_job();

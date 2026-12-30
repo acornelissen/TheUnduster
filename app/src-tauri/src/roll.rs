@@ -450,6 +450,15 @@ pub struct ExportCandidate {
     pub export_stamp: Option<SourceStamp>,
 }
 
+/// One roll scan's work, all of it from the same roll.
+#[derive(Clone, Debug)]
+pub struct ScanPlan {
+    pub dir: PathBuf,
+    pub generation: u64,
+    /// (index, file name).
+    pub frames: Vec<(usize, String)>,
+}
+
 /// Where the current export batch goes, and what it may replace there.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExportDest {
@@ -944,23 +953,41 @@ impl RollState {
         self.commit_sidecar(pending)
     }
 
-    /// Frame indices still missing a defect count, in order.
-    pub fn frames_to_scan(&self) -> Result<Vec<usize>, String> {
-        let guard = self.roll.lock().map_err(|e| e.to_string())?;
-        let roll = guard.as_ref().ok_or("no roll open")?;
-        Ok(roll
-            .frames
-            .iter()
+    /// The frames the roll scan has to visit, in order: those without a
+    /// defect count, and those whose cached probabilities were not made by
+    /// `detector` from the scan as it is now (another detector was installed,
+    /// the file was replaced, the cache was wiped). With no detector there is
+    /// nothing to compare against, and old counts stand.
+    pub fn scan_plan(&self, detector: Option<[u8; 32]>) -> Result<ScanPlan, String> {
+        let (dir, generation, frames) = {
+            let guard = self.roll.lock().map_err(|e| e.to_string())?;
+            let roll = guard.as_ref().ok_or("no roll open")?;
+            let frames: Vec<_> = roll
+                .frames
+                .iter()
+                .map(|f| (f.file_name.clone(), f.defect_count.is_some()))
+                .collect();
+            (roll.dir.clone(), self.generation(), frames)
+        }; // the file reads below must not hold the roll lock
+        let current = |file_name: &str| {
+            let Some(detector) = detector else {
+                return true;
+            };
+            let made_from = crate::cache::probs_cache_key(&probs_cache_path(&dir, file_name));
+            let stamp = crate::stamp_or_skip(&dir.join(file_name));
+            stamp.is_some_and(|stamp| made_from == Some((detector, stamp)))
+        };
+        let frames = frames
+            .into_iter()
             .enumerate()
-            .filter(|(_, f)| {
-                // Unscanned frames, plus scanned frames whose probability
-                // cache file is missing: rolls scanned before the cache
-                // existed (or after a cache wipe) backfill in the background
-                // instead of silently never caching.
-                f.defect_count.is_none() || !probs_cache_path(&roll.dir, &f.file_name).exists()
-            })
-            .map(|(i, _)| i)
-            .collect())
+            .filter(|(_, (file_name, counted))| !counted || !current(file_name))
+            .map(|(index, (file_name, _))| (index, file_name))
+            .collect();
+        Ok(ScanPlan {
+            dir,
+            generation,
+            frames,
+        })
     }
 
     /// Approved frames (in order, exported frames INCLUDED -- whether an
@@ -1853,7 +1880,7 @@ mod state_tests {
         // is open; this pins the RollState pieces that path relies on.
         let state = RollState::default();
         assert!(state.dir().is_err());
-        assert!(state.frames_to_scan().is_err());
+        assert!(state.scan_plan(None).is_err());
     }
 
     #[test]

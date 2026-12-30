@@ -27,4 +27,5 @@ futures-util = "0.3"
 zstd = "0.13"
 
 [dev-dependencies]
+tauri = { version = "2", features = ["test"] }
 tempfile = "3"

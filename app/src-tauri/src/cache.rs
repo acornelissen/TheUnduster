@@ -349,6 +349,32 @@ pub fn read_probs(
     Some(quantized)
 }
 
+/// The detector hash and source stamp a probs cache was made from, read from
+/// the header alone: the roll scan asks this of every frame when a roll
+/// opens. None when there is no such file or `read_probs` would purge it;
+/// like `heal_cache_matches`, a probe never deletes anything.
+pub fn probs_cache_key(path: &Path) -> Option<([u8; 32], SourceStamp)> {
+    use std::io::Read;
+    let mut header = [0u8; PROBS_HEADER_LEN];
+    std::fs::File::open(path)
+        .ok()?
+        .read_exact(&mut header)
+        .ok()?;
+    let u32_at = |at: usize| u32::from_le_bytes(header[at..at + 4].try_into().unwrap());
+    let u64_at = |at: usize| u64::from_le_bytes(header[at..at + 8].try_into().unwrap());
+    if &header[..8] != PROBS_MAGIC
+        || u32_at(8) != PROBS_VERSION
+        || u32_at(12) != DETECT_ALGO_VERSION
+    {
+        return None;
+    }
+    let stamp = SourceStamp {
+        size: u64_at(56),
+        mtime_nanos: u64_at(64),
+    };
+    Some((header[24..56].try_into().unwrap(), stamp))
+}
+
 // Bumped from UNDHEAL1 to UNDHEAL2 because the source stamp joined
 // provenance's hashed inputs: a pre-stamp heal file's provenance can never
 // match a provenance hash computed with the new formula, so it would
@@ -1163,6 +1189,26 @@ mod tests {
         };
         assert!(read_probs(&p, 16, 16, &[1u8; 32], &mismatched).is_none());
         assert!(p.exists(), "stamp mismatch is not corruption; file kept");
+    }
+
+    #[test]
+    fn probs_cache_key_reads_back_what_was_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.probs");
+        assert_eq!(probs_cache_key(&p), None);
+        write_probs(&p, &synth_probs(16 * 16), 16, 16, &[7u8; 32], &stamp()).unwrap();
+        assert_eq!(probs_cache_key(&p), Some(([7u8; 32], stamp())));
+        // Other format, other algorithm, cut short: no answer, file kept.
+        let good = std::fs::read(&p).unwrap();
+        for at in [8, 12] {
+            let mut bytes = good.clone();
+            bytes[at] ^= 0xff;
+            std::fs::write(&p, &bytes).unwrap();
+            assert_eq!(probs_cache_key(&p), None);
+        }
+        std::fs::write(&p, &good[..PROBS_HEADER_LEN - 1]).unwrap();
+        assert_eq!(probs_cache_key(&p), None);
+        assert!(p.exists());
     }
 
     #[test]

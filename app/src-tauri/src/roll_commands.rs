@@ -98,9 +98,10 @@ pub(crate) fn open_roll(
     dir: String,
 ) -> Result<roll::RollInfo, String> {
     let (info, stale_ids) = roll.open(std::path::Path::new(&dir))?;
-    // Queued jobs referenced the replaced roll's indices; drop them. An
-    // in-flight worker (if any) exits on its own via the generation check.
+    // Queued jobs referenced the replaced roll's indices; drop them. The
+    // running one would keep the only worker from the new roll for minutes.
     queue.clear()?;
+    queue.request_cancel_running();
     if !stale_ids.is_empty() {
         let mut images = images.lock().map_err(|e| e.to_string())?;
         for id in stale_ids {
@@ -131,9 +132,8 @@ pub(crate) fn close_roll(
     queue: State<'_, jobs::JobQueue>,
 ) -> Result<(), String> {
     let stale_ids = roll.close()?;
-    // Queued jobs referenced the closed roll's indices; drop them. An
-    // in-flight worker (if any) exits on its own via the generation check.
-    queue.clear()?;
+    queue.clear()?; // see open_roll
+    queue.request_cancel_running();
     if !stale_ids.is_empty() {
         let mut images = images.lock().map_err(|e| e.to_string())?;
         for id in stale_ids {
@@ -265,6 +265,36 @@ pub(crate) fn set_frame_strokes(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tauri::Manager;
+
+    #[test]
+    fn leaving_a_roll_stops_its_running_job() {
+        // A heal takes minutes, and the one worker cannot start on the next
+        // roll until it is over.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.png"), b"x").unwrap();
+        let app = tauri::test::mock_app();
+        app.manage(roll::RollState::default());
+        app.manage(Mutex::new(Images::default()));
+        app.manage(jobs::JobQueue::default());
+        let queue = app.state::<jobs::JobQueue>();
+        let path = dir.path().display().to_string();
+        let open = || open_roll(app.state(), app.state(), app.state(), path.clone()).unwrap();
+        let running = |generation| jobs::Job {
+            kind: jobs::JobKind::Heal,
+            index: 0,
+            generation,
+        };
+
+        queue.begin_job(running(open().generation));
+        assert!(!queue.cancel_requested());
+        let next = open().generation;
+        assert!(queue.cancel_requested(), "opening a roll must cancel");
+
+        queue.begin_job(running(next));
+        close_roll(app.state(), app.state(), app.state()).unwrap();
+        assert!(queue.cancel_requested(), "closing the roll must cancel");
+    }
 
     #[test]
     fn path_kind_reports_dir_for_a_directory() {

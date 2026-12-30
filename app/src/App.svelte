@@ -66,6 +66,9 @@
     bboxes: [number, number, number, number][] | null;
     strokes: StrokeData[];
     redo_strokes: StrokeData[];
+    /** Why the scan could not check this frame. Lives here only: the backend
+     * tries such a frame again each time the roll is opened. */
+    error?: string;
   }
 
   interface RollInfo {
@@ -347,13 +350,16 @@
       index: number;
       count: number | null;
       bboxes: [number, number, number, number][] | null;
+      generation: number;
     }>("roll-progress", (e) => {
-      if (!roll) return;
-      roll.frames[e.payload.index].defect_count = e.payload.count;
+      if (!roll || e.payload.generation !== rollGeneration) return;
+      const frame = roll.frames[e.payload.index];
+      frame.defect_count = e.payload.count;
+      frame.error = undefined;
       // Rings for a freshly scanned frame appear immediately; without this
       // the viewer only learns bboxes when the roll is reopened.
       if (e.payload.bboxes) {
-        roll.frames[e.payload.index].bboxes = e.payload.bboxes;
+        frame.bboxes = e.payload.bboxes;
       }
     });
     return () => {
@@ -362,11 +368,16 @@
   });
 
   $effect(() => {
-    const un = listen<{ index: number; message: string }>("roll-frame-error", (e) => {
-      if (!roll) return;
-      roll.frames[e.payload.index].defect_count = null;
-      pushError(`Frame ${roll.frames[e.payload.index].file_name}: ${e.payload.message}`);
-    });
+    const un = listen<{ index: number; message: string; generation: number }>(
+      "roll-frame-error",
+      (e) => {
+        if (!roll || e.payload.generation !== rollGeneration) return;
+        const frame = roll.frames[e.payload.index];
+        frame.defect_count = null;
+        frame.error = e.payload.message;
+        pushError(`Frame ${frame.file_name}: ${e.payload.message}`);
+      },
+    );
     return () => {
       un.then((f) => f());
     };
@@ -749,7 +760,8 @@
   });
 
   $effect(() => {
-    const un = listen<{ index: number }>("roll-thumb", (e) => {
+    const un = listen<{ index: number; generation: number }>("roll-thumb", (e) => {
+      if (e.payload.generation !== rollGeneration) return;
       thumbVersions[e.payload.index] = (thumbVersions[e.payload.index] ?? 0) + 1;
     });
     return () => {
@@ -1684,7 +1696,7 @@
       detectProgress,
       roll: r !== null,
       scanDone,
-      scannedCount: r ? r.frames.filter((f) => f.defect_count !== null).length : 0,
+      scannedCount: r ? r.frames.filter((f) => f.defect_count !== null || f.error).length : 0,
       totalCount: r ? r.frames.length : 0,
     });
   });

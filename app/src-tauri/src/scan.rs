@@ -1,11 +1,12 @@
 //! The background roll scan: thumbnails first, then detections.
 
+use std::ops::ControlFlow;
 use std::sync::atomic::Ordering;
 
 use tauri::{Emitter, Manager, State};
 
 use crate::heal_pipeline::{detect_probs, SourceFrame};
-use crate::{images, models, roll};
+use crate::{cache, images, models, roll, stamp_or_skip};
 
 /// Fixed threshold for the background queue's stored bboxes/count. The
 /// operator's per-frame sensitivity slider (Task 2's `set_frame_threshold`)
@@ -23,12 +24,14 @@ pub(crate) struct RollProgress {
     /// markers for the active frame immediately; without them the frontend
     /// only learns bboxes when a roll is (re)opened from its sidecar.
     pub(crate) bboxes: Option<Vec<[u32; 4]>>,
+    pub(crate) generation: u64,
 }
 
 #[derive(serde::Serialize, Clone)]
 struct RollFrameError {
     index: usize,
     message: String,
+    generation: u64,
 }
 
 /// Emitted as soon as a frame's thumbnail exists on disk, well before its
@@ -36,6 +39,7 @@ struct RollFrameError {
 #[derive(serde::Serialize, Clone)]
 struct RollThumb {
     index: usize,
+    generation: u64,
 }
 
 /// One pass over the roll is finished.
@@ -70,300 +74,230 @@ pub(crate) fn scan_roll(
     {
         return Ok(()); // already running; idempotent from the caller's view
     }
-    // The flag is set; if either lookup fails (no roll open) it must be
-    // cleared here, since the task carrying the drop guard never spawns.
-    let setup = roll.dir().and_then(|dir| Ok((dir, roll.frames_to_scan()?)));
-    let (roll_dir, indices) = match setup {
-        Ok(v) => v,
+    // The flag is set; if the lookup fails (no roll open) it must be cleared
+    // here, since the task carrying the drop guard never spawns.
+    let plan = match roll.scan_plan(models(&app).detector.hash()) {
+        Ok(plan) => plan,
         Err(e) => {
             roll.clear_scanning();
             return Err(e);
         }
     };
-    // RollState is managed (lives for the app's lifetime), so re-fetching the
-    // `State` via `app.state()` inside the task avoids needing RollState to
-    // be Clone or the borrowed `State` to outlive this function.
-    let app_for_task = app.clone();
-    // Snapshot the generation this scan is running against. `RollState::open`
-    // and `close` each bump it, so if the roll is replaced or torn down
-    // mid-scan the loop below detects the mismatch and bails before touching
-    // the (now wrong) roll_dir/sidecar -- see the generation check just
-    // inside the loop for the actual enforcement point.
-    let generation = roll.generation();
     tauri::async_runtime::spawn(async move {
-        let _scan_flag_guard = ScanFlagGuard(app_for_task.clone());
+        let _scan_flag_guard = ScanFlagGuard(app.clone());
         // Bounded re-arm loop, closing the lost-wakeup window between the
         // final frame of a drain and the scanning flag actually clearing: if
         // `open_roll` swaps in roll B while roll A's scan is still draining,
         // B's own `scan_roll` call sees `scanning == true`, returns its
         // idempotent Ok, and never scans -- unless this task notices the new
-        // roll's frames after it finishes A's and re-arms itself. Capped at
-        // 3 re-arms against a pathological caller that keeps swapping rolls
-        // faster than a single re-arm can drain; each iteration still
-        // re-resolves generation, indices, AND roll_dir fresh, since a
-        // re-arm can hand this task an entirely different roll.
+        // roll after it finishes A's and re-arms itself. Capped at 3 re-arms
+        // against a pathological caller that keeps swapping rolls faster
+        // than a single re-arm can drain.
         const MAX_REARMS: u32 = 3;
-        let mut generation = generation;
-        let mut roll_dir = roll_dir;
-        let mut indices = indices;
-        let mut rearms = 0u32;
-        'rearm: loop {
-            // Two passes over the same index snapshot: thumbnails first (cheap,
-            // seconds each) so the filmstrip fills in immediately, then
-            // detections (slow, ~9s each) trickle in behind them. A frame whose
-            // decode fails in pass 1 has no pixels to detect on, so its index is
-            // recorded here and pass 2 skips it outright.
-            let mut failed_indices: std::collections::HashSet<usize> =
-                std::collections::HashSet::new();
-
-            // Pass 1: thumbnails.
-            for &index in &indices {
-                let roll_state = app_for_task.state::<roll::RollState>();
-                // Enforcement point: a roll swap/close bumped the generation
-                // counter since this task spawned, so `roll_dir`/`indices`
-                // (captured once, above) no longer describe the roll that's
-                // open now. Stop rather than writing this frame's thumbnail
-                // into the old roll's directory or its result into the new
-                // roll's sidecar. `ScanFlagGuard` clears the scanning flag on
-                // the way out, so a fresh scan of the new roll can start.
-                if roll_state.generation() != generation {
-                    break;
-                }
-                let path = match roll_state.frame_path(index) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        let _ = roll_state.record_scan_result(generation, index, None, None);
-                        let _ = app_for_task
-                            .emit("roll-frame-error", RollFrameError { index, message: e });
-                        failed_indices.insert(index);
-                        continue;
-                    }
-                };
-                // Thumbnails are keyed by file name, not index (see
-                // `roll::thumb_path`), so indices that shift across sessions
-                // never pair a frame with another image's stale thumbnail.
-                let file_name = path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or_default()
-                    .to_string();
-                let thumb_path = roll::thumb_path(&roll_dir, &file_name);
-                if thumb_path.exists() {
-                    // Backfill run: this frame already has a thumbnail from an
-                    // earlier scan, so there's nothing to decode here.
-                    continue;
-                }
-                #[cfg(debug_assertions)]
-                eprintln!("[queue] frame {index} thumbnail");
-                let staged = tauri::async_runtime::spawn_blocking(move || {
-                    let prepared = images::Images::prepare(&path)?;
-                    let coarsest = prepared
-                        .pyramid
-                        .levels
-                        .last()
-                        .expect("pyramid always has at least one level");
-                    let thumb = roll::write_thumbnail(
-                        &coarsest.rgba,
-                        coarsest.width,
-                        coarsest.height,
-                        &thumb_path,
-                    );
-                    Ok::<_, String>(thumb)
-                    // `prepared` (pyramid + decoded pixels) drops here; pass 2
-                    // decodes its own copy so at most one frame's pixels are
-                    // resident at a time across the whole scan.
-                })
-                .await
-                .map_err(|e| e.to_string())
-                .and_then(|r| r);
-
-                match staged {
-                    Ok(Ok(())) => {
-                        let _ = app_for_task.emit("roll-thumb", RollThumb { index });
-                    }
-                    Ok(Err(e)) => {
-                        // Decode succeeded but the thumbnail write failed: the
-                        // frame still has pixels, so it still detects in pass 2.
-                        let _ = app_for_task.emit(
-                            "roll-frame-error",
-                            RollFrameError {
-                                index,
-                                message: format!("thumbnail: {e}"),
-                            },
-                        );
-                    }
-                    Err(message) => {
-                        // Decode itself failed: no pixels, so pass 2 can't
-                        // detect on this frame either.
-                        let _ = roll_state.record_scan_result(generation, index, None, None);
-                        let _ = app_for_task
-                            .emit("roll-frame-error", RollFrameError { index, message });
-                        failed_indices.insert(index);
-                    }
-                }
-            }
-
-            let models = models(&app_for_task);
-            let detector_problem = models.detector_problem().filter(|_| !indices.is_empty());
-            if detector_problem.is_some() {
-                // Skips pass 2 and, like any failed frame, the re-arm.
-                failed_indices.extend(&indices);
-            }
-
-            // Pass 2: detections.
-            for &index in &indices {
-                if failed_indices.contains(&index) {
-                    continue;
-                }
-                let roll_state = app_for_task.state::<roll::RollState>();
-                if roll_state.generation() != generation {
-                    break;
-                }
-                let path = match roll_state.frame_path(index) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        let _ = roll_state.record_scan_result(generation, index, None, None);
-                        let _ = app_for_task
-                            .emit("roll-frame-error", RollFrameError { index, message: e });
-                        continue;
-                    }
-                };
-                let file_name = path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or_default()
-                    .to_string();
-                #[cfg(debug_assertions)]
-                eprintln!("[queue] frame {index} detect starting");
-                // No pyramid here (ff90566's export-queue shape): this pass only
-                // ever reads the decoded pixels for detection, so building the
-                // multi-resolution display pyramid would just waste memory/CPU.
-                let models = models.clone();
-                let cache_path = roll::probs_cache_path(&roll_dir, &file_name);
-                let outcome = tauri::async_runtime::spawn_blocking(move || {
-                    let frame = SourceFrame::decode(&path)?;
-                    let (probs, _) = detect_probs(&models, &frame, Some(&cache_path), &mut |_| {
-                        std::ops::ControlFlow::Continue(())
-                    })?;
-                    let bboxes = images::components_from_probs(
-                        &probs,
-                        frame.image.width,
-                        frame.image.height,
-                        SCAN_THRESHOLD,
-                    );
-                    Ok::<_, String>(bboxes)
-                    // `frame` (the full-res pixels) drops here, before the task
-                    // moves to the next frame.
-                })
-                .await
-                .map_err(|e| e.to_string())
-                .and_then(|r| r);
-
-                match outcome {
-                    Ok(bboxes) => {
-                        let count = bboxes.len();
-                        let _ = roll_state.record_scan_result(
-                            generation,
-                            index,
-                            Some(count),
-                            Some(bboxes.clone()),
-                        );
-                        let _ = app_for_task.emit(
-                            "roll-progress",
-                            RollProgress {
-                                index,
-                                count: Some(count),
-                                bboxes: Some(bboxes),
-                            },
-                        );
-                    }
-                    Err(message) => {
-                        let _ = roll_state.record_scan_result(generation, index, None, None);
-                        let _ = app_for_task
-                            .emit("roll-frame-error", RollFrameError { index, message });
-                        // Recorded for the re-arm recheck below, same as a
-                        // pass-1 decode failure: a frame that just failed to
-                        // detect must not re-arm the whole drain.
-                        failed_indices.insert(index);
-                    }
-                }
-            }
-            // roll-done fires once per drain iteration, not once per task. That
-            // matches the existing frontend contract (it sets scanDone = true on
-            // receipt) and is harmless to repeat on a re-arm: the second receipt
-            // is an idempotent no-op set, not a second "scan started" signal.
-            let _ = app_for_task.emit(
-                "roll-done",
-                RollDone {
-                    generation,
-                    detector_problem,
-                },
-            );
+        let mut plan = plan;
+        for rearm in 0..=MAX_REARMS {
+            scan_once(&app, &plan).await;
 
             // Clear-then-recheck handshake, mirroring the job worker's. Clear
-            // the flag before re-resolving frames_to_scan, so any open_roll that
+            // the flag before looking at the roll again, so any open_roll that
             // lands after this clear is guaranteed to observe scanning == false
             // rather than finding the flag held and returning its idempotent Ok
             // without scanning.
-            let roll_state = app_for_task.state::<roll::RollState>();
+            let roll_state = app.state::<roll::RollState>();
             roll_state.clear_scanning();
 
-            if rearms >= MAX_REARMS {
+            if rearm == MAX_REARMS {
                 #[cfg(debug_assertions)]
                 eprintln!("[scan] re-arm cap ({MAX_REARMS}) reached; not re-arming further");
-                break 'rearm;
+                break;
             }
-
-            // Re-resolve under the CURRENT generation -- not the one this
-            // iteration started with. If open_roll swapped in a different roll
-            // while the drain above was running, frames_to_scan() and dir() now
-            // describe that new roll, which is exactly the case this loop
-            // exists to catch: without it, the new roll's own scan_roll call
-            // would have seen scanning == true, returned Ok, and never scanned.
-            let next_generation = roll_state.generation();
-            let setup = roll_state
-                .dir()
-                .and_then(|dir| Ok((dir, roll_state.frames_to_scan()?)));
-            let (next_roll_dir, mut next_indices) = match setup {
-                Ok(v) => v,
-                Err(_) => break 'rearm, // no roll open (or lookup failed): nothing to re-arm for
+            // Only for a roll swapped in meanwhile. The same roll was just
+            // scanned: what is still listed failed, or could not be cached
+            // (a read-only folder), and would only do so again. A new roll
+            // goes round even with nothing to scan: its own scan_roll call
+            // was turned away, so its roll-done has to come from here.
+            let next = match roll_state.scan_plan(models(&app).detector.hash()) {
+                Ok(next) if next.generation != plan.generation => next,
+                _ => break,
             };
-            // Frames that just failed (decode or detect) stay unscanned in
-            // the sidecar, so frames_to_scan re-lists them -- and re-arming
-            // for them alone would re-drain the roll up to the cap for one
-            // undecodable file, duplicating its error toast each time and
-            // burning the re-arm budget meant for swap races. Only valid
-            // against the SAME roll: a new generation's indices are
-            // different frames that merely reuse the index space.
-            if next_generation == generation {
-                next_indices.retain(|i| !failed_indices.contains(i));
-            }
-            // A swapped-in roll goes round even with nothing to scan: its own
-            // scan_roll call was turned away, so its roll-done has to come
-            // from here.
-            if next_indices.is_empty() && next_generation == generation {
-                break 'rearm;
-            }
-
             // Only one of this task's re-arm and a racing scan_roll's own
             // compare_exchange may win the flag back. On loss, the racing call
             // already spawned (or is about to spawn) its own task that will
-            // scan next_indices itself, so this task must not also proceed.
+            // scan the new roll itself, so this task must not also proceed.
             if roll_state
                 .scanning
                 .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                 .is_err()
             {
-                break 'rearm;
+                break;
             }
-
-            generation = next_generation;
-            roll_dir = next_roll_dir;
-            indices = next_indices;
-            rearms += 1;
+            plan = next;
         }
     });
     Ok(())
+}
+
+/// Two passes over the plan: thumbnails first (cheap, seconds each) so the
+/// filmstrip fills in immediately, then detections (slow, ~9s each) trickle
+/// in behind them.
+///
+/// `RollState::open` and `close` bump the generation, so a roll replaced or
+/// torn down mid-scan shows as a mismatch with the plan's. Every frame checks
+/// it before starting and again before reporting: a stale scan stops, rather
+/// than writing into the old folder or naming the new roll's frames.
+async fn scan_once(app: &tauri::AppHandle, plan: &roll::ScanPlan) {
+    let roll_state = app.state::<roll::RollState>();
+    let generation = plan.generation;
+    let replaced = || app.state::<roll::RollState>().generation() != generation;
+    let report_error = |index, message| {
+        let _ = app.emit(
+            "roll-frame-error",
+            RollFrameError {
+                index,
+                message,
+                generation,
+            },
+        );
+    };
+    // A frame that does not decode has no pixels to detect on either.
+    let mut undecodable = std::collections::HashSet::new();
+
+    // Pass 1: thumbnails.
+    for (index, file_name) in &plan.frames {
+        if replaced() {
+            break;
+        }
+        let index = *index;
+        let path = plan.dir.join(file_name);
+        // Thumbnails are keyed by file name, not index (see
+        // `roll::thumb_path`), so indices that shift across sessions
+        // never pair a frame with another image's stale thumbnail.
+        let thumb_path = roll::thumb_path(&plan.dir, file_name);
+        // The scan this frame was last detected on is not the one here now,
+        // so neither is the thumbnail's.
+        let source_replaced = cache::probs_cache_key(&roll::probs_cache_path(&plan.dir, file_name))
+            .is_some_and(|(_, made_from)| Some(made_from) != stamp_or_skip(&path));
+        if thumb_path.exists() && !source_replaced {
+            continue;
+        }
+        #[cfg(debug_assertions)]
+        eprintln!("[queue] frame {index} thumbnail");
+        let staged = tauri::async_runtime::spawn_blocking(move || {
+            let prepared = images::Images::prepare(&path)?;
+            let coarsest = prepared
+                .pyramid
+                .levels
+                .last()
+                .expect("pyramid always has at least one level");
+            let thumb =
+                roll::write_thumbnail(&coarsest.rgba, coarsest.width, coarsest.height, &thumb_path);
+            Ok::<_, String>(thumb)
+            // `prepared` (pyramid + decoded pixels) drops here; pass 2
+            // decodes its own copy so at most one frame's pixels are
+            // resident at a time across the whole scan.
+        })
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+        if replaced() {
+            break;
+        }
+
+        match staged {
+            Ok(Ok(())) => {
+                let _ = app.emit("roll-thumb", RollThumb { index, generation });
+            }
+            // Decode succeeded but the thumbnail write failed: the frame
+            // still has pixels, so it still detects in pass 2.
+            Ok(Err(e)) => report_error(index, format!("thumbnail: {e}")),
+            Err(message) => {
+                let _ = roll_state.record_scan_result(generation, index, None, None);
+                report_error(index, message);
+                undecodable.insert(index);
+            }
+        }
+    }
+
+    // Pass 2: detections.
+    let models = models(app);
+    let detector_problem = models
+        .detector_problem()
+        .filter(|_| !plan.frames.is_empty());
+    for (index, file_name) in &plan.frames {
+        if detector_problem.is_some() || replaced() {
+            break;
+        }
+        let index = *index;
+        if undecodable.contains(&index) {
+            continue;
+        }
+        #[cfg(debug_assertions)]
+        eprintln!("[queue] frame {index} detect starting");
+        // No pyramid here (ff90566's export-queue shape): this pass only
+        // ever reads the decoded pixels for detection, so building the
+        // multi-resolution display pyramid would just waste memory/CPU.
+        let models = models.clone();
+        let path = plan.dir.join(file_name);
+        let cache_path = roll::probs_cache_path(&plan.dir, file_name);
+        let app_for_task = app.clone();
+        let outcome = tauri::async_runtime::spawn_blocking(move || {
+            let frame = SourceFrame::decode(&path)?;
+            let (probs, _) = detect_probs(&models, &frame, Some(&cache_path), &mut |_| {
+                // The next roll waits for the detector; stop at the next tile.
+                if app_for_task.state::<roll::RollState>().generation() != generation {
+                    return ControlFlow::Break(());
+                }
+                ControlFlow::Continue(())
+            })?;
+            let bboxes = images::components_from_probs(
+                &probs,
+                frame.image.width,
+                frame.image.height,
+                SCAN_THRESHOLD,
+            );
+            Ok::<_, String>(bboxes)
+            // `frame` (the full-res pixels) drops here, before the task
+            // moves to the next frame.
+        })
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+        if replaced() {
+            break;
+        }
+
+        match outcome {
+            Ok(bboxes) => {
+                let count = bboxes.len();
+                let _ = roll_state.record_scan_result(
+                    generation,
+                    index,
+                    Some(count),
+                    Some(bboxes.clone()),
+                );
+                let _ = app.emit(
+                    "roll-progress",
+                    RollProgress {
+                        index,
+                        count: Some(count),
+                        bboxes: Some(bboxes),
+                        generation,
+                    },
+                );
+            }
+            Err(message) => {
+                let _ = roll_state.record_scan_result(generation, index, None, None);
+                report_error(index, message);
+            }
+        }
+    }
+    let _ = app.emit(
+        "roll-done",
+        RollDone {
+            generation,
+            detector_problem,
+        },
+    );
 }
 
 #[cfg(test)]
@@ -376,25 +310,44 @@ mod tests {
             .join("../../engine/fixtures/tiny-detector.onnx")
     }
 
+    fn planned(state: &roll::RollState, detector: Option<[u8; 32]>) -> Vec<usize> {
+        let plan = state.scan_plan(detector).unwrap();
+        plan.frames.into_iter().map(|(index, _)| index).collect()
+    }
+
     #[test]
-    fn frames_to_scan_lists_uncounted_and_uncached_frames() {
+    fn scan_plan_lists_frames_the_current_detector_has_not_seen() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("a.png"), b"x").unwrap();
+        let source = dir.path().join("a.png");
+        std::fs::write(&source, b"x").unwrap();
         std::fs::write(dir.path().join("b.png"), b"x").unwrap();
         let state = roll::RollState::default();
         state.open(dir.path()).unwrap();
         state
             .record_scan_result(state.generation(), 0, Some(2), Some(vec![]))
             .unwrap();
+        let (old, new) = ([7u8; 32], [8u8; 32]);
         // Frame 0 is counted but has no probs cache file: it backfills, so
         // both frames are queued (rolls scanned before the cache existed
         // must not silently never cache).
-        assert_eq!(state.frames_to_scan().unwrap(), vec![0, 1]);
+        assert_eq!(planned(&state, Some(old)), vec![0, 1]);
         // Once its probs cache exists, a counted frame leaves the queue.
         let cache_path = roll::probs_cache_path(dir.path(), "a.png");
-        let stamp = crate::cache::source_stamp(&dir.path().join("a.png")).unwrap();
-        crate::cache::write_probs(&cache_path, &[128u8], 1, 1, &[7u8; 32], &stamp).unwrap();
-        assert_eq!(state.frames_to_scan().unwrap(), vec![1]);
+        let write = |detector| {
+            let stamp = cache::source_stamp(&source).unwrap();
+            cache::write_probs(&cache_path, &[128u8], 1, 1, detector, &stamp).unwrap();
+        };
+        write(&old);
+        assert_eq!(planned(&state, Some(old)), vec![1]);
+        // Another detector was installed: its counts replace the old ones.
+        assert_eq!(planned(&state, Some(new)), vec![0, 1]);
+        // None is: the old counts are all there is.
+        assert_eq!(planned(&state, None), vec![1]);
+        // The scan itself was replaced.
+        write(&new);
+        assert_eq!(planned(&state, Some(new)), vec![1]);
+        std::fs::write(&source, b"another scan").unwrap();
+        assert_eq!(planned(&state, Some(new)), vec![0, 1]);
     }
 
     #[test]
@@ -413,7 +366,7 @@ mod tests {
             .record_scan_result(stale_generation, 0, Some(9), Some(vec![]))
             .unwrap_err();
         assert!(err.contains("roll changed"));
-        assert_eq!(state.frames_to_scan().unwrap(), vec![0]); // B untouched
+        assert_eq!(planned(&state, None), vec![0]); // B untouched
     }
 
     #[test]
