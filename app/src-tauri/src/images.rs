@@ -88,7 +88,7 @@ struct Entry {
     ///
     /// `Arc`, not a bare `Vec`: [`Images::probs_snapshot`] hands a clone of
     /// this Arc to a caller that walks the CCL outside the registry lock
-    /// (see `components` and `set_frame_threshold` in lib.rs) -- cloning the
+    /// (see the `components` and `set_frame_threshold` commands) -- cloning the
     /// Arc is O(1) and shares the same backing buffer, so the lock is held
     /// only long enough to bump a refcount, not to copy 168MB.
     probs: Option<(Arc<Vec<u8>>, ProbPyramid)>,
@@ -503,7 +503,7 @@ impl Images {
     /// `&mut self`). No production caller remains -- every path (the
     /// `components`/`set_frame_threshold` commands and, since
     /// TheUnduster-u98, `run_detect`'s post-detect prime) goes through
-    /// lib.rs's off-lock `compute_components` instead, via
+    /// the off-lock `compute_components` instead, via
     /// [`Self::components_memo_hit`] plus [`Self::probs_snapshot`]. Kept as
     /// the reference implementation the parity tests compare
     /// `components_from_probs` against.
@@ -524,7 +524,7 @@ impl Images {
     /// Read-only memo check, without running or storing anything: `Some` iff
     /// a memoized walk exists for `id` at `threshold`'s quantized value.
     /// Shared by the in-lock [`Self::components`] and the lock-free async
-    /// path in lib.rs, which checks this before deciding whether a
+    /// path (`compute_components`), which checks this before deciding whether a
     /// `spawn_blocking` walk is even needed.
     pub fn components_memo_hit(&self, id: u64, threshold: f32) -> Option<Vec<[u32; 4]>> {
         let qt = quantize_prob(threshold);
@@ -789,7 +789,7 @@ mod tests {
 
     #[test]
     fn probs_snapshot_and_memo_write_back_round_trip_lock_free() {
-        // Mirrors the lock-free path in lib.rs's `compute_components`: snapshot
+        // Mirrors the lock-free path in `compute_components`: snapshot
         // the probs Arc + dims, walk outside any lock, write the memo back
         // guarded by `Arc::ptr_eq`.
         let dir = tempfile::tempdir().unwrap();

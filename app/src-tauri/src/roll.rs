@@ -1,5 +1,5 @@
 //! Roll state and sidecar persistence, plus the `RollState` wrapper that
-//! Tauri commands in `lib.rs` drive.
+//! Tauri commands drive.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -166,7 +166,7 @@ pub fn heal_cache_path(dir: &Path, file_name: &str) -> PathBuf {
 
 /// Display-pyramid disk cache path, next to `probs_cache_path`/
 /// `heal_cache_path`: `.unduster/cache/<file_name>.pyr`. Consumed by
-/// `decode_and_insert` in `lib.rs`.
+/// `decode_and_insert` in `activation.rs`.
 pub fn pyramid_cache_path(dir: &Path, file_name: &str) -> PathBuf {
     cache_dir(dir).join(format!("{file_name}.pyr"))
 }
@@ -773,7 +773,7 @@ impl RollState {
     /// threshold: the operator's sensitivity slider only has fresh
     /// counts/bboxes to offer when the frame's image is registry-resident
     /// with probabilities
-    /// (`components` in lib.rs resolves that and passes `None` otherwise) --
+    /// (`set_frame_threshold` resolves that and passes `None` otherwise) --
     /// writing threshold there too keeps this a single seam instead of a
     /// second call racing the first.
     ///
@@ -937,7 +937,7 @@ impl RollState {
 
     /// Every frame's `(file_name, threshold, strokes)` plus the roll's own
     /// directory, read under one lock acquisition -- the healed-cache batch
-    /// probe (`healed_cached_all` in lib.rs) needs exactly these fields for
+    /// probe (`healed_cached_all`) needs exactly these fields for
     /// every frame to compute each one's heal provenance, and grabbing them
     /// one frame at a time (N separate `roll.lock()` round-trips for an
     /// N-frame roll) buys nothing: nothing else mutates frame state between
@@ -1082,7 +1082,7 @@ impl RollState {
 
     /// Current roll generation. `scan_roll` snapshots this when its queue
     /// task spawns and compares against it before processing each frame
-    /// (see `lib.rs::scan_roll`); a mismatch means the roll was replaced or
+    /// (see `scan::scan_roll`); a mismatch means the roll was replaced or
     /// closed mid-scan, and the task breaks out rather than writing stale
     /// thumbnails/results into the wrong roll's directory or sidecar.
     pub fn generation(&self) -> u64 {

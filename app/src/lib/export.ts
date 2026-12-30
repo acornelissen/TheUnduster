@@ -3,7 +3,7 @@
  * App.svelte (which supplies the real invoke and dialog) so every answer the
  * operator can give has direct test coverage. */
 
-/** Mirrors `ExportEnqueueOutcome` in lib.rs. */
+/** Mirrors `ExportEnqueueOutcome` in export_commands.rs. */
 export type ExportOutcome =
   | { outcome: "queued"; queued: number; skipped: number }
   | { outcome: "holds_scans"; subfolder: string }

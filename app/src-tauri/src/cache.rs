@@ -520,7 +520,7 @@ fn parse_heal_header(bytes: &[u8]) -> Option<HealHeader> {
 /// reading only the fixed-size header (`HEAL_HEADER_LEN` bytes: magic,
 /// version, dims/channels/depth, provenance) and never touching the mask or
 /// values payload. Used by the healed-cached probe (`heal_cached` /
-/// `healed_cached_all` in lib.rs): the probe answers "would reactivating
+/// `healed_cached_all` in roll_commands.rs): the probe answers "would reactivating
 /// this frame replay an existing heal" without paying for the zstd decode a
 /// full `read_heal` costs, and without decoding the source image at all --
 /// the probe has no `original` `ImageBuf` to compare dims against, but the
