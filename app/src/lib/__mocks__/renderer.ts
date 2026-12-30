@@ -8,6 +8,15 @@ export interface DrawnRings {
   color: number[];
 }
 
+/** Set to make the renderer fail to start, or to start again. */
+export const broken = { reason: null as string | null };
+let current: TileRenderer | undefined;
+
+/** The system gives back a context it had taken away. */
+export function restoreContext() {
+  current?.restart();
+}
+
 let lastFrame: DrawnRings[] = [];
 
 export function drawnRings(): DrawnRings[] {
@@ -16,6 +25,14 @@ export function drawnRings(): DrawnRings[] {
 
 export class TileRenderer {
   onTileLoaded = () => {};
+  onRestart: (error: string | null) => void = () => {};
+  constructor() {
+    if (broken.reason) throw broken.reason;
+    current = this;
+  }
+  restart() {
+    this.onRestart(broken.reason);
+  }
   draw() {
     lastFrame = [];
   }

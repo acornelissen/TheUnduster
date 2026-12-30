@@ -193,8 +193,13 @@ export class TileRenderer {
   private pending = new Set<string>();
   private zeroTex!: WebGLTexture;
   private listeners = new AbortController();
+  /** False while there is nothing to draw with. */
+  private ready = false;
   /** Called when a redraw would show more than the last one did. */
   onTileLoaded: () => void = () => {};
+  /** Called after an attempt to go on with a context that had been lost: with
+   * the reason when that failed, or null. */
+  onRestart: (error: string | null) => void = () => {};
 
   constructor(canvas: HTMLCanvasElement) {
     const gl = canvas.getContext("webgl2");
@@ -216,15 +221,25 @@ export class TileRenderer {
     );
     canvas.addEventListener(
       "webglcontextrestored",
-      () => {
-        this.createResources();
-        this.onTileLoaded();
-      },
+      () => this.restart(),
       { signal },
     );
   }
 
+  /** Makes everything anew that went with a lost context. */
+  restart(): void {
+    let error: string | null = null;
+    try {
+      this.createResources();
+    } catch (e) {
+      error = String(e);
+    }
+    this.onRestart(error);
+    if (error === null) this.onTileLoaded();
+  }
+
   private createResources(): void {
+    this.ready = false;
     const gl = this.gl;
     const p = gl.createProgram()!;
     gl.attachShader(p, compile(gl, gl.VERTEX_SHADER, VERT));
@@ -280,6 +295,7 @@ export class TileRenderer {
     }
     this.capsuleProgram = cp;
     this.capsuleBuf = gl.createBuffer()!;
+    this.ready = true;
   }
 
   /** Fetch a tile via tiles:// and upload it; no-op if cached or in flight.
@@ -365,7 +381,7 @@ export class TileRenderer {
     clip?: { x0: number; x1: number },
   ): void {
     const gl = this.gl;
-    if (gl.isContextLost()) return;
+    if (!this.ready || gl.isContextLost()) return;
     gl.viewport(0, 0, canvasW, canvasH);
     if (clip) {
       gl.enable(gl.SCISSOR_TEST);
@@ -427,7 +443,7 @@ export class TileRenderer {
     canvasH: number,
   ): void {
     const gl = this.gl;
-    if (rings.length === 0 || gl.isContextLost()) return;
+    if (rings.length === 0 || !this.ready || gl.isContextLost()) return;
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.useProgram(this.ringProgram);
@@ -463,7 +479,7 @@ export class TileRenderer {
     height: number,
   ): void {
     const gl = this.gl;
-    if (segments.length === 0 || gl.isContextLost()) return;
+    if (segments.length === 0 || !this.ready || gl.isContextLost()) return;
     // 6 vertices per segment, stride 7 floats: pos.xy, seg.xyzw, radius.
     const verts = new Float32Array(segments.length * 6 * 7);
     let i = 0;

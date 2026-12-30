@@ -881,6 +881,31 @@
 
   let glError: string | null = $state(null);
 
+  /** Starts to draw, or to draw again after a failure. */
+  function startRenderer() {
+    if (renderer) {
+      renderer.restart();
+      return;
+    }
+    try {
+      renderer = new TileRenderer(canvas);
+    } catch (e) {
+      // Not thrown on: while mounting that would silently break this component
+      // AND freeze sibling template updates.
+      reportGlError(String(e));
+      return;
+    }
+    renderer.onTileLoaded = requestFrame;
+    renderer.onRestart = reportGlError;
+    reportGlError(null);
+    requestFrame();
+  }
+
+  function reportGlError(error: string | null) {
+    glError = error;
+    if (error) void ipc.logJsError(`viewer: ${error}`).catch(() => {});
+  }
+
   onMount(() => {
     const resize = () => {
       const ratio = window.devicePixelRatio || 1;
@@ -895,16 +920,7 @@
     const ro = new ResizeObserver(resize);
     ro.observe(canvas);
     const stopWatching = watchPixelRatio(window, resize);
-    try {
-      renderer = new TileRenderer(canvas);
-    } catch (e) {
-      // A mount-time throw would silently break this component AND freeze
-      // sibling template updates; fail visibly instead. The global error
-      // hook in main.ts additionally forwards this to the dev terminal.
-      glError = String(e);
-      throw e;
-    }
-    renderer.onTileLoaded = requestFrame;
+    startRenderer();
     zoom = fitZoom(info.levels[0], info.orientation, canvas.width, canvas.height);
     requestFrame();
     // The Viewer only exists in the DOM while `info` is set (App gates it
@@ -930,9 +946,6 @@
   });
 </script>
 
-{#if glError}
-  <p role="alert" class="gl-error">Viewer failed to start: {glError}</p>
-{/if}
 <div class="viewer-canvas-wrap">
   <!-- svelte-ignore a11y_no_interactive_element_to_noninteractive_role --
        "application" is the role for an area with its own keyboard handling:
@@ -993,6 +1006,18 @@
     onpointermove={onPointerMove}
   ></canvas>
   <div class="focus-line"></div>
+  {#if glError}
+    <div role="alert" class="gl-error">
+      <p>The image cannot be shown: {glError}</p>
+      <button
+        class="btn"
+        onclick={() => {
+          startRenderer();
+          if (!glError) canvas.focus();
+        }}>Try again</button
+      >
+    </div>
+  {/if}
   {#if wipeActive}
     <div
       class="divider"
@@ -1178,9 +1203,17 @@
     font-variant-numeric: tabular-nums;
   }
   .gl-error {
-    color: var(--err);
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
     padding: var(--space-4);
-    margin: 0;
+    background: var(--bg-1);
+    color: var(--err);
+  }
+  .gl-error p {
+    margin: 0 0 var(--space-3) 0;
+    overflow-wrap: anywhere;
   }
 
   /* Inside the frame of .focus-area, which a light picture would swallow. */

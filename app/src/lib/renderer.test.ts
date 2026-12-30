@@ -51,6 +51,7 @@ describe("TileRenderer", () => {
   /** A canvas whose WebGL context accepts every call and can be lost. */
   function fakeCanvas() {
     let lost = false;
+    let broken = false;
     let made = 0;
     const calls: string[] = [];
     const gl = new Proxy(
@@ -59,6 +60,7 @@ describe("TileRenderer", () => {
         get: (_, name: string) => (): unknown => {
           calls.push(name);
           if (name === "isContextLost") return lost;
+          if (name === "getProgramParameter" && broken) return false;
           if (name === "getExtension") return { loseContext: () => canvas.lose() };
           return name.startsWith("get") || name.startsWith("create") ? ++made : undefined;
         },
@@ -73,10 +75,14 @@ describe("TileRenderer", () => {
         canvas.dispatchEvent(event);
         return event.defaultPrevented;
       },
-      restore() {
+      restore(programsFail = false) {
         lost = false;
+        broken = programsFail;
         calls.length = 0;
         canvas.dispatchEvent(new Event("webglcontextrestored"));
+      },
+      repair() {
+        broken = false;
       },
     });
     return canvas;
@@ -141,6 +147,24 @@ describe("TileRenderer", () => {
     canvas.restore();
     await load();
     expect(fetched).toHaveBeenCalledTimes(2);
+  });
+
+  it("says so when it cannot go on, draws nothing, and can be asked again", async () => {
+    const { canvas, renderer, draw, load } = setup();
+    await load();
+    const onRestart = vi.fn();
+    renderer.onRestart = onRestart;
+    canvas.lose();
+    canvas.restore(true);
+    expect(onRestart).toHaveBeenLastCalledWith(expect.stringContaining("Error"));
+    draw();
+    expect(count(canvas.calls, "clear")).toBe(0);
+
+    canvas.repair();
+    renderer.restart();
+    expect(onRestart).toHaveBeenLastCalledWith(null);
+    draw();
+    expect(count(canvas.calls, "clear")).toBe(1);
   });
 
   it("lets go of the context for good when disposed", () => {
