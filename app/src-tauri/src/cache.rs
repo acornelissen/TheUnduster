@@ -15,7 +15,40 @@ use std::path::Path;
 use fd_tiles::{downsample_dims, Level, Pyramid, TILE_SIZE};
 use sha2::{Digest, Sha256};
 
+/// Versions of the code that produces cached results. Bump the matching one
+/// in the same commit as any change that can alter a single output byte for
+/// the same input: without it the caches keep replaying the old results, and
+/// "Export approved" skips frames the old code healed.
+///
+/// Detection: tiling, blending, input scaling or quantization of
+/// probabilities. Heals are made from those, so heal provenance includes it.
+pub const DETECT_ALGO_VERSION: u32 = 1;
+/// Healing: dilation, stroke rasterising, grouping, fill, grain, inpainting
+/// windows.
+pub const HEAL_ALGO_VERSION: u32 = 1;
+/// Display pyramid: tone mapping to 8 bits, downsampling.
+pub const PYRAMID_ALGO_VERSION: u32 = 1;
+
 pub const PROBS_MAGIC: &[u8; 8] = b"UNDPROB1";
+/// 3: algorithm version in the header, checksummed payload.
+const PROBS_VERSION: u32 = 3;
+/// magic(8) | version(4) | algo version(4) | width(4) | height(4) |
+/// detector hash(32) | size(8) | mtime_nanos(8) | comp_len(8)
+const PROBS_HEADER_LEN: usize = 8 + 4 + 4 + 4 + 4 + 32 + 8 + 8 + 8;
+
+/// Compresses one cache payload with a checksum of its content, which every
+/// zstd decoder verifies. Without it a flipped byte inside film grain (which
+/// zstd stores uncompressed) decodes without complaint, to wrong pixels.
+fn compress(data: &[u8], level: i32) -> Result<Vec<u8>, String> {
+    use std::io::Write;
+    let run = || {
+        let mut encoder = zstd::stream::Encoder::new(Vec::new(), level)?;
+        encoder.include_checksum(true)?;
+        encoder.write_all(data)?;
+        encoder.finish()
+    };
+    run().map_err(|e: std::io::Error| format!("zstd compression failed: {e}"))
+}
 
 /// Binds a cache entry to the identity of the source file it was produced
 /// from: size plus modification time (nanoseconds since the Unix epoch,
@@ -152,7 +185,8 @@ pub fn write_probs(
     // Build header
     let mut header = Vec::new();
     header.extend_from_slice(PROBS_MAGIC);
-    header.extend_from_slice(&2u32.to_le_bytes()); // version
+    header.extend_from_slice(&PROBS_VERSION.to_le_bytes());
+    header.extend_from_slice(&DETECT_ALGO_VERSION.to_le_bytes());
     header.extend_from_slice(&width.to_le_bytes());
     header.extend_from_slice(&height.to_le_bytes());
     header.extend_from_slice(detector_hash);
@@ -160,8 +194,7 @@ pub fn write_probs(
     header.extend_from_slice(&stamp.mtime_nanos.to_le_bytes());
 
     // Compress the already-quantized data
-    let compressed =
-        zstd::encode_all(probs, 3).map_err(|e| format!("zstd compression failed: {e}"))?;
+    let compressed = compress(probs, 3)?;
 
     let compressed_len = compressed.len() as u64;
     header.extend_from_slice(&compressed_len.to_le_bytes());
@@ -173,8 +206,8 @@ pub fn write_probs(
 /// Reads a probs cache written by write_probs. Returns None (never Err) when
 /// the file is absent, malformed, dimension-mismatched, produced by a
 /// different detector, or stamped for a different source file -- malformed
-/// files (including any file with an unknown version, e.g. a pre-stamp v1
-/// file) are deleted on sight; well-formed-but-mismatched files are kept.
+/// files (including any file of another format or algorithm version) are
+/// deleted on sight; well-formed-but-mismatched files are kept.
 pub fn read_probs(
     path: &Path,
     width: u32,
@@ -193,10 +226,7 @@ pub fn read_probs(
         None
     };
 
-    // Check minimum header size:
-    // magic(8) + version(4) + width(4) + height(4) + hash(32) + size(8) +
-    // mtime(8) + len(8) = 76
-    if bytes.len() < 76 {
+    if bytes.len() < PROBS_HEADER_LEN {
         return corrupt();
     }
 
@@ -208,16 +238,14 @@ pub fn read_probs(
     }
     offset += 8;
 
-    // Check version. Any version other than the current one -- including a
-    // pre-stamp v1 file -- is unreadable and self-migrates by deletion.
-    let version = u32::from_le_bytes([
-        bytes[offset],
-        bytes[offset + 1],
-        bytes[offset + 2],
-        bytes[offset + 3],
-    ]);
+    // Check versions. A file of any other format, or made by any other
+    // version of the detection code, can never match again and
+    // self-migrates by deletion.
+    let version = u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
     offset += 4;
-    if version != 2 {
+    let algo_version = u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
+    offset += 4;
+    if version != PROBS_VERSION || algo_version != DETECT_ALGO_VERSION {
         return corrupt();
     }
 
@@ -292,7 +320,7 @@ pub fn read_probs(
     // Decompress, capped at expected_size. bulk::decompress's capacity is
     // exact: a frame that decompresses to more than expected_size errors,
     // which is exactly the corruption signal we want. Equal-but-wrong
-    // content is caught by the length/hash checks below.
+    // content fails the frame's checksum (see `compress`).
     let compressed_data = &bytes[offset..];
     let quantized = match zstd::bulk::decompress(compressed_data, expected_size) {
         Ok(q) => q,
@@ -316,6 +344,8 @@ pub fn read_probs(
 // magic makes it fail the structural check (corrupt) and delete on sight,
 // exactly like an old-version probs file.
 pub const HEAL_MAGIC: &[u8; 8] = b"UNDHEAL2";
+/// 2: checksummed payloads.
+const HEAL_VERSION: u32 = 2;
 
 /// Header layout (all little-endian):
 /// magic(8) | version u32 | width u32 | height u32 | channels u8 | depth u8
@@ -326,9 +356,9 @@ const HEAL_HEADER_LEN: usize = 8 + 4 + 4 + 4 + 1 + 1 + 32 + 8;
 /// Provenance of a heal: any input that changes the output contributes.
 /// Strokes are canonicalized as serde_json bytes (deterministic for
 /// identical f32 bit patterns, which is exactly the invariant we want).
-/// Hashed in a fixed, documented order: threshold, dilate radius, strokes,
-/// detector hash, inpainter hash, then the source stamp (size LE, then
-/// mtime_nanos LE) last.
+/// Hashed in a fixed, documented order: detection and healing algorithm
+/// versions, threshold, dilate radius, strokes, detector hash, inpainter
+/// hash, then the source stamp (size LE, then mtime_nanos LE) last.
 pub fn heal_provenance(
     threshold: f32,
     dilate_radius: u32,
@@ -338,6 +368,8 @@ pub fn heal_provenance(
     source: &SourceStamp,
 ) -> [u8; 32] {
     let mut hasher = Sha256::new();
+    hasher.update(DETECT_ALGO_VERSION.to_le_bytes());
+    hasher.update(HEAL_ALGO_VERSION.to_le_bytes());
     hasher.update(threshold.to_le_bytes());
     hasher.update(dilate_radius.to_le_bytes());
     hasher.update(serde_json::to_vec(strokes).unwrap_or_default());
@@ -421,14 +453,12 @@ pub fn write_heal(
         }
     }
 
-    let mask_compressed =
-        zstd::encode_all(&bitset[..], 3).map_err(|e| format!("zstd compression failed: {e}"))?;
-    let values_compressed =
-        zstd::encode_all(&values[..], 3).map_err(|e| format!("zstd compression failed: {e}"))?;
+    let mask_compressed = compress(&bitset, 3)?;
+    let values_compressed = compress(&values, 3)?;
 
     let mut header = Vec::new();
     header.extend_from_slice(HEAL_MAGIC);
-    header.extend_from_slice(&1u32.to_le_bytes()); // version
+    header.extend_from_slice(&HEAL_VERSION.to_le_bytes());
     header.extend_from_slice(&original.width.to_le_bytes());
     header.extend_from_slice(&original.height.to_le_bytes());
     header.push(original.channels);
@@ -468,7 +498,7 @@ fn parse_heal_header(bytes: &[u8]) -> Option<HealHeader> {
         return None;
     }
     let version = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
-    if version != 1 {
+    if version != HEAL_VERSION {
         return None;
     }
     let width = u32::from_le_bytes(bytes[12..16].try_into().unwrap());
@@ -683,12 +713,13 @@ pub fn read_heal(
 }
 
 pub const PYRAMID_MAGIC: &[u8; 8] = b"UNDPYRA1";
-pub const PYRAMID_VERSION: u32 = 1;
+/// 2: algorithm version in the header, checksummed payloads.
+pub const PYRAMID_VERSION: u32 = 2;
 
-/// Top-level header length: magic(8) | version(4) | level_count(4) |
-/// size(8) | mtime_nanos(8). Per-level header (width(4) | height(4) |
-/// comp_len(8)) follows separately, once per level.
-const PYRAMID_HEADER_LEN: usize = 8 + 4 + 4 + 8 + 8;
+/// Top-level header length: magic(8) | version(4) | algo version(4) |
+/// level_count(4) | size(8) | mtime_nanos(8). Per-level header (width(4) |
+/// height(4) | comp_len(8)) follows separately, once per level.
+const PYRAMID_HEADER_LEN: usize = 8 + 4 + 4 + 4 + 8 + 8;
 const PYRAMID_LEVEL_HEADER_LEN: usize = 4 + 4 + 8;
 
 /// A pyramid always has a base level; anything claiming more than this is
@@ -708,7 +739,8 @@ const MAX_PYRAMID_LEVELS: u32 = 32;
 const MAX_PYRAMID_LEVEL_BYTES: usize = 2 << 30;
 
 /// Writes the display pyramid: header
-/// magic(8) | version(4) | level_count(4) | size(8) | mtime_nanos(8)
+/// magic(8) | version(4) | algo version(4) | level_count(4) | size(8) |
+/// mtime_nanos(8)
 /// then per level: width(4) | height(4) | comp_len(8) | zstd payload.
 /// zstd level 1, not the probs codec's 3: RGBA film grain barely
 /// compresses at any level, and this write runs once per fresh build --
@@ -723,6 +755,7 @@ pub fn write_pyramid(path: &Path, pyramid: &Pyramid, stamp: &SourceStamp) -> Res
     let mut header = Vec::new();
     header.extend_from_slice(PYRAMID_MAGIC);
     header.extend_from_slice(&PYRAMID_VERSION.to_le_bytes());
+    header.extend_from_slice(&PYRAMID_ALGO_VERSION.to_le_bytes());
     header.extend_from_slice(&level_count.to_le_bytes());
     header.extend_from_slice(&stamp.size.to_le_bytes());
     header.extend_from_slice(&stamp.mtime_nanos.to_le_bytes());
@@ -740,8 +773,7 @@ pub fn write_pyramid(path: &Path, pyramid: &Pyramid, stamp: &SourceStamp) -> Res
             ));
         }
 
-        let compressed = zstd::encode_all(&level.rgba[..], 1)
-            .map_err(|e| format!("zstd compression failed: {e}"))?;
+        let compressed = compress(&level.rgba, 1)?;
 
         header.extend_from_slice(&level.width.to_le_bytes());
         header.extend_from_slice(&level.height.to_le_bytes());
@@ -811,7 +843,9 @@ pub fn read_pyramid(
 
     let version = u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
     offset += 4;
-    if version != PYRAMID_VERSION {
+    let algo_version = u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
+    offset += 4;
+    if version != PYRAMID_VERSION || algo_version != PYRAMID_ALGO_VERSION {
         return corrupt();
     }
 
@@ -1127,16 +1161,24 @@ mod tests {
         let s = stamp();
         write_probs(&p, &probs, 16, 16, &[1u8; 32], &s).unwrap();
 
-        // Patch the version field (offset 8..12) from 2 down to 1 -- this
+        // Patch the format version (offset 8..12) down to 1 -- this
         // simulates a pre-stamp cache file surviving an upgrade; it must be
         // treated as corrupt (unknown/unsupported version) and purged, not
         // silently reused without a stamp check.
-        let mut bytes = std::fs::read(&p).unwrap();
+        let written = std::fs::read(&p).unwrap();
+        let mut bytes = written.clone();
         bytes[8..12].copy_from_slice(&1u32.to_le_bytes());
         std::fs::write(&p, &bytes).unwrap();
 
         assert!(read_probs(&p, 16, 16, &[1u8; 32], &s).is_none());
         assert!(!p.exists(), "old version file is deleted on sight");
+
+        // Same for probabilities made by another version of the detection code.
+        let mut bytes = written;
+        bytes[12..16].copy_from_slice(&(DETECT_ALGO_VERSION + 1).to_le_bytes());
+        std::fs::write(&p, &bytes).unwrap();
+        assert!(read_probs(&p, 16, 16, &[1u8; 32], &s).is_none());
+        assert!(!p.exists(), "other algorithm version is deleted on sight");
     }
 
     #[test]
@@ -1148,9 +1190,8 @@ mod tests {
         let s = stamp();
         write_probs(&p, &probs, 16, 16, &hash, &s).unwrap();
 
-        // Overwrite the compressed_len field with u64::MAX. Header layout:
-        // magic(8) version(4) width(4) height(4) hash(32) size(8) mtime(8) len(8)
-        let len_off = 8 + 4 + 4 + 4 + 32 + 8 + 8;
+        // Overwrite the compressed_len field, the header's last, with u64::MAX.
+        let len_off = PROBS_HEADER_LEN - 8;
         let mut bytes = std::fs::read(&p).unwrap();
         bytes[len_off..len_off + 8].copy_from_slice(&u64::MAX.to_le_bytes());
         std::fs::write(&p, &bytes).unwrap();
@@ -1174,7 +1215,8 @@ mod tests {
 
         let mut header = Vec::new();
         header.extend_from_slice(PROBS_MAGIC);
-        header.extend_from_slice(&2u32.to_le_bytes());
+        header.extend_from_slice(&PROBS_VERSION.to_le_bytes());
+        header.extend_from_slice(&DETECT_ALGO_VERSION.to_le_bytes());
         header.extend_from_slice(&width.to_le_bytes());
         header.extend_from_slice(&height.to_le_bytes());
         header.extend_from_slice(&[3u8; 32]);
@@ -1375,6 +1417,28 @@ mod tests {
             base,
             heal_provenance(0.5, 2, &[], &[0u8; 32], &[0u8; 32], &other_stamp)
         );
+    }
+
+    #[test]
+    fn heal_provenance_starts_with_the_algorithm_versions() {
+        let digest = |detect: u32, heal: u32| -> [u8; 32] {
+            let mut hasher = Sha256::new();
+            hasher.update(detect.to_le_bytes());
+            hasher.update(heal.to_le_bytes());
+            hasher.update(0.5f32.to_le_bytes());
+            hasher.update(2u32.to_le_bytes());
+            hasher.update(b"[]");
+            hasher.update([3u8; 32]);
+            hasher.update([4u8; 32]);
+            hasher.update(stamp().size.to_le_bytes());
+            hasher.update(stamp().mtime_nanos.to_le_bytes());
+            hasher.finalize().into()
+        };
+        let now = heal_provenance(0.5, 2, &[], &[3u8; 32], &[4u8; 32], &stamp());
+        assert_eq!(now, digest(DETECT_ALGO_VERSION, HEAL_ALGO_VERSION));
+        // Bumping either one makes every earlier heal a miss.
+        assert_ne!(now, digest(DETECT_ALGO_VERSION + 1, HEAL_ALGO_VERSION));
+        assert_ne!(now, digest(DETECT_ALGO_VERSION, HEAL_ALGO_VERSION + 1));
     }
 
     #[test]
@@ -1580,6 +1644,7 @@ mod tests {
         let mut bytes = Vec::new();
         bytes.extend_from_slice(PYRAMID_MAGIC);
         bytes.extend_from_slice(&PYRAMID_VERSION.to_le_bytes());
+        bytes.extend_from_slice(&PYRAMID_ALGO_VERSION.to_le_bytes());
         bytes.extend_from_slice(&(dims.len() as u32).to_le_bytes());
         bytes.extend_from_slice(&s.size.to_le_bytes());
         bytes.extend_from_slice(&s.mtime_nanos.to_le_bytes());
@@ -1659,6 +1724,22 @@ mod tests {
     }
 
     #[test]
+    fn a_pyramid_of_another_version_is_deleted_on_sight() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.pyr");
+        let s = stamp();
+        // Offsets of the format version and the algorithm version.
+        for offset in [8, 12] {
+            write_pyramid(&p, &synth_pyramid(), &s).unwrap();
+            let mut bytes = std::fs::read(&p).unwrap();
+            bytes[offset] ^= 0x40;
+            std::fs::write(&p, &bytes).unwrap();
+            assert!(read_pyramid(&p, &s, SYNTH_DIMS).is_none());
+            assert!(!p.exists(), "version at byte {offset} ignored");
+        }
+    }
+
+    #[test]
     fn truncated_pyramid_is_deleted() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("a.pyr");
@@ -1694,6 +1775,7 @@ mod tests {
         let mut bytes = Vec::new();
         bytes.extend_from_slice(PYRAMID_MAGIC);
         bytes.extend_from_slice(&PYRAMID_VERSION.to_le_bytes());
+        bytes.extend_from_slice(&PYRAMID_ALGO_VERSION.to_le_bytes());
         bytes.extend_from_slice(&1u32.to_le_bytes()); // level_count
         bytes.extend_from_slice(&s.size.to_le_bytes());
         bytes.extend_from_slice(&s.mtime_nanos.to_le_bytes());
@@ -1786,6 +1868,69 @@ mod tests {
         assert!(!p.exists(), "zero-level file deletes on sight");
     }
 
+    /// Noise that zstd stores as raw blocks: a flipped byte inside one still
+    /// decodes, to the right length, so only a checksum can notice it.
+    fn noise(n: usize) -> Vec<u8> {
+        let mut s = 0x9E3779B97F4A7C15u64;
+        (0..n)
+            .map(|_| {
+                s ^= s << 13;
+                s ^= s >> 7;
+                s ^= s << 17;
+                (s >> 56) as u8
+            })
+            .collect()
+    }
+
+    fn flip_byte(path: &Path, offset_from_end: usize) {
+        let mut bytes = std::fs::read(path).unwrap();
+        let i = bytes.len() - offset_from_end;
+        bytes[i] ^= 0x01;
+        std::fs::write(path, &bytes).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_probs_payload_is_a_miss() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.probs");
+        let s = stamp();
+        write_probs(&p, &noise(64 * 64), 64, 64, &[1u8; 32], &s).unwrap();
+        flip_byte(&p, 1000);
+        assert!(read_probs(&p, 64, 64, &[1u8; 32], &s).is_none());
+        assert!(!p.exists(), "damaged file deleted on sight");
+    }
+
+    #[test]
+    fn a_damaged_heal_payload_is_a_miss() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.heal");
+        let original = noisy8(64, 64);
+        let mask = vec![true; 64 * 64];
+        let prov = heal_provenance(0.5, 2, &[], &[3u8; 32], &[4u8; 32], &stamp());
+        write_heal(&p, &original, &original, &mask, &prov).unwrap();
+        flip_byte(&p, 1000);
+        assert!(read_heal(&p, &original, &prov).is_none());
+        assert!(!p.exists(), "damaged file deleted on sight");
+    }
+
+    #[test]
+    fn a_damaged_pyramid_payload_is_a_miss() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.pyr");
+        let s = stamp();
+        let pyramid = fd_tiles::Pyramid {
+            levels: vec![Level {
+                width: 32,
+                height: 32,
+                rgba: noise(32 * 32 * 4),
+            }],
+        };
+        write_pyramid(&p, &pyramid, &s).unwrap();
+        flip_byte(&p, 1000);
+        assert!(read_pyramid(&p, &s, (32, 32)).is_none());
+        assert!(!p.exists(), "damaged file deleted on sight");
+    }
+
     #[test]
     fn prune_pyramid_cache_forces_out_oldest_when_over_budget() {
         let dir = tempfile::tempdir().unwrap();
@@ -1873,6 +2018,7 @@ mod tests {
         let mut bytes = Vec::new();
         bytes.extend_from_slice(PYRAMID_MAGIC);
         bytes.extend_from_slice(&PYRAMID_VERSION.to_le_bytes());
+        bytes.extend_from_slice(&PYRAMID_ALGO_VERSION.to_le_bytes());
         bytes.extend_from_slice(&8u32.to_le_bytes()); // level_count
         bytes.extend_from_slice(&s.size.to_le_bytes());
         bytes.extend_from_slice(&s.mtime_nanos.to_le_bytes());
