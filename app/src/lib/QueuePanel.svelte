@@ -104,7 +104,7 @@
   }
   .queue-panel:focus-visible {
     outline: 3px solid var(--focus);
-    outline-offset: 1px;
+    outline-offset: -3px; /* its edges are the window's */
   }
   .queue-empty {
     color: var(--text-2);

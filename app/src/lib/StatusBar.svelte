@@ -118,4 +118,7 @@
     min-height: 24px;
     padding: 0 var(--space-2);
   }
+  .btn-toggle:focus-visible {
+    outline-offset: -3px; /* the bar is too low to show it outside */
+  }
 </style>

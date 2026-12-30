@@ -123,8 +123,15 @@ body {
 /* Toolbar */
 .toolbar {
   display: flex;
+  /* With every group on show it is wider than the window opens; a second row
+     is easier to read than labels broken in two. */
+  flex-wrap: wrap;
+  white-space: nowrap;
   align-items: center;
   gap: var(--space-2);
+}
+.toolbar input[type="range"] {
+  width: 96px;
 }
 .toolbar-group {
   display: flex;
