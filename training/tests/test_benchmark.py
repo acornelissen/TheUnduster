@@ -1,10 +1,12 @@
 import json
+import sys
+from pathlib import Path
 
 import imageio.v3 as iio
 import numpy as np
 import pytest
 
-from unduster_training.benchmark import run_benchmark, write_report
+from unduster_training.benchmark import main, run_benchmark, write_report
 from unduster_training.io import save_image
 
 
@@ -193,3 +195,16 @@ def test_report_includes_sweep_and_groups(tmp_path):
 def test_folder_without_frames_raises(tmp_path):
     with pytest.raises(ValueError, match="no frames"):
         run_benchmark(tmp_path, tmp_path, {"x": lambda img: img > 0})
+
+
+def test_film_dust_is_scored_with_the_stated_dust(tmp_path, monkeypatch):
+    root = _make_roll(tmp_path)  # its dust is dark
+    model = Path(__file__).resolve().parents[2] / "engine" / "fixtures" / "film-detector.onnx"
+    recall = {}
+    for dust in ("dark", "light"):
+        args = ["--frames", root / "frames", "--labels", root / "labels", "--out-dir", tmp_path / dust]
+        args += ["--film-dust", f"fd={model}", "--dust", dust]
+        monkeypatch.setattr(sys, "argv", ["benchmark", *map(str, args)])
+        main()
+        recall[dust] = json.loads((tmp_path / dust / "benchmark.json").read_text())["fd"]["recall_dust"]
+    assert recall == {"dark": 1.0, "light": 0.0}

@@ -1,7 +1,7 @@
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 
-use fd_infer::{Detector, DetectorSpec, Dust, Ep, InputMapping, OutputKind};
+use fd_infer::{Detector, DetectorSpec, Dust, Ep, FILM_DUST};
 use fd_io::{ImageBuf, PixelData};
 use ort::test_util::test_env;
 
@@ -330,11 +330,11 @@ fn output_that_is_not_a_number_fails_the_detect() {
     assert!(err.to_string().contains("not a number"), "{err}");
 }
 
+/// The stand-in detector sees contrasts of 2.5 in the faint patches and 5 in the
+/// dust, so the filter sits between the two.
 const FILM_SPEC: DetectorSpec = DetectorSpec {
-    input: InputMapping::FilmTransmission { floor: 0.03 },
-    output: OutputKind::Probability,
-    threshold: 0.5,
     min_contrast: Some(4.0),
+    ..FILM_DUST
 };
 
 fn film_detector() -> Detector {

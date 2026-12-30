@@ -7,7 +7,7 @@ from pathlib import Path
 import imageio.v3 as iio
 import numpy as np
 
-from .detectors import OnnxDetector, classical_detect, implied_mask
+from .detectors import FilmDustDetector, OnnxDetector, classical_detect, implied_mask
 from .io import load_image
 from .metrics import KINDS, derived, score_masks
 
@@ -164,6 +164,11 @@ def main() -> None:
     ap.add_argument("--frames", required=True)
     ap.add_argument("--labels", required=True)
     ap.add_argument("--onnx", action="append", default=[], metavar="NAME=PATH")
+    ap.add_argument("--film-dust", action="append", default=[], metavar="NAME=PATH")
+    ap.add_argument(
+        "--dust", choices=["light", "dark"], default="light",
+        help="for --film-dust: light on inverted negatives, dark on slides and raw negatives",
+    )
     ap.add_argument("--competitor", action="append", default=[], metavar="NAME=AFTER_DIR")
     ap.add_argument(
         "--groups", metavar="JSON",
@@ -176,6 +181,9 @@ def main() -> None:
     for spec in args.onnx:
         name, path = spec.split("=", 1)
         detectors[name] = OnnxDetector(path)
+    for spec in args.film_dust:
+        name, path = spec.split("=", 1)
+        detectors[name] = FilmDustDetector(path, dust=args.dust)
     for spec in args.competitor:
         name, after_dir = spec.split("=", 1)
         detectors[name] = competitor_detector(args.frames, after_dir)

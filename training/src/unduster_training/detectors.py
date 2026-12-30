@@ -136,8 +136,8 @@ class OnnxDetector:
 
 
 class FilmDustDetector(OnnxDetector):
-    """film-dust and models with its contract. Mirrors fd-infer's
-    InputMapping::FilmTransmission with OutputKind::Probability."""
+    """film-dust and models with its contract. The defaults are fd-infer's
+    FILM_DUST; change both together."""
 
     def __init__(
         self,
@@ -145,7 +145,7 @@ class FilmDustDetector(OnnxDetector):
         dust: str,
         threshold: float = 0.5,
         floor: float = 0.03,
-        min_contrast: float | None = None,
+        min_contrast: float | None = 2.5,
     ):
         """dust: "light" on an inverted negative, "dark" on a slide or raw negative."""
         if dust not in ("light", "dark"):

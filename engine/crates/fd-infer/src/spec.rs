@@ -30,6 +30,16 @@ impl Default for DetectorSpec {
     }
 }
 
+/// film-dust v8, fed scans that are not linear, which is what this app opens.
+/// The numbers were tuned on public film pairs; training/README.md says how and
+/// what they give.
+pub const FILM_DUST: DetectorSpec = DetectorSpec {
+    input: InputMapping::FilmTransmission { floor: 0.03 },
+    output: OutputKind::Probability,
+    threshold: 0.5,
+    min_contrast: Some(2.5),
+};
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum InputMapping {
     /// The scan's own values from 0 to 1 (a byte divided by 255), whichever way

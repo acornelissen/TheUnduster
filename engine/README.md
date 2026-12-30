@@ -10,7 +10,8 @@ Rust workspace with the four core crates the desktop app is built on.
   and a byte-bounded LRU tile cache.
 - fd-infer: tiled ONNX detection. 512px tiles that overlap by 64px or
   more and fade into each other there, cut straight from the native pixels
-  one row of tiles at a time. This must match
+  one row of tiles at a time. A `DetectorSpec` says what a model expects
+  and returns; `FILM_DUST` is the one for film-dust. This must match
   training/src/unduster_training/detectors.py exactly; the parity test
   against committed fixtures is the proof.
 - fd-heal: defect components, tiered healing, and the bit-exactness

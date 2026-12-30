@@ -17,7 +17,7 @@ mod session;
 mod spec;
 mod tiles;
 pub use session::{environment, session_builder, Environment};
-pub use spec::{DetectorSpec, Dust, InputMapping, OutputKind};
+pub use spec::{DetectorSpec, Dust, InputMapping, OutputKind, FILM_DUST};
 
 pub const TILE: usize = 512;
 pub const OVERLAP: usize = 64;

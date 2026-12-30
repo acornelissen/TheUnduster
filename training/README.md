@@ -51,6 +51,10 @@ exported .onnx files.
            --competitor retouch4me=data/benchmark/retouch4me \
            --out-dir reports
 
+   To score film-dust, add `--film-dust film-dust=model.onnx` and say how the
+   dust stands out: `--dust light` for inverted negatives (the default), `--dust
+   dark` for slides and raw negatives. Keep the two in separate folders.
+
 The report scores each detector as follows:
 
 - `precision`: share of predicted blobs that lie at least 50% on labelled
@@ -86,6 +90,37 @@ never commit it, never train on it, never use it in CI.
   and every label is "dust". The frames are about 6 MP JPEGs, so this is tuning
   evidence for comparing detectors, not a release gate. The labelled roll
   below is the gate.
+
+### How film-dust v8 was set up
+
+`fd_infer::FILM_DUST` (floor 0.03, threshold 0.5, contrast 2.5) was tuned on
+2026-12-30 on seven pairs: Gold 200, Superia, two CineStill 800T, Provia, Velvia
+and Ektachrome, one each unless stated. Then it was run on eight others that
+played no part in tuning: CineStill 50D, Ektar, Portra 160 and 400, Ultramax,
+Provia, Velvia and Ektachrome. All 15 are 6 MP JPEGs. Averages per frame:
+
+| | recall | recall as healed | precision | unmatched per MP |
+|---|---|---|---|---|
+| tuning, v8 | 0.35 | 0.56 | 0.45 | 40 |
+| held out, v8 | 0.41 | 0.69 | 0.51 | 100 |
+| held out, v8 without the contrast filter | 0.41 | 0.69 | 0.50 | 108 |
+| held out, v7 | 0.41 | 0.69 | 0.50 | 97 |
+
+"As healed" grows the mask by 2 px first, as the app does. This is not the split
+the script above makes: three frames from its `heldout/` stocks were tuned on
+(`gold200_135_1`, `provia100_135_1`, `velvia50_half_1`), so leave those out of a
+held-out check of this setting.
+
+- The setting sits on a flat stretch, so do not read much into it. A floor of 0
+  tripled the unmatched marks. More contrast than 2.5 lost dust quickly.
+- The filter matters less than hoped: it hid 24% of the unmatched marks on the
+  tuning frames and 7% on the others.
+- v7 and v8 tie. v8 stays, because its marks spill less onto clean film.
+- **Scale is an open question.** Halving the 6 MP frames cost 25 points of recall
+  as healed. Enlarging them twofold gave almost four times the unmatched marks,
+  and halving those again undid the damage. But an enlarged frame is not a finer
+  scan, so the app detects at full size whatever the scan. Check this first on a
+  real scan above 5,400 dpi (35 mm above 40 MP).
 
 ## Release gate
 
