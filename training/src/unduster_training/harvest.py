@@ -86,7 +86,12 @@ def harvest(
         if sl is None:
             continue
         # only this component: neighbours inside the bounding box are harvested on their own
-        comp = ndi.binary_fill_holes(labels[sl] == i + 1)
+        comp = labels[sl] == i + 1
+        # fill the clear centre of a blob, but not the film inside a looped hair
+        # (a hole bigger than the defect around it) and never a neighbour
+        filled = ndi.binary_fill_holes(comp) & (comp | (labels[sl] == 0))
+        if filled.sum() <= 2 * comp.sum():
+            comp = filled
         area = int(comp.sum())
         if not (min_area <= area <= max_area):
             continue

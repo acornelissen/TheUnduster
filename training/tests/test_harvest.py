@@ -89,3 +89,26 @@ def test_neighbouring_speck_does_not_leak_into_scratch():
     # the speck's pixels carry no delta in the scratch's crop
     assert scratch.delta[scratch.mask].mean() < -0.2
     assert (scratch.delta[~scratch.mask] == 0).all()
+
+
+def _ring(radius):
+    yy, xx = np.ogrid[:300, :300]
+    return np.abs(np.hypot(yy - 150, xx - 150) - radius) < 1.5
+
+
+def test_looped_hair_is_not_filled():
+    scan = _flat_scan()
+    scan[_ring(30)] -= 0.3
+    scan[148:152, 148:152] -= 0.35  # speck on the clear film inside the loop
+    defects = harvest(np.clip(scan, 0, 1))
+    assert sorted(int(d.mask.sum()) for d in defects) == [16, int(_ring(30).sum())]
+
+
+def test_blob_with_a_clear_centre_is_filled():
+    scan = _flat_scan()
+    yy, xx = np.ogrid[:300, :300]
+    dist = np.hypot(yy - 150, xx - 150)
+    scan[(dist <= 12) & (dist > 3)] -= 0.3
+    defects = harvest(np.clip(scan, 0, 1))
+    assert len(defects) == 1
+    assert defects[0].mask.sum() == (dist <= 12).sum()

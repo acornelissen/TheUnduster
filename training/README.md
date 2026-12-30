@@ -15,6 +15,9 @@ exported .onnx files.
 
        uv run python -m unduster_training.harvest data/blank_scans data/library
 
+   Use an empty library folder each time: defects from an earlier harvest are
+   not removed and would be trained on too.
+
 2. Train both variants (clean images: any large, defect-free photo set;
    1000+ images recommended, mixed subjects):
 
