@@ -11,13 +11,16 @@ use moxcms::ColorProfile;
 use serde_json::Value;
 use tauri::{Listener, Manager};
 
+use crate::detect::Film;
 use crate::export_commands::{enqueue_exports, ExportEnqueueOutcome};
 use crate::heal_pipeline::HealInputs;
 use crate::images::{self, Images};
 use crate::jobs::{JobKind, JobQueue};
 use crate::masks::{self, Stroke};
 use crate::roll::{RollInfo, RollState};
-use crate::{activation, detect, job_worker, models, roll_commands, scan, DetectorLoadError};
+use crate::{
+    activation, detect, image_commands, job_worker, models, roll_commands, scan, DetectorLoadError,
+};
 
 const W: usize = 96;
 const H: usize = 64;
@@ -132,7 +135,21 @@ impl Session {
         }
     }
 
+    /// Opens the roll as inverted negatives, unless it is known already.
     fn open(&self) -> RollInfo {
+        let info = self.open_unasked();
+        if info.film.is_none() {
+            self.set_film(None, Film::Negative);
+        }
+        info
+    }
+
+    fn set_film(&self, index: Option<usize>, film: Film) {
+        let generation = self.app.state::<RollState>().generation();
+        roll_commands::set_film(self.app.state(), index, film, generation).unwrap();
+    }
+
+    fn open_unasked(&self) -> RollInfo {
         let dir = self.roll.path().display().to_string();
         roll_commands::open_roll(self.app.state(), self.app.state(), self.app.state(), dir).unwrap()
     }
@@ -393,6 +410,7 @@ fn a_roll_from_open_to_export_and_back() {
         let images = session.app.state::<Mutex<Images>>();
         let images = images.lock().unwrap();
         let inputs = HealInputs {
+            film: Some(Film::Negative),
             filter: images::MarkFilter {
                 threshold: 0.5,
                 min_area: 0,
@@ -737,4 +755,94 @@ fn an_old_approval_is_not_exported_unseen_even_with_nothing_to_heal() {
     assert_eq!(session.try_export(), (0, 0, vec![1]));
     session.approve(1);
     assert_eq!(session.export(), (1, 0));
+}
+
+#[test]
+fn nothing_is_looked_for_before_the_film_type_is_known() {
+    let session = Session::with_detector();
+    assert_eq!(session.open_unasked().film, None);
+    let (done, events) = session.scan();
+    assert!(events.is_empty(), "{events:?}");
+    assert_eq!(done["detector_problem"], Value::Null);
+    let thumbs = crate::roll::thumbs_dir(session.roll.path());
+    assert_eq!(std::fs::read_dir(thumbs).unwrap().count(), 2);
+
+    // Painting works all the same.
+    session.activate(0);
+    session.paint(0, &[dab([70.0, 50.0], false)]);
+    session.heal(0);
+    assert_eq!(session.healed_badges(), [true, false]);
+    session.enqueue(JobKind::Heal, 1);
+    let error = session.events.recv_timeout(Duration::from_secs(120));
+    let (name, error) = error.unwrap();
+    assert_eq!(name, "job-error");
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("film type"), "{message}");
+
+    session.set_film(None, Film::Negative);
+    let (_, events) = session.scan();
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(session.open_unasked().film, Some(Film::Negative));
+}
+
+/// Light and dark specks are different finds, even by one detector.
+#[test]
+fn another_film_type_starts_the_marks_over_for_the_frames_it_is_set_on() {
+    let session = Session::with_detector();
+    session.open();
+    session.scan();
+    let id = session.activate(0);
+    session.approve(0);
+    session.enqueue(JobKind::Detect, 0);
+    session.wait_for("job-done");
+
+    session.set_film(Some(0), Film::Slide);
+    scan::scan_roll(session.app.handle().clone(), session.app.state()).unwrap();
+    let (revised, _) = session.wait_for("roll-revised");
+    let frames = revised["frames"].as_array().unwrap();
+    assert_eq!(frames.len(), 1);
+    assert_eq!(
+        (&frames[0]["index"], &frames[0]["look_again"]),
+        (&0.into(), &true.into())
+    );
+    let images = session.app.state::<Mutex<Images>>();
+    assert!(images.lock().unwrap().probs_snapshot(id).is_none());
+    let (_, events) = session.wait_for("roll-done");
+    assert_eq!(events.len(), 1, "{events:?}");
+
+    // One type for the roll is one type for all of it.
+    session.set_film(None, Film::Slide);
+    let (_, events) = session.scan();
+    let counted: Vec<_> = events.iter().map(|(_, e)| &e["index"]).collect();
+    assert_eq!(counted, [&1], "frame 0 was looked at as a slide already");
+    let info = session.open_unasked();
+    assert_eq!(info.film, Some(Film::Slide));
+    assert!(info.frames.iter().all(|frame| frame.film.is_none()));
+}
+
+#[test]
+fn a_single_scan_forgets_what_was_found_as_another_film_type() {
+    let session = Session::with_detector();
+    let images = session.app.state::<Mutex<Images>>();
+    let path = session.roll.path().join("raw1.png");
+    let id = images.lock().unwrap().open(&path).unwrap().id;
+    let set_film = |film| {
+        let app = session.app.handle().clone();
+        image_commands::set_image_film(app, session.app.state(), id, film).unwrap();
+    };
+    set_film(Film::Negative);
+    {
+        let mut images = images.lock().unwrap();
+        let dims = images.level_dims(id).unwrap();
+        let probs = vec![200; W * H];
+        let pyramid = images::build_prob_pyramid_u8(&probs, &dims);
+        let detector = session.app.state::<detect::DetectorState>();
+        let key = detector.key(images.film(id)).unwrap();
+        assert!(images.set_probs_built(id, probs, pyramid, key));
+    }
+    let detected = || images.lock().unwrap().probs_snapshot(id).is_some();
+    set_film(Film::Negative);
+    assert!(detected(), "nothing changed");
+    set_film(Film::Slide);
+    assert!(!detected());
 }

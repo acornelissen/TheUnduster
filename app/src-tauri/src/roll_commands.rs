@@ -5,6 +5,7 @@ use std::sync::Mutex;
 
 use tauri::State;
 
+use crate::detect::Film;
 use crate::heal_pipeline::{CachePaths, HealInputs, Models};
 use crate::image_commands::compute_components;
 use crate::images::{Images, MarkFilter};
@@ -34,8 +35,7 @@ pub(crate) fn heal_cached<R: tauri::Runtime>(
     roll: State<'_, roll::RollState>,
     index: usize,
 ) -> Result<bool, String> {
-    let (path, file_name, filter, strokes) = roll.export_frame_meta(index)?;
-    let inputs = HealInputs { filter, strokes };
+    let (path, file_name, inputs) = roll.export_frame_meta(index)?;
     Ok(path
         .parent()
         .is_some_and(|dir| is_heal_cached(&models(&app), dir, &file_name, &inputs)))
@@ -76,9 +76,7 @@ pub(crate) async fn healed_cached_all<R: tauri::Runtime>(
     tauri::async_runtime::spawn_blocking(move || {
         frames
             .into_iter()
-            .map(|(file_name, filter, strokes)| {
-                is_heal_cached(&models, &dir, &file_name, &HealInputs { filter, strokes })
-            })
+            .map(|(file_name, inputs)| is_heal_cached(&models, &dir, &file_name, &inputs))
             .collect()
     })
     .await
@@ -225,6 +223,18 @@ pub(crate) async fn set_frame_threshold(
     } else {
         Ok(None)
     }
+}
+
+/// Sets what kind of film the roll is, or with `index` one frame of it. What
+/// that changes takes effect with the next `scan_roll`.
+#[tauri::command]
+pub(crate) fn set_film(
+    roll: State<'_, roll::RollState>,
+    index: Option<usize>,
+    film: Film,
+    generation: u64,
+) -> Result<(), String> {
+    roll.set_film(generation, index, film)
 }
 
 #[tauri::command]

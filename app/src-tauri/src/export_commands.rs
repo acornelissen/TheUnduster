@@ -46,7 +46,7 @@ pub(crate) async fn export_frame(
         threshold,
         min_area,
     };
-    let healed = run_heal(&app, id, HealInputs { filter, strokes }).await?;
+    let healed = run_heal(&app, id, filter, strokes).await?;
     let rehealed = healed.origin != Origin::Registry;
     let report = tauri::async_runtime::spawn_blocking(move || {
         let (original, healed, mask) = &healed.parts;
@@ -153,10 +153,7 @@ pub(crate) fn enqueue_exports<R: tauri::Runtime>(
         let current = export_provenance_hex(
             &models,
             &roll_dir.join(&candidate.file_name),
-            &HealInputs {
-                filter: candidate.filter,
-                strokes: candidate.strokes.clone(),
-            },
+            &candidate.inputs,
         );
         should_skip_export(
             force,

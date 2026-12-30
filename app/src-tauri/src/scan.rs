@@ -97,7 +97,8 @@ fn adopt_detector<R: tauri::Runtime>(
     Ok(())
 }
 
-/// Scans what the loaded detector has not seen yet. Called again it starts
+/// Scans what the loaded detector has not seen yet; frames of an unknown film
+/// type only get their thumbnails. Called again it starts
 /// over with whatever changed, and a scan that is running makes way.
 ///
 /// Off the main thread because `models` may wait right after launch.
@@ -268,7 +269,7 @@ async fn scan_once<R: tauri::Runtime>(app: &tauri::AppHandle<R>, plan: &roll::Sc
             break;
         }
         let (index, file_name) = (frame.index, &frame.file_name);
-        if undecodable.contains(&index) {
+        if undecodable.contains(&index) || frame.film.is_none() {
             continue;
         }
         #[cfg(debug_assertions)]
@@ -279,11 +280,11 @@ async fn scan_once<R: tauri::Runtime>(app: &tauri::AppHandle<R>, plan: &roll::Sc
         let models = models.clone();
         let path = plan.dir.join(file_name);
         let cache_path = roll::probs_cache_path(&plan.dir, file_name);
-        let epoch = plan.epoch;
+        let (film, epoch) = (frame.film, plan.epoch);
         let app_for_task = app.clone();
         let outcome = tauri::async_runtime::spawn_blocking(move || {
             let frame = SourceFrame::decode(&path)?;
-            let (probs, key) = detect_probs(&models, &frame, Some(&cache_path), &mut |_| {
+            let (probs, key) = detect_probs(&models, &frame, film, Some(&cache_path), &mut |_| {
                 // The next scan waits for the detector; stop at the next tile.
                 if is_replaced(&app_for_task, generation, epoch) {
                     return ControlFlow::Break(());
@@ -355,7 +356,7 @@ async fn scan_once<R: tauri::Runtime>(app: &tauri::AppHandle<R>, plan: &roll::Sc
 mod tests {
     use super::*;
     use crate::cache;
-    use crate::detect::{self, DUST};
+    use crate::detect::{self, Film};
 
     fn fixture_detector() -> std::path::PathBuf {
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -377,8 +378,9 @@ mod tests {
         state.open(dir.path()).unwrap();
         let [old, new] = [7, 8].map(|n| DetectorId::numbered(n, 0.5));
         let generation = state.generation();
+        state.set_film(generation, None, Film::Negative).unwrap();
         let count = |detector: &DetectorId| {
-            let key = detector.key(DUST);
+            let key = detector.key(Film::Negative);
             let from = roll::CountSource::new(&key, cache::source_stamp(&source).unwrap());
             state
                 .record_scan_result(generation, 0, Some(2), Some(vec![]), Some(from))
@@ -387,7 +389,15 @@ mod tests {
         let cache_path = roll::probs_cache_path(dir.path(), "a.png");
         let write_probs = |detector: &DetectorId| {
             let stamp = cache::source_stamp(&source).unwrap();
-            cache::write_probs(&cache_path, &[128u8], 1, 1, &detector.key(DUST), &stamp).unwrap();
+            cache::write_probs(
+                &cache_path,
+                &[128u8],
+                1,
+                1,
+                &detector.key(Film::Negative),
+                &stamp,
+            )
+            .unwrap();
         };
         count(&old);
         // Frame 0 is counted but has no probs cache file: it backfills, so

@@ -5,6 +5,7 @@ use std::sync::Mutex;
 
 use tauri::{Emitter, Manager, State};
 
+use crate::detect::Film;
 use crate::heal_pipeline::{
     detect_probs, ensure_healed, CachePaths, HealInputs, Healed, Origin, SourceFrame, Step,
 };
@@ -104,6 +105,7 @@ async fn run_detect(
             stage: "detecting",
         },
     );
+    let film = film_of(app, id)?;
     let cache_path = roll
         .frame_for_image(id)?
         .map(|(roll_dir, file_name)| roll::probs_cache_path(&roll_dir, &file_name));
@@ -112,18 +114,22 @@ async fn run_detect(
     let (probs, key, pyramid) = tauri::async_runtime::spawn_blocking(move || {
         // Progress narrates tile by tile, mirroring run_heal's per-defect
         // heal-progress emit.
-        let (probs, key) = detect_probs(&models, &frame, cache_path.as_deref(), &mut |step| {
-            if let Step::Detected { done, total } = step {
-                let _ =
-                    app_for_progress.emit("detect-progress", DetectProgress { id, done, total });
-            }
-            std::ops::ControlFlow::Continue(())
-        })?;
+        let (probs, key) =
+            detect_probs(&models, &frame, film, cache_path.as_deref(), &mut |step| {
+                if let Step::Detected { done, total } = step {
+                    let _ = app_for_progress
+                        .emit("detect-progress", DetectProgress { id, done, total });
+                }
+                std::ops::ControlFlow::Continue(())
+            })?;
         let pyramid = build_prob_pyramid_u8(&probs, &level_dims);
         Ok::<_, String>((probs, key, pyramid))
     })
     .await
     .map_err(|e| e.to_string())??;
+    if film_of(app, id)? != film {
+        return Err("the film type changed meanwhile; detect it again".to_string());
+    }
     {
         let mut images = images.lock().map_err(|e| e.to_string())?;
         if !images.set_probs_built(id, probs, pyramid, key) {
@@ -192,6 +198,39 @@ pub(crate) struct HealSummary {
     restored: bool,
 }
 
+/// The kind of film image `id` was scanned from, once the operator said so.
+fn film_of(app: &tauri::AppHandle, id: u64) -> Result<Option<Film>, String> {
+    if let Some(film) = app.state::<roll::RollState>().film_for_image(id)? {
+        return Ok(Some(film));
+    }
+    let images = app.state::<Mutex<Images>>();
+    let images = images.lock().map_err(|e| e.to_string())?;
+    Ok(images.film(id))
+}
+
+/// Sets the film type of a scan opened by itself. What was found on it as
+/// another type is let go of; the caller detects again.
+///
+/// Off the main thread because `models` may wait right after launch.
+#[tauri::command(async)]
+pub(crate) fn set_image_film<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    images: State<'_, Mutex<Images>>,
+    id: u64,
+    film: Film,
+) -> Result<(), String> {
+    let key = models(&app).detector.key(Some(film));
+    {
+        let mut images = images.lock().map_err(|e| e.to_string())?;
+        if !images.set_film(id, film) {
+            return Err(format!("no image {id}"));
+        }
+        images.forget_other_probs(id, &key.unwrap_or_default());
+    }
+    emit_tiles_revised(&app, id);
+    Ok(())
+}
+
 /// Runs the fallible body of `heal_frame`. Split out so `heal_frame` can
 /// guarantee a terminal "ready" emit on every exit path, mirroring
 /// `run_detect`/`detect`. Returns the healed pixels themselves, so
@@ -199,8 +238,14 @@ pub(crate) struct HealSummary {
 pub(crate) async fn run_heal(
     app: &tauri::AppHandle,
     id: u64,
-    inputs: HealInputs,
+    filter: MarkFilter,
+    strokes: Vec<masks::Stroke>,
 ) -> Result<Healed, String> {
+    let inputs = HealInputs {
+        film: film_of(app, id)?,
+        filter,
+        strokes,
+    };
     // `None` when the frame doesn't map to a roll (single-image mode): the
     // caches are roll-only.
     let cache = app
@@ -276,7 +321,7 @@ pub(crate) async fn heal_frame(
         threshold,
         min_area,
     };
-    let result = run_heal(&app, id, HealInputs { filter, strokes }).await;
+    let result = run_heal(&app, id, filter, strokes).await;
     let _ = app.emit("app-progress", Progress { id, stage: "ready" });
     result.map(|healed| HealSummary {
         id,

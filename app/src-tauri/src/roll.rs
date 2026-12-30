@@ -10,7 +10,8 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::cache::SourceStamp;
-use crate::detect::{DetectorId, DUST};
+use crate::detect::{DetectorId, Film};
+use crate::heal_pipeline::HealInputs;
 use crate::images::MarkFilter;
 
 /// Roll-relative sidecar and thumbnail directory, e.g. `<roll_dir>/.unduster/`.
@@ -48,6 +49,9 @@ pub struct Frame {
     /// an export asks first; see `hold_unless_seen`.
     #[serde(default)]
     pub look_again: bool,
+    /// Set only where it differs from the roll's.
+    #[serde(default)]
+    pub film: Option<Film>,
     #[serde(default)]
     pub strokes: Vec<crate::masks::Stroke>,
     #[serde(default)]
@@ -133,6 +137,7 @@ impl Frame {
             counted_from: None,
             detection: None,
             look_again: false,
+            film: None,
             strokes: Vec::new(),
             redo_strokes: Vec::new(),
             export_provenance: None,
@@ -148,12 +153,16 @@ impl Frame {
 #[derive(Serialize, Deserialize)]
 struct SidecarEnvelope {
     version: u32,
+    #[serde(default)]
+    film: Option<Film>,
     frames: Vec<Frame>,
 }
 
 #[derive(Debug)]
 pub struct Roll {
     pub dir: PathBuf,
+    /// None until the operator said so; see `Film`.
+    pub film: Option<Film>,
     pub frames: Vec<Frame>,
     /// What went wrong reading the remembered state, for the operator.
     notice: Option<String>,
@@ -285,7 +294,7 @@ fn ensure_no_linked_dirs(dir: &Path) -> Result<(), String> {
 /// What a sidecar file holds.
 enum Sidecar {
     Missing,
-    Frames(Vec<Frame>),
+    Read(SidecarEnvelope),
     Damaged,
 }
 
@@ -317,7 +326,7 @@ fn read_sidecar(path: &Path) -> Result<Sidecar, String> {
         }
     }
     match serde_json::from_slice::<SidecarEnvelope>(&bytes) {
-        Ok(envelope) if envelope.version == CURRENT_VERSION => Ok(Sidecar::Frames(envelope.frames)),
+        Ok(envelope) if envelope.version == CURRENT_VERSION => Ok(Sidecar::Read(envelope)),
         _ => Ok(Sidecar::Damaged),
     }
 }
@@ -340,15 +349,15 @@ fn set_aside(path: &Path) {
     let _ = std::fs::rename(path, target);
 }
 
-/// Loads the remembered frames, and a notice for the operator when some of
-/// them were lost. `roll.json.bak` steps in when `roll.json` is missing or
+/// Loads what is remembered of a roll, and a notice for the operator when some
+/// of it was lost. `roll.json.bak` steps in when `roll.json` is missing or
 /// damaged; missing is what a crash between a save's renames leaves behind,
 /// and costs nothing worth reporting.
-fn load_sidecar(dir: &Path) -> Result<(Vec<Frame>, Option<String>), String> {
+fn load_sidecar(dir: &Path) -> Result<(SidecarEnvelope, Option<String>), String> {
     let path = sidecar_path(dir);
     let main = read_sidecar(&path)?;
-    if let Sidecar::Frames(frames) = main {
-        return Ok((frames, None));
+    if let Sidecar::Read(envelope) = main {
+        return Ok((envelope, None));
     }
     // Both are read before either is moved: a backup from a newer app stops
     // the open with everything still in place.
@@ -358,22 +367,27 @@ fn load_sidecar(dir: &Path) -> Result<(Vec<Frame>, Option<String>), String> {
     if damaged {
         set_aside(&path);
     }
+    let fresh = SidecarEnvelope {
+        version: CURRENT_VERSION,
+        film: None,
+        frames: Vec::new(),
+    };
     match backup {
-        Sidecar::Frames(frames) => Ok((
-            frames,
+        Sidecar::Read(envelope) => Ok((
+            envelope,
             damaged.then(|| {
                 "This roll's saved decisions were damaged, so the backup was used. The last \
                  change may be missing. The damaged file is kept in .unduster."
                     .to_string()
             }),
         )),
-        Sidecar::Missing if !damaged => Ok((Vec::new(), None)), // a roll never opened before
+        Sidecar::Missing if !damaged => Ok((fresh, None)), // a roll never opened before
         Sidecar::Missing | Sidecar::Damaged => {
             if matches!(backup, Sidecar::Damaged) {
                 set_aside(&bak);
             }
             Ok((
-                Vec::new(),
+                fresh,
                 Some(
                     "This roll's saved decisions were damaged and there was no usable backup, so \
                      every frame starts fresh. The damaged file is kept in .unduster."
@@ -408,7 +422,7 @@ impl Roll {
         ensure_no_linked_dirs(dir)?;
         let on_disk = list_image_files(dir)?;
         let (remembered, mut notice) = load_sidecar(dir)?;
-        let mut frames = merge(on_disk, remembered);
+        let mut frames = merge(on_disk, remembered.frames);
 
         // Validate strokes at frame materialization: invalid lists are replaced
         // with empty vectors. Strokes and redo_strokes are validated independently.
@@ -451,6 +465,7 @@ impl Roll {
 
         Ok(Roll {
             dir: dir.to_path_buf(),
+            film: remembered.film,
             frames,
             notice,
         })
@@ -462,6 +477,7 @@ impl Roll {
     fn serialize_sidecar(&self) -> Result<Vec<u8>, String> {
         let envelope = SidecarEnvelope {
             version: CURRENT_VERSION,
+            film: self.film,
             frames: self.frames.clone(),
         };
         serde_json::to_vec_pretty(&envelope).map_err(|e| e.to_string())
@@ -510,22 +526,19 @@ pub struct PendingSave {
     seq: u64,
 }
 
-/// `(file_name, filter, strokes)` -- the subset of a frame's fields the
-/// healed-cache batch probe needs, returned by `RollState::frames_meta_snapshot`.
-/// Named to keep that function's signature clippy-clean (`type_complexity`).
-pub type FrameMeta = (String, MarkFilter, Vec<crate::masks::Stroke>);
+/// `(file_name, inputs)` -- the subset of a frame's fields the healed-cache
+/// batch probe needs, returned by `RollState::frames_meta_snapshot`.
+pub type FrameMeta = (String, HealInputs);
 
 /// One approved frame's export-decision inputs, returned by
 /// `RollState::approved_export_snapshot`: everything `enqueue_exports`
-/// needs to compute the frame's current heal provenance (threshold,
-/// strokes, file name for the stamp) and compare it against what the last
+/// needs to compute the frame's current heal provenance (inputs, file name for the stamp) and compare it against what the last
 /// successful export recorded (exported + export_provenance).
 #[derive(Clone, Debug)]
 pub struct ExportCandidate {
     pub index: usize,
     pub file_name: String,
-    pub filter: MarkFilter,
-    pub strokes: Vec<crate::masks::Stroke>,
+    pub inputs: HealInputs,
     pub exported: bool,
     pub export_provenance: Option<String>,
     pub export_stamp: Option<SourceStamp>,
@@ -544,6 +557,8 @@ pub struct ScanPlan {
 pub struct ScanFrame {
     pub index: usize,
     pub file_name: String,
+    /// None: nothing to look for yet, but its thumbnail is due.
+    pub film: Option<Film>,
     /// The file is not the one last counted, so its thumbnail is out of date
     /// as well.
     pub replaced: bool,
@@ -564,6 +579,8 @@ pub struct FrameInfo {
     pub threshold: f32,
     pub min_area: u32,
     pub approved: bool,
+    /// See `Frame::film`.
+    pub film: Option<Film>,
     /// See `Frame::look_again`.
     pub look_again: bool,
     pub exported: bool,
@@ -633,6 +650,7 @@ impl Frame {
             threshold: self.threshold,
             min_area: self.min_area,
             approved: self.approved,
+            film: self.film,
             look_again: self.look_again,
             exported: self.exported,
             defect_count: self.defect_count,
@@ -646,6 +664,7 @@ impl Frame {
 #[derive(Serialize, Clone, Debug)]
 pub struct RollInfo {
     pub dir: String,
+    pub film: Option<Film>,
     pub frames: Vec<FrameInfo>,
     /// The `RollState` generation this roll was opened under. `Roll::info`
     /// cannot populate this itself -- generation is `RollState` bookkeeping,
@@ -659,12 +678,21 @@ pub struct RollInfo {
 }
 
 impl Roll {
+    fn heal_inputs(&self, frame: &Frame) -> HealInputs {
+        HealInputs {
+            film: frame.film.or(self.film),
+            filter: frame.filter(),
+            strokes: frame.strokes.clone(),
+        }
+    }
+
     /// `generation` is 0 here; `Roll` has no notion of `RollState`
     /// generation. `RollState::open` overwrites it with the post-bump value
     /// before returning -- see `RollInfo::generation`'s doc comment.
     pub fn info(&self) -> RollInfo {
         RollInfo {
             dir: self.dir.display().to_string(),
+            film: self.film,
             frames: self
                 .frames
                 .iter()
@@ -992,16 +1020,12 @@ impl RollState {
         Ok(roll.dir.join(&frame.file_name))
     }
 
-    /// Path, file name, stored mark filter, and strokes for a frame, read under
-    /// a single lock acquisition: the transient export pipeline needs all four
-    /// together (path to decode, file name to name the destination file,
-    /// filter to build the mask, strokes to apply), and reading them
-    /// separately would risk observing an inconsistent frame across two lock
-    /// windows.
-    pub fn export_frame_meta(
-        &self,
-        index: usize,
-    ) -> Result<(PathBuf, String, MarkFilter, Vec<crate::masks::Stroke>), String> {
+    /// Path, file name and heal inputs of a frame, read under a single lock
+    /// acquisition: the transient export pipeline needs all of them together
+    /// (path to decode, file name to name the destination file, inputs to
+    /// build the mask), and reading them separately would risk observing an
+    /// inconsistent frame across two lock windows.
+    pub fn export_frame_meta(&self, index: usize) -> Result<(PathBuf, String, HealInputs), String> {
         let guard = self.roll.lock().map_err(|e| e.to_string())?;
         let roll = guard.as_ref().ok_or("no roll open")?;
         let frame = roll
@@ -1011,8 +1035,7 @@ impl RollState {
         Ok((
             roll.dir.join(&frame.file_name),
             frame.file_name.clone(),
-            frame.filter(),
-            frame.strokes.clone(),
+            roll.heal_inputs(frame),
         ))
     }
 
@@ -1135,8 +1158,47 @@ impl RollState {
         self.commit_sidecar(pending)
     }
 
-    /// Hands the open roll over to `detector` (see `Frame::adopt`). Returns the
-    /// roll's generation and the frames that changed. What is in the registry
+    /// Sets the film type of the roll, or with `index` of one frame that is
+    /// not like the others. The roll's goes for every frame, also for those.
+    pub fn set_film(
+        &self,
+        generation: u64,
+        index: Option<usize>,
+        film: Film,
+    ) -> Result<(), String> {
+        let mut guard = self.roll.lock().map_err(|e| e.to_string())?;
+        if self.generation() != generation {
+            return Ok(());
+        }
+        let roll = guard.as_mut().ok_or("no roll open")?;
+        if let Some(index) = index {
+            let frame = roll.frames.get_mut(index);
+            let frame = frame.ok_or_else(|| format!("no frame {index}"))?;
+            frame.film = (roll.film != Some(film)).then_some(film);
+        } else {
+            roll.film = Some(film);
+            for frame in &mut roll.frames {
+                frame.film = None;
+            }
+        }
+        let pending = self.snapshot_sidecar(roll)?;
+        drop(guard); // the disk write below must not hold the roll lock
+        self.commit_sidecar(pending)
+    }
+
+    /// The film type of the frame shown as image `id`; None as well when no
+    /// frame is.
+    pub fn film_for_image(&self, id: u64) -> Result<Option<Film>, String> {
+        let guard = self.roll.lock().map_err(|e| e.to_string())?;
+        let Some(roll) = guard.as_ref() else {
+            return Ok(None);
+        };
+        let frame = roll.frames.iter().find(|f| f.image_id == Some(id));
+        Ok(frame.and_then(|frame| frame.film.or(roll.film)))
+    }
+
+    /// Hands the open roll over to `detector` (see `Frame::adopt`), apart from
+    /// frames of an unknown film type. Returns the roll's generation and the frames that changed. What is in the registry
     /// has to follow, and the sidecar has to be saved with `commit_sidecar`.
     pub fn adopt_detector(
         &self,
@@ -1146,7 +1208,10 @@ impl RollState {
         let roll = guard.as_mut().ok_or("no roll open")?;
         let mut revised = Vec::new();
         for (index, frame) in roll.frames.iter_mut().enumerate() {
-            let key = detector.key(DUST);
+            let Some(film) = frame.film.or(roll.film) else {
+                continue;
+            };
+            let key = detector.key(film);
             if frame.adopt(&key, detector) {
                 revised.push(FrameRevision {
                     index,
@@ -1175,8 +1240,8 @@ impl RollState {
     /// The frames the roll scan has to visit, in order: those without a
     /// defect count, those counted by another detector or from another file
     /// than the ones here now, and those whose probabilities are not cached
-    /// (any more). With no detector there is nothing to compare against, and
-    /// old counts stand.
+    /// (any more). With no detector, or an unknown film type, there is nothing
+    /// to compare against, and old counts stand.
     pub fn scan_plan(&self, detector: Option<DetectorId>) -> Result<ScanPlan, String> {
         let epoch = self.scan_epoch.load(Ordering::SeqCst);
         let (dir, generation, frames) = {
@@ -1190,15 +1255,16 @@ impl RollState {
                     // can mean any number more.
                     let cap = crate::images::MAX_COMPONENTS;
                     let counted = f.defect_count.is_some_and(|count| count != cap);
-                    (f.file_name.clone(), counted, f.counted_from.clone())
+                    let film = f.film.or(roll.film);
+                    (f.file_name.clone(), film, counted, f.counted_from.clone())
                 })
                 .collect();
             (roll.dir.clone(), self.generation(), frames)
         }; // the file reads below must not hold the roll lock
         let mut to_scan = Vec::new();
-        for (index, (file_name, counted, counted_from)) in frames.into_iter().enumerate() {
+        for (index, (file_name, film, counted, counted_from)) in frames.into_iter().enumerate() {
             let stamp = crate::stamp_or_skip(&dir.join(&file_name));
-            let current = match (detector.map(|d| d.key(DUST)), stamp) {
+            let current = match (detector.zip(film).map(|(d, film)| d.key(film)), stamp) {
                 (None, _) => true,
                 (Some(_), None) => false,
                 (Some(key), Some(stamp)) => {
@@ -1211,6 +1277,7 @@ impl RollState {
                 to_scan.push(ScanFrame {
                     index,
                     file_name,
+                    film,
                     replaced: counted_from.is_some_and(|from| Some(from.stamp) != stamp),
                 });
             }
@@ -1243,8 +1310,7 @@ impl RollState {
             .map(|(index, f)| ExportCandidate {
                 index,
                 file_name: f.file_name.clone(),
-                filter: f.filter(),
-                strokes: f.strokes.clone(),
+                inputs: roll.heal_inputs(f),
                 exported: f.exported,
                 export_provenance: f.export_provenance.clone(),
                 export_stamp: f.export_stamp,
@@ -1284,7 +1350,7 @@ impl RollState {
             .collect())
     }
 
-    /// Every frame's `(file_name, filter, strokes)` plus the roll's own
+    /// Every frame's `(file_name, inputs)` plus the roll's own
     /// directory, read under one lock acquisition -- the healed-cache batch
     /// probe (`healed_cached_all`) needs exactly these fields for
     /// every frame to compute each one's heal provenance, and grabbing them
@@ -1298,7 +1364,7 @@ impl RollState {
         let frames = roll
             .frames
             .iter()
-            .map(|f| (f.file_name.clone(), f.filter(), f.strokes.clone()))
+            .map(|f| (f.file_name.clone(), roll.heal_inputs(f)))
             .collect();
         Ok((roll.dir.clone(), frames))
     }
@@ -1607,6 +1673,10 @@ mod state_tests {
         assert!(info.frames.iter().all(|f| !f.look_again));
 
         let detector = DetectorId::numbered(1, 0.4);
+        // Not before the film type is known.
+        let (generation, revised, _) = state.adopt_detector(&detector).unwrap();
+        assert!(revised.is_empty());
+        state.set_film(generation, None, Film::Negative).unwrap();
         let (_, revised, save) = state.adopt_detector(&detector).unwrap();
         state.commit_sidecar(save).unwrap();
         assert_eq!(revised.len(), 4);
@@ -1642,8 +1712,11 @@ mod state_tests {
         std::fs::write(dir.path().join("a.png"), b"x").unwrap();
         let state = RollState::default();
         state.open(dir.path()).unwrap();
+        state
+            .set_film(state.generation(), None, Film::Negative)
+            .unwrap();
         let [old, new] = [1, 2].map(|n| DetectorId::numbered(n, 0.5));
-        let (old_key, new_key) = (old.key(DUST), new.key(DUST));
+        let (old_key, new_key) = (old.key(Film::Negative), new.key(Film::Negative));
         // Detected before the first scan got to it.
         assert!(state.takes_detection(0, &old_key).unwrap());
         state.adopt_detector(&old).unwrap();
@@ -2033,7 +2106,7 @@ mod state_tests {
             .set_filter_and_components(state.generation(), 0, at(0.8), None, None)
             .is_err());
         let (_, frames) = state.frames_meta_snapshot().unwrap();
-        assert_eq!(frames[0].1, at(0.8));
+        assert_eq!(frames[0].1.filter, at(0.8));
     }
 
     #[test]
@@ -2075,11 +2148,16 @@ mod state_tests {
         let (returned_dir, frames) = state.frames_meta_snapshot().unwrap();
         assert_eq!(returned_dir, dir.path());
         assert_eq!(frames.len(), 2);
+        let inputs = |threshold, strokes| HealInputs {
+            film: None,
+            filter: at(threshold),
+            strokes,
+        };
         assert_eq!(
             frames[0],
-            ("a.png".to_string(), at(default_threshold()), vec![])
+            ("a.png".to_string(), inputs(default_threshold(), vec![]))
         );
-        assert_eq!(frames[1], ("b.png".to_string(), at(0.75), vec![stroke]));
+        assert_eq!(frames[1], ("b.png".to_string(), inputs(0.75, vec![stroke])));
     }
 
     #[test]
@@ -2422,7 +2500,7 @@ mod state_tests {
         state
             .set_strokes(generation, 0, 1, list(1), vec![])
             .unwrap();
-        assert_eq!(state.export_frame_meta(0).unwrap().3.len(), 2);
+        assert_eq!(state.export_frame_meta(0).unwrap().2.strokes.len(), 2);
         assert_eq!(Roll::open(dir.path()).unwrap().frames[0].strokes.len(), 2);
     }
 
@@ -2470,8 +2548,8 @@ mod state_tests {
         state
             .set_strokes(state.generation(), 0, 1, strokes.clone(), vec![])
             .unwrap();
-        let (_, _, _, meta_strokes) = state.export_frame_meta(0).unwrap();
-        assert_eq!(meta_strokes, strokes);
+        let (_, _, inputs) = state.export_frame_meta(0).unwrap();
+        assert_eq!(inputs.strokes, strokes);
     }
 
     #[test]

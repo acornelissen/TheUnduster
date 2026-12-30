@@ -4,6 +4,7 @@
 export type AppAction =
   | "detect"
   | "heal"
+  | "filmType"
   | "previousFrame"
   | "nextFrame"
   | "approve"
@@ -57,6 +58,7 @@ interface Shortcut {
  * share a text are one line in the panel. */
 export const SHORTCUTS: Shortcut[] = [
   { section: "Viewer", keys: ["d"], action: "detect", text: "Detect" },
+  { section: "Viewer", keys: ["f"], action: "filmType", text: "Film type" },
   { section: "Viewer", keys: ["h"], action: "heal", text: "Heal" },
   { section: "Viewer", keys: [" "], action: "toggleHealed", text: "Before and after healing" },
   { section: "Viewer", keys: ["c"], action: "toggleWipe", text: "Compare with a divider" },
@@ -169,6 +171,7 @@ export function keepsKey(target: EventTarget | null, key: string): boolean {
   if (target.matches("input")) {
     const type = (target as HTMLInputElement).type;
     if (type === "range") return [...SCROLL_KEYS, "Home", "End"].includes(key);
+    if (type === "radio") return [...SCROLL_KEYS, " ", "Enter"].includes(key);
     if (type !== "checkbox") return true;
     return key === " ";
   }

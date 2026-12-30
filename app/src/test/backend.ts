@@ -29,6 +29,7 @@ export function frame(index: number, extra: object = {}) {
     min_area: 0,
     approved: false,
     look_again: false,
+    film: null,
     exported: false,
     defect_count: null,
     bboxes: null,
@@ -55,8 +56,13 @@ function defaults(): Record<string, Handler> {
   return {
     inpainter_status: () => "loaded",
     inpainter_load_error: () => null,
+    model_status: () => ({
+      assets: [],
+      detector: { name: "CoreML", summary: "", fallback_reason: null },
+    }),
     open_roll: ({ dir }) => ({
       dir,
+      film: "negative",
       frames: [frame(0), frame(1), frame(2)],
       generation: GENERATION,
       notice: null,

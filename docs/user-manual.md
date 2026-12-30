@@ -20,9 +20,22 @@ When nothing is open, the window shows an empty state with a hint to drop a scan
 
 If a scan can't be opened, whatever you had open stays on screen. If one frame of a roll can't be opened, the window shows the reason and a "Try again" button; you can move on to other frames as usual, and you can only approve a frame while you are looking at it.
 
+## Choosing the film type
+
+Dust on a negative turns light once the picture is inverted. On a slide, or on a negative that wasn't inverted, it stays dark. TheUnduster can't tell which you have, so it asks once when you open a roll or a single scan:
+
+- **Negative, inverted to a positive**: dust shows as light specks. This is what most scanning software gives you for negatives.
+- **Slide, or a negative as it was scanned**: dust shows as dark specks.
+
+Zoom in on a speck if you're not sure. The question waits below the picture; you can look around, go through the frames and paint before you answer. Your last answer is filled in, but nothing is looked for until you click "Look for dust". "Not now" puts the question away until you press Detect.
+
+The roll remembers its film type. To change it, click the "Film" button in the toolbar (or press `f`), then use the new type for the whole roll or for the frame you're on. Setting it for the roll also resets the frames you had set apart. The dust is looked for again; your brush strokes and approvals stay.
+
+If almost nothing turns up on a whole roll, TheUnduster says that the film type may be wrong and offers to change it. It never changes it by itself.
+
 ## Finding the dust
 
-Click "Detect" (or press `d`) to scan the current frame for defects. Once detection has run, red circles appear over anything it found, and a light red tint washes over the whole image.
+A roll is checked for dust in the background, frame by frame, once its film type is known. For a single scan, or to put a frame first, click "Detect" (or press `d`). Once detection has run, red circles appear over anything it found, and a light red tint washes over the whole image.
 
 The sensitivity slider controls how much gets flagged. Drag it and the circles and the defect count update live, without needing to press Detect again. While the app is recalculating after you move the slider, the circles dim briefly — that's normal, it means new results are on the way, not that anything is wrong.
 
@@ -54,7 +67,7 @@ The Paint, Erase, and Overlay buttons in the bottom-left corner of the image do 
 
 Your brush strokes are saved automatically as part of the frame's working state.
 
-When a new version of the dust detector takes over, a roll you open is checked again. Your brush strokes, your approvals and every slider you moved stay as they are; the old counts and circles go, and a sensitivity you never touched becomes the new detector's own.
+When you change the film type, or a new version of the dust detector takes over, the roll is checked again. Your brush strokes, your approvals and every slider you moved stay as they are; the old counts and circles go, and a sensitivity you never touched becomes the new detector's own.
 
 ## Healing
 
@@ -119,6 +132,7 @@ Press `?`, or click "Shortcuts" in the status bar, for this list inside the app.
 | Key | Action |
 | --- | --- |
 | `d` | Detect |
+| `f` | Film type |
 | `h` | Heal |
 | `space` | Before and after healing |
 | `c` | Compare with a divider |

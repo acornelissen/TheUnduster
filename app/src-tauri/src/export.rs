@@ -864,11 +864,14 @@ mod tests {
         ExportCandidate {
             index: 0,
             file_name: file_name.to_string(),
-            filter: crate::images::MarkFilter {
-                threshold: 0.5,
-                min_area: 0,
+            inputs: crate::heal_pipeline::HealInputs {
+                film: None,
+                filter: crate::images::MarkFilter {
+                    threshold: 0.5,
+                    min_area: 0,
+                },
+                strokes: Vec::new(),
             },
-            strokes: Vec::new(),
             exported: export_stamp.is_some(),
             export_provenance: None,
             export_stamp,

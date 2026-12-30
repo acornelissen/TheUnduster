@@ -422,7 +422,8 @@ pub(crate) async fn activate_frame<R: tauri::Runtime>(
             let app = app_for_restore.clone();
             let hit = tauri::async_runtime::spawn_blocking(move || {
                 // Waits for the detector right after launch.
-                let key = models(&app).detector.key()?;
+                let film = app.state::<roll::RollState>().film_for_image(id).ok()?;
+                let key = models(&app).detector.key(film)?;
                 let stamp = stamp_or_skip(&source_path)?;
                 cache::read_probs(&cache_path, width, height, &key, &stamp)
                     .map(|probs| (build_prob_pyramid_u8(&probs, &level_dims), probs, key))

@@ -8,6 +8,7 @@ import { listen } from "@tauri-apps/api/event";
 import type { StrokeData } from "./brush";
 import type { PathKind } from "./drop";
 import type { ExportOutcome } from "./export";
+import type { Film } from "./film";
 import type { InstalledModel, ModelReport } from "./model";
 import type { TileRevs } from "./tilerevs";
 import type { Level } from "./viewport";
@@ -55,6 +56,8 @@ export interface FrameInfo {
   /** Approved before the marks were found anew; still approved, but nothing
    * leaves before somebody looks. */
   look_again: boolean;
+  /** Set only on a frame that differs from its roll. */
+  film: Film | null;
   exported: boolean;
   defect_count: number | null;
   bboxes: Bbox[] | null;
@@ -67,6 +70,8 @@ export interface FrameInfo {
 
 export interface RollInfo {
   dir: string;
+  /** Null until the operator said so; nothing is looked for till then. */
+  film: Film | null;
   frames: FrameInfo[];
   /** Goes up with every roll opened or closed. Comes back on every roll and
    * job event, which is how one from a roll that is gone gets dropped. */
@@ -154,6 +159,8 @@ export const ipc = {
   openImage: (path: string) => invoke<ImageInfo>("open_image", { path }),
   closeImage: (id: number) => invoke<void>("close_image", { id }),
   detect: (id: number) => invoke<{ id: number; components_at_half: number }>("detect", { id }),
+  /** Of a scan opened by itself. Lets go of what was found as another type. */
+  setImageFilm: (id: number, film: Film) => invoke<void>("set_image_film", { id, film }),
   components: (id: number, filter: MarkFilter) =>
     invoke<MarkList>("components", { id, ...filter }),
   healFrame: (id: number, filter: MarkFilter, strokes: StrokeData[]) =>
@@ -170,6 +177,10 @@ export const ipc = {
   /** Null when the roll was replaced while the frame was opening. */
   activateFrame: (index: number, generation: number) =>
     invoke<ImageInfo | null>("activate_frame", { index, generation }),
+  /** For the whole roll when `index` is null. Applies with the next
+   * `scanRoll`. */
+  setFilm: (index: number | null, film: Film, generation: number) =>
+    invoke<void>("set_film", { index, film, generation }),
   /** Resolves to the new count, null when there was nothing to count. */
   setFrameThreshold: (index: number, filter: MarkFilter, generation: number) =>
     invoke<number | null>("set_frame_threshold", { index, ...filter, generation }),

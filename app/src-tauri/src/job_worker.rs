@@ -10,7 +10,7 @@ use crate::activation::{decode_and_insert, make_room};
 use crate::cache::SourceStamp;
 use crate::export_commands::hex;
 use crate::heal_pipeline::{
-    detect_probs, ensure_healed, CachePaths, HealInputs, Healed, Origin, SourceFrame, Step,
+    detect_probs, ensure_healed, CachePaths, Healed, Origin, SourceFrame, Step,
 };
 use crate::image_commands::{DetectProgress, HealProgress};
 use crate::images::{self, build_prob_pyramid_u8, Images};
@@ -203,8 +203,7 @@ async fn run_job<R: tauri::Runtime>(
     job: jobs::Job,
 ) -> Result<(), String> {
     let index = job.index;
-    let (path, file_name, filter, strokes) =
-        app.state::<roll::RollState>().export_frame_meta(index)?;
+    let (path, file_name, inputs) = app.state::<roll::RollState>().export_frame_meta(index)?;
     let image_id = app.state::<roll::RollState>().image_id(index)?;
     let _ = app.emit(
         "job-started",
@@ -214,7 +213,6 @@ async fn run_job<R: tauri::Runtime>(
             generation,
         },
     );
-    let inputs = HealInputs { filter, strokes };
     let roll_dir = path.parent().unwrap_or_else(|| std::path::Path::new(""));
     let cache_paths = CachePaths::of(roll_dir, &file_name);
 
@@ -233,7 +231,7 @@ async fn run_job<R: tauri::Runtime>(
                 let images = images_state.lock().map_err(|e| e.to_string())?;
                 if models
                     .detector
-                    .key()
+                    .key(inputs.film)
                     .is_some_and(|key| images.probs_from(id, &key).is_some())
                 {
                     return Ok(()); // resident and already detected: nothing to do
@@ -258,11 +256,16 @@ async fn run_job<R: tauri::Runtime>(
                     // A valid cache entry for the current detector replaces the
                     // (seconds-long) model run: a detect job means detection is
                     // wanted, not necessarily recomputed.
-                    let (probs, key) =
-                        detect_probs(&models, &frame, Some(&cache_path), &mut |step| {
+                    let (probs, key) = detect_probs(
+                        &models,
+                        &frame,
+                        inputs.film,
+                        Some(&cache_path),
+                        &mut |step| {
                             narrate(&app_for_progress, resident_id, step);
                             cancel_check(&app_for_progress)
-                        })?;
+                        },
+                    )?;
                     // Read after the detection; see scan_once.
                     let filter = app_for_progress
                         .state::<roll::RollState>()
@@ -326,8 +329,8 @@ async fn run_job<R: tauri::Runtime>(
                         .state::<roll::RollState>()
                         .takes_detection(index, &key)?
                     {
-                        return Err("the dust detector was replaced meanwhile; \
-                                    detect it again"
+                        return Err("the dust detector or the film type changed \
+                                    meanwhile; detect it again"
                             .to_string());
                     }
                     // A frame closed mid-job is benign for a background detect:
@@ -492,9 +495,9 @@ async fn run_job<R: tauri::Runtime>(
                 }
                 // A heal that changes nothing has nothing to look at, except
                 // that another detector found something here when the frame
-                // was approved. One without provenance (a drive that keeps no file times) can
-                // never be recorded as seen, so holding it would hold it
-                // forever.
+                // was approved. One without provenance (a drive that keeps no
+                // file times) can never be recorded as seen, so holding it
+                // would hold it forever.
                 let changes_something = healed.parts.2.iter().any(|&healed| healed);
                 let roll = app.state::<roll::RollState>();
                 let worth_a_look = changes_something || roll.look_again(index)?;

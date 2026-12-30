@@ -196,6 +196,7 @@ describe("removing marks", () => {
     backend.on("components", () => Promise.reject("no detection"));
     backend.on("open_roll", ({ dir }) => ({
       dir,
+      film: "negative",
       frames: [frame(0, { defect_count: 3, bboxes: MARKS.map((m) => m.bbox) })],
       generation: GENERATION,
       notice: null,

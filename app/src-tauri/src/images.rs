@@ -5,6 +5,8 @@ use std::sync::Arc;
 use fd_tiles::{Pyramid, TILE_SIZE};
 use serde::Serialize;
 
+use crate::detect::Film;
+
 /// Which detected pixels count as marks, on screen and for healing alike.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MarkFilter {
@@ -187,6 +189,8 @@ struct Entry {
     /// relaunch (TheUnduster-02y). None when the stat failed at decode time
     /// -- callers then skip the cache interaction, per stamp_or_skip's rule.
     stamp: Option<crate::cache::SourceStamp>,
+    /// Of a scan opened by itself. The roll knows it for its frames.
+    film: Option<Film>,
     /// The scan these pixels were decoded from, which an export of this
     /// entry must never write over.
     source: PathBuf,
@@ -312,6 +316,7 @@ impl Images {
                 healed: None,
                 revs: TileRevs::default(),
                 stamp: prepared.stamp,
+                film: None,
                 source: prepared.source,
             },
         );
@@ -465,6 +470,19 @@ impl Images {
         let entry = self.entries.get(&id)?;
         let (probs, _) = entry.probs.as_ref()?;
         Some(threshold_mask_from_probs(probs, threshold))
+    }
+
+    pub fn film(&self, id: u64) -> Option<Film> {
+        self.entries.get(&id)?.film
+    }
+
+    /// False if `id` is not open.
+    pub fn set_film(&mut self, id: u64, film: Film) -> bool {
+        let Some(entry) = self.entries.get_mut(&id) else {
+            return false;
+        };
+        entry.film = Some(film);
+        true
     }
 
     pub fn tile_revs(&self, id: u64) -> Option<TileRevs> {

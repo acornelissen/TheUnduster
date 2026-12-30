@@ -11,6 +11,7 @@ beforeEach(() => {
   backend = startBackend();
   backend.on("open_roll", ({ dir }) => ({
     dir,
+    film: "negative",
     frames: [0, 1, 2].map((index) => frame(index, { approved: true })),
     generation: GENERATION,
     notice: null,

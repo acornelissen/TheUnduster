@@ -12,6 +12,7 @@ beforeEach(() => {
   backend.on("components", () => ({ total: 9, marks: [] }));
   backend.on("open_roll", ({ dir }) => ({
     dir,
+    film: "negative",
     frames: [0, 1].map((index) => frame(index, { approved: true, defect_count: 9 })),
     generation: GENERATION,
     notice: null,

@@ -11,6 +11,8 @@
   import LogPanel from "./lib/LogPanel.svelte";
   import QueuePanel from "./lib/QueuePanel.svelte";
   import ReviewPanel from "./lib/ReviewPanel.svelte";
+  import FilmPanel from "./lib/FilmPanel.svelte";
+  import FilmHint from "./lib/FilmHint.svelte";
   import ShortcutsPanel from "./lib/ShortcutsPanel.svelte";
   import { composeQueueEntries, type QueueEntry, type QueueProgress } from "./lib/queue";
   import {
@@ -24,6 +26,7 @@
   import { isHealStale, type HealCapture } from "./lib/heal";
   import { enqueueExport, healedFileName } from "./lib/export";
   import { describeHeld, type HeldFrames } from "./lib/review";
+  import { FILMS, foundAlmostNothing, rememberFilm, type Film } from "./lib/film";
   import { routeDrop, type PathKind } from "./lib/drop";
   import {
     ipc,
@@ -42,6 +45,7 @@
     installedReported,
     HEALING_MODEL,
     modelStatusOf,
+    type ModelReport,
     type ModelState,
   } from "./lib/model";
   import { keepFocus } from "./lib/focus";
@@ -259,6 +263,20 @@
   let model: ModelState = $state({ installed: "loaded", download: null });
   const modelStatus = $derived(modelStatusOf(model));
 
+  let models: ModelReport | null = $state(null);
+
+  async function refreshModels() {
+    try {
+      models = await ipc.modelStatus();
+    } catch (e) {
+      pushError(String(e));
+    }
+  }
+
+  $effect(() => {
+    void refreshModels();
+  });
+
   async function refreshInstalledModel() {
     try {
       const installed = await ipc.inpainterStatus();
@@ -349,6 +367,91 @@
   // at it: not while it opens, and not when it could not be opened.
   const frameOnScreen = $derived(info !== null && !activating && displayedIndex === currentIndex);
 
+  // The film type of a scan opened by itself; a roll carries its own.
+  let scanFilm: Film | null = $state(null);
+  const film = $derived.by(() => {
+    const r = roll;
+    return r ? (r.frames[currentIndex].film ?? r.film) : scanFilm;
+  });
+  // Asked for with the button or the key, to change it.
+  let filmOpen = $state(false);
+  // "Not now", for this roll or scan.
+  let filmDismissed = $state(false);
+  // Without a detector there is nothing to look for either way.
+  const canDetect = $derived.by(() => models?.detector != null);
+  const filmShown = $derived(
+    (roll !== null || info !== null) &&
+      canDetect &&
+      (filmOpen || (film === null && !filmDismissed)),
+  );
+  let filmPanel: FilmPanel | undefined = $state();
+  // Frames counted since the scan began, and whether the roll's type has been
+  // questioned already: one that was changed, or confirmed, is left alone.
+  let countedInScan = 0;
+  let filmSettled = false;
+  let filmHint = $state(false);
+
+  async function openFilmPanel() {
+    if ((!roll && !info) || !canDetect) return;
+    filmOpen = true;
+    await tick();
+    filmPanel?.focus();
+  }
+
+  function closeFilmPanel() {
+    filmOpen = false;
+    filmDismissed = true;
+  }
+
+  async function chooseFilm(chosen: Film, onlyFrame: boolean) {
+    rememberFilm(chosen);
+    const changed = film !== null;
+    filmOpen = false;
+    filmHint = false;
+    if (roll) {
+      const { frames, generation } = roll;
+      const index = onlyFrame ? currentIndex : null;
+      // A sensitivity on its way must not arrive after the frames start over.
+      await decisionsSent();
+      if (generation !== rollGeneration) return;
+      if (index === null) {
+        filmSettled ||= changed;
+        roll.film = chosen;
+        for (const frame of frames) frame.film = null;
+      } else {
+        frames[index].film = chosen === roll.film ? null : chosen;
+      }
+      await saveDecision(ipc.setFilm(index, chosen, generation));
+      if (generation === rollGeneration) await scanRoll();
+      return;
+    }
+    if (!info || isDetecting || isHealing || chosen === film) return;
+    const { id } = info;
+    try {
+      await ipc.setImageFilm(id, chosen);
+    } catch (e) {
+      pushError(String(e));
+      return;
+    }
+    if (info?.id !== id) return;
+    scanFilm = chosen;
+    detected = false;
+    liveDefectCount = null;
+    const heal = healInputs[`single:${id}`];
+    if (heal) heal.outdated = true;
+    await requestDetect();
+  }
+
+  async function scanRoll() {
+    scanDone = false;
+    countedInScan = 0;
+    try {
+      await ipc.scanRoll();
+    } catch (e) {
+      pushError(String(e));
+    }
+  }
+
   $effect(() => {
     return onEvent("app-progress", (e) => {
       // "detecting" must NOT gate the loader: the Viewer stays mounted and
@@ -378,6 +481,10 @@
       if (e.bboxes) {
         frame.bboxes = e.bboxes;
       }
+      countedInScan++;
+      // The frame on screen gets marks that follow the sliders without a
+      // press on Detect; the scan has cached them.
+      if (e.index === displayedIndex && frameOnScreen) void requestDetect();
     });
   });
 
@@ -449,6 +556,10 @@
       if (e.generation !== rollGeneration) return; // the replaced roll's scan
       scanDone = true;
       reportScanFailures();
+      if (roll && roll.film !== null && !filmSettled && countedInScan >= roll.frames.length) {
+        const counts = roll.frames.flatMap((f) => f.defect_count ?? []);
+        filmHint = foundAlmostNothing(counts);
+      }
       if (e.detector_problem) pushError(e.detector_problem);
       // Queue-idle re-probe: catches any heal caches that came to exist
       // (e.g. from a previous session, or an operator-triggered heal that
@@ -933,6 +1044,7 @@
       : null;
     detected = false;
     liveDefectCount = null;
+    scanFilm = null;
     // A freshly opened single image is a brand-new registry entry, so this
     // will normally miss (no cached probs to find) -- kept for symmetry with
     // `activateCurrentFrame` and to stay correct if the registry ever learns
@@ -969,6 +1081,10 @@
     exportInputs = null;
     exportTarget = null;
     reviewing = null;
+    filmOpen = false;
+    filmDismissed = false;
+    filmSettled = false;
+    filmHint = false;
     currentIndex = 0;
     displayedIndex = 0;
   }
@@ -1003,9 +1119,6 @@
       void ipc.closeRoll().catch(() => {});
       return;
     }
-    // Only now: after a failed open the previous roll is still the open one,
-    // and no scan will come to end its "scanning" state.
-    scanDone = false;
     // Seed the stroke store from the sidecar-backed strokes each frame
     // already carries, so undo history and painted state survive a reopen.
     strokeStore = Object.fromEntries(
@@ -1022,11 +1135,7 @@
     // place healedCached gets filled in) -- one batch probe covers the
     // whole roll right away.
     void probeHealedCachedAll();
-    try {
-      await ipc.scanRoll();
-    } catch (e) {
-      pushError(String(e));
-    }
+    await scanRoll();
   }
 
   // Shift-click forces the old full re-export; a plain click skips frames
@@ -1489,6 +1598,10 @@
     // `detected` matches the button's disabled state so the d key agrees
     // with the toolbar: probabilities exist, the slider re-thresholds live.
     if (!info || isDetecting || detected) return;
+    if (canDetect && film === null) {
+      await openFilmPanel();
+      return;
+    }
     // Roll mode: the background queue owns the run. Enqueue and return --
     // `detecting`/`detected` follow the job-started/job-done events instead
     // of this call's resolution. The queue is roll-only (jobs run against a
@@ -1547,6 +1660,10 @@
     // would mix the new frame's threshold with the old frame's strokes and
     // image. Blocking until the switch lands is the coherent choice.
     if (activating) return;
+    if (canDetect && film === null && currentStrokes().every((s) => s.erase)) {
+      await openFilmPanel();
+      return;
+    }
     if (roll) {
       // Roll mode: a heal job resolves its own probabilities at run time --
       // it falls back to a cached or fresh detect internally when none
@@ -1737,6 +1854,8 @@
   }, true);
   announceChanges(() => viewer?.selectionStatus());
   announceChanges(() => viewer?.viewStatus());
+  announceChanges(() => (filmShown && !filmOpen ? "Choose the film type to look for dust" : null));
+  announceChanges(() => (filmHint ? "Almost nothing was found; the film type may be wrong" : null));
   announceChanges(() => (Object.keys(held).length > 0 ? describeHeld(held) : null));
 
   $effect(() =>
@@ -1867,6 +1986,7 @@
   function leave() {
     if (shortcutsOpen) shortcutsOpen = false;
     else if (viewer?.leave()) return;
+    else if (filmShown) closeFilmPanel();
     else if (queueOpen) queueOpen = false;
     else logOpen = false;
   }
@@ -1874,6 +1994,7 @@
   const appActions: Record<AppAction, () => void> = {
     detect: () => void requestDetect(),
     heal: () => void requestHeal(),
+    filmType: () => void openFilmPanel(),
     previousFrame: () => stepFrame(-1),
     nextFrame: () => stepFrame(1),
     approve: approveCurrent,
@@ -1923,6 +2044,18 @@
     <!-- Frame group: visible when info exists -->
     {#if info}
       <div class="toolbar-group">
+        {#if canDetect}
+          <button
+            class="btn"
+            title="Film type (f)"
+            aria-expanded={filmShown}
+            aria-controls={filmShown ? "film-panel" : undefined}
+            onclick={openFilmPanel}
+            disabled={loading !== null || (!roll && (isDetecting || isHealing))}
+          >
+            Film: {film === null ? "not set" : FILMS[film].short}
+          </button>
+        {/if}
         <button
           class="btn"
           title={detected ? "Already detected; the slider re-thresholds live" : "Detect (d)"}
@@ -2130,6 +2263,27 @@
       <div class="drop-overlay" aria-hidden="true"></div>
     {/if}
   </section>
+  {#if filmShown}
+    <!-- Anew for another type, or another roll. -->
+    {#key `${film} ${rollGeneration}`}
+      <FilmPanel
+        bind:this={filmPanel}
+        current={film}
+        ofRoll={roll !== null}
+        onChoose={chooseFilm}
+        onDismiss={closeFilmPanel}
+      />
+    {/key}
+  {:else if filmHint && roll?.film}
+    <FilmHint
+      film={roll.film}
+      onChange={(film) => chooseFilm(film, false)}
+      onDismiss={() => {
+        filmHint = false;
+        filmSettled = true;
+      }}
+    />
+  {/if}
   {#if roll && Object.keys(held).length > 0}
     <ReviewPanel
       {held}

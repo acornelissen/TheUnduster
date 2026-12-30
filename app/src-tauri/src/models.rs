@@ -604,14 +604,14 @@ pub(crate) mod tests {
         std::fs::write(&path, b"damaged").unwrap();
         let state = load_installed(app.handle(), asset);
         assert!(matches!(state, AssetState::Damaged { .. }), "{state:?}");
-        assert_eq!(detector.key(), None);
+        assert_eq!(detector.id(), None);
         // A fault, not the normal state of having no detector.
         let problem = crate::models(app.handle()).detector_problem().unwrap();
         assert!(problem.contains("damaged"), "{problem}");
 
         std::fs::write(&path, &content).unwrap();
         assert_eq!(load_installed(app.handle(), asset), AssetState::Ready);
-        assert!(detector.key().is_some());
+        assert!(detector.id().is_some());
         assert_eq!(crate::models(app.handle()).detector_problem(), None);
         // It is fed film transmission, which a grey model cannot take.
         let grey = detector_asset(&fixture("tiny-detector.onnx"));

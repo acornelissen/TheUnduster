@@ -22,6 +22,27 @@ pub struct DetectorProvider {
     pub fallback_reason: Option<String>,
 }
 
+/// What was scanned. Dust keeps light from getting through, so it turns out
+/// light where the picture was inverted and dark where it was not, and the
+/// detector has to be told which to look for. Only the operator knows.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Film {
+    /// Colour or black and white negative, inverted to a positive.
+    Negative,
+    /// Slide film, or a negative scanned as it is.
+    Slide,
+}
+
+impl Film {
+    fn dust(self) -> Dust {
+        match self {
+            Film::Negative => Dust::Light,
+            Film::Slide => Dust::Dark,
+        }
+    }
+}
+
 /// Everything about a loaded detector that decides what it finds.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DetectorId {
@@ -31,10 +52,10 @@ pub struct DetectorId {
 }
 
 impl DetectorId {
-    /// Names what this detector finds when told how dust stands out. Results
-    /// are stored under it (probabilities, counts, heals), so those made any
+    /// Names what this detector finds on this kind of film. Results are stored
+    /// under it (probabilities, counts, heals), so those made any
     /// other way never answer for these.
-    pub fn key(&self, dust: Dust) -> [u8; 32] {
+    pub fn key(&self, film: Film) -> [u8; 32] {
         // No `..`: what is added to a spec has to be added here as well.
         let DetectorSpec {
             input,
@@ -58,7 +79,7 @@ impl DetectorId {
         key.update(threshold.to_le_bytes());
         key.update([min_contrast.is_some() as u8]);
         key.update(min_contrast.unwrap_or_default().to_le_bytes());
-        key.update([match dust {
+        key.update([match film.dust() {
             Dust::Light => 0,
             Dust::Dark => 1,
         }]);
@@ -85,9 +106,6 @@ impl DetectorId {
         }
     }
 }
-
-/// Taken for every scan until the film type is known.
-pub const DUST: Dust = Dust::Light;
 
 struct LoadedDetector {
     detector: Detector,
@@ -224,7 +242,7 @@ impl DetectorState {
 
     #[cfg(test)]
     pub fn detect(&self, img: &ImageBuf) -> Result<Vec<u8>, String> {
-        self.detect_keyed(img, &mut |_, _| ControlFlow::Continue(()))
+        self.detect_keyed(img, Film::Negative, &mut |_, _| ControlFlow::Continue(()))
             .map(|(probs, _)| probs)
     }
 
@@ -235,6 +253,7 @@ impl DetectorState {
     pub fn detect_keyed(
         &self,
         img: &ImageBuf,
+        film: Film,
         progress: &mut dyn FnMut(usize, usize) -> ControlFlow<()>,
     ) -> Result<(Vec<u8>, [u8; 32]), String> {
         let mut guard = self.model.lock().map_err(|e| e.to_string())?;
@@ -242,9 +261,9 @@ impl DetectorState {
             Some(loaded) => {
                 let probs = loaded
                     .detector
-                    .detect(img, DUST, progress)
+                    .detect(img, film.dust(), progress)
                     .map_err(|e| e.to_string())?;
-                Ok((probs, loaded.id.key(DUST)))
+                Ok((probs, loaded.id.key(film)))
             }
             None => Err("no detector loaded".to_string()),
         }
@@ -256,7 +275,8 @@ impl DetectorState {
         *self.id.lock().ok()?
     }
 
-    /// The key of what the loaded detector finds. `None` on no detector
+    /// The key of what the loaded detector finds on `film`. `None` for film of
+    /// an unknown kind, which nothing is looked for on, on no detector
     /// loaded, or (via `.ok()`) on a poisoned mutex -- unlike sibling methods,
     /// poisoning is not propagated as `Err` here: a poisoned state already
     /// fails `detect_keyed` loudly on the hot path, so a cache write/read on
@@ -265,8 +285,8 @@ impl DetectorState {
     /// Reads the `id` mirror, NOT `model`: detection holds `model` for
     /// seconds-to-minutes and this runs on the main-thread `enqueue_exports`
     /// command, so locking `model` here would freeze the app (TheUnduster-2jv).
-    pub fn key(&self) -> Option<[u8; 32]> {
-        Some(self.id()?.key(DUST))
+    pub fn key(&self, film: Option<Film>) -> Option<[u8; 32]> {
+        Some(self.id()?.key(film?))
     }
 
     /// What the loaded detector runs on, or `None` when none is loaded. Never
@@ -433,6 +453,8 @@ impl InpainterState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const NEGATIVE: Option<Film> = Some(Film::Negative);
     use fd_io::PixelData;
 
     fn fixture() -> std::path::PathBuf {
@@ -474,7 +496,7 @@ mod tests {
     fn detect_keyed_fires_the_callback_and_pairs_the_key() {
         let state = DetectorState::default();
         state.load_fixture(&fixture()).unwrap();
-        let expected_key = state.key().unwrap();
+        let expected_key = state.key(NEGATIVE).unwrap();
         let img = ImageBuf {
             width: 64,
             height: 48,
@@ -485,7 +507,7 @@ mod tests {
         };
         let mut calls: Vec<(usize, usize)> = Vec::new();
         let (probs, key) = state
-            .detect_keyed(&img, &mut |done, total| {
+            .detect_keyed(&img, Film::Negative, &mut |done, total| {
                 calls.push((done, total));
                 ControlFlow::Continue(())
             })
@@ -515,7 +537,7 @@ mod tests {
             exif: None,
         };
         assert!(state
-            .detect_keyed(&img, &mut |_, _| ControlFlow::Continue(()))
+            .detect_keyed(&img, Film::Negative, &mut |_, _| ControlFlow::Continue(()))
             .unwrap_err()
             .contains("no detector"));
     }
@@ -632,12 +654,12 @@ mod tests {
     #[test]
     fn a_loaded_detector_has_a_key() {
         let state = DetectorState::default();
-        assert!(state.key().is_none());
+        assert!(state.key(NEGATIVE).is_none());
         state.load_fixture(&fixture()).unwrap();
-        let key = state.key().expect("key after load");
+        let key = state.key(NEGATIVE).expect("key after load");
         // stable across loads of the same file
         state.load_fixture(&fixture()).unwrap();
-        assert_eq!(state.key().unwrap(), key);
+        assert_eq!(state.key(NEGATIVE).unwrap(), key);
     }
 
     #[test]
@@ -646,15 +668,15 @@ mod tests {
             file: [1; 32],
             spec: fd_infer::FILM_DUST,
         };
-        let with = |spec| DetectorId { spec, ..film }.key(Dust::Light);
+        let with = |spec| DetectorId { spec, ..film }.key(Film::Negative);
         let keys = [
-            film.key(Dust::Light),
-            film.key(Dust::Dark),
+            film.key(Film::Negative),
+            film.key(Film::Slide),
             DetectorId {
                 file: [2; 32],
                 ..film
             }
-            .key(Dust::Light),
+            .key(Film::Negative),
             with(DetectorSpec {
                 input: InputMapping::FilmTransmission { floor: 0.04 },
                 ..film.spec
@@ -769,7 +791,7 @@ mod tests {
         let key_state = state.clone();
         let (key_tx, key_rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let _ = key_tx.send(key_state.key());
+            let _ = key_tx.send(key_state.key(NEGATIVE));
         });
         let answered = key_rx.recv_timeout(Duration::from_secs(2));
 

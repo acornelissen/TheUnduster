@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use fd_io::ImageBuf;
 
 use crate::cache::{self, SourceStamp};
-use crate::detect::{DetectorState, InpainterState};
+use crate::detect::{DetectorState, Film, InpainterState};
 use crate::images::{self, HealedParts, Images, MarkFilter};
 use crate::masks::{self, Stroke};
 use crate::{roll, stamp_or_skip};
@@ -78,13 +78,20 @@ impl CachePaths {
 }
 
 /// What the operator decides about a frame's heal.
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct HealInputs {
+    /// None until they said so. Nothing is looked for till then, because the
+    /// wrong kind would mark the picture instead of the dust.
+    pub(crate) film: Option<Film>,
     pub(crate) filter: MarkFilter,
     pub(crate) strokes: Vec<Stroke>,
 }
 
 /// Shown for a frame that needs the detector when there is none.
 const NO_DETECTOR: &str = "No dust detector is installed. Paint over the marks to heal them.";
+
+/// Shown for a frame that needs the detector before the film type is known.
+const NO_FILM: &str = "Choose the film type first, or paint over the marks to heal them.";
 
 /// Cheap handles to both models.
 #[derive(Clone)]
@@ -119,7 +126,7 @@ impl Models {
     /// Why nothing can be detected right now, in words for the operator;
     /// None when a detector is loaded.
     pub(crate) fn detector_problem(&self) -> Option<String> {
-        if self.detector.key().is_some() {
+        if self.detector.id().is_some() {
             return None;
         }
         Some(match &self.detector_error {
@@ -136,7 +143,8 @@ impl Models {
     /// key a comparison but never a cache write; a model swap racing it only
     /// ever produces a mismatch, i.e. a spare heal or re-export.
     pub(crate) fn current_digest(&self, inputs: &HealInputs, stamp: &SourceStamp) -> [u8; 32] {
-        digest(inputs, self.detector.key(), self.inpainter.hash(), stamp)
+        let detection = self.detector.key(inputs.film);
+        digest(inputs, detection, self.inpainter.hash(), stamp)
     }
 }
 
@@ -197,10 +205,11 @@ fn cached_probs(
 fn run_detector(
     detector: &DetectorState,
     frame: &SourceFrame,
+    film: Film,
     cache: Option<&Path>,
     progress: OnStep,
 ) -> Result<(Vec<u8>, [u8; 32]), String> {
-    let (probs, key) = detector.detect_keyed(&frame.image, &mut |done, total| {
+    let (probs, key) = detector.detect_keyed(&frame.image, film, &mut |done, total| {
         progress(Step::Detected { done, total })
     })?;
     if let (Some(path), Some(stamp)) = (cache, &frame.stamp) {
@@ -218,23 +227,25 @@ fn run_detector(
 pub(crate) fn detect_probs(
     models: &Models,
     frame: &SourceFrame,
+    film: Option<Film>,
     cache: Option<&Path>,
     progress: OnStep,
 ) -> Result<(Vec<u8>, [u8; 32]), String> {
     if let Some(problem) = models.detector_problem() {
         return Err(problem);
     }
-    match cached_probs(models.detector.key(), frame, cache) {
+    let film = film.ok_or(NO_FILM)?;
+    match cached_probs(models.detector.key(Some(film)), frame, cache) {
         Some(hit) => Ok(hit),
-        None => run_detector(&models.detector, frame, cache, progress),
+        None => run_detector(&models.detector, frame, film, cache, progress),
     }
 }
 
 /// Healed pixels for `frame` that match `inputs` and the loaded models,
 /// taking the cheapest source that has them: the registry's heal, the heal
 /// cache, then a fresh heal from the registry's probabilities, the
-/// probabilities cache, or a model run. With no detector installed the
-/// painted strokes alone are healed.
+/// probabilities cache, or a model run. With no detector installed, or before
+/// the film type is known, the painted strokes alone are healed.
 pub(crate) fn ensure_healed(
     images: &Mutex<Images>,
     models: &Models,
@@ -248,12 +259,12 @@ pub(crate) fn ensure_healed(
 
     // Right unless this heal ends up running a detector loaded since, which
     // brings its own key.
-    let detection = models.detector.key();
+    let detection = models.detector.key(inputs.film);
     let nothing_painted = inputs.strokes.iter().all(|s| s.erase);
     if detection.is_none() && (models.detector_error.is_some() || nothing_painted) {
         return Err(models
             .detector_problem()
-            .unwrap_or_else(|| NO_DETECTOR.to_string()));
+            .unwrap_or_else(|| NO_FILM.to_string()));
     }
     let mut resident_probs = None;
     if let Some(id) = frame.resident {
@@ -297,18 +308,19 @@ pub(crate) fn ensure_healed(
         let probs_cache = cache.map(|c| c.probs.as_path());
         let (width, height) = (frame.image.width, frame.image.height);
         let from_probs = |probs: &[u8]| images::marked_pixels(probs, width, height, inputs.filter);
-        let (detected, detection) = if detection.is_none() {
-            (vec![false; width as usize * height as usize], None)
-        } else if let Some((probs, key)) = resident_probs {
+        let film = inputs.film.filter(|_| detection.is_some());
+        let (detected, detection) = if let Some((probs, key)) = resident_probs {
             (from_probs(&probs), Some(key))
         } else if let Some((probs, key)) = cached_probs(detection, frame, probs_cache) {
             (from_probs(&probs), Some(key))
-        } else {
+        } else if let Some(film) = film {
             if progress(Step::DetectStarted).is_break() {
                 return Err("heal cancelled".to_string());
             }
-            let (probs, key) = run_detector(&models.detector, frame, probs_cache, progress)?;
+            let (probs, key) = run_detector(&models.detector, frame, film, probs_cache, progress)?;
             (from_probs(&probs), Some(key))
+        } else {
+            (vec![false; width as usize * height as usize], None)
         };
         let provenance = provenance_with(detection);
 
@@ -349,6 +361,8 @@ pub(crate) fn ensure_healed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const NEGATIVE: Option<Film> = Some(Film::Negative);
     use fd_io::PixelData;
 
     fn fixture(name: &str) -> PathBuf {
@@ -441,6 +455,7 @@ mod tests {
 
     fn inputs(strokes: Vec<Stroke>) -> HealInputs {
         HealInputs {
+            film: NEGATIVE,
             filter: MarkFilter {
                 threshold: 0.5,
                 min_area: 0,
@@ -515,12 +530,13 @@ mod tests {
         let setup = Setup::new();
         let frame = setup.activate();
         // Detected: pixel 0, all on its own.
-        let detector = setup.models.detector.key().unwrap();
+        let detector = setup.models.detector.key(NEGATIVE).unwrap();
         setup.set_probs(frame.resident.unwrap(), detector);
         let all = inputs(vec![]);
         let (healed, _) = setup.heal(&frame, &all);
         assert!(healed.parts.2[0]);
         let larger = HealInputs {
+            film: NEGATIVE,
             filter: MarkFilter {
                 min_area: 2,
                 ..all.filter
@@ -539,7 +555,7 @@ mod tests {
         let setup = Setup::new();
         let frame = setup.activate();
         let id = frame.resident.unwrap();
-        setup.set_probs(id, setup.models.detector.key().unwrap());
+        setup.set_probs(id, setup.models.detector.key(NEGATIVE).unwrap());
         let (healed, detected) = setup.heal(&frame, &inputs(vec![]));
         assert!(!detected);
         // Pixel 0 plus the 2 px dilation.
@@ -609,6 +625,7 @@ mod tests {
                 &setup.models,
                 &setup.decode(),
                 &HealInputs {
+                    film: NEGATIVE,
                     filter: MarkFilter {
                         threshold,
                         min_area: 0,
