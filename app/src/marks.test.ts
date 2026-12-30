@@ -61,6 +61,21 @@ describe("the smallest mark", () => {
 });
 
 describe("going through the marks", () => {
+  it("shows what a scan finds on the frame that is open", async () => {
+    let scanned = false;
+    backend.on("components", () =>
+      scanned ? { total: 3, marks: MARKS } : Promise.reject("no detection"),
+    );
+    await openDetectedRoll();
+    expect(status()).not.toContain("defects");
+    scanned = true;
+    await backend.emit("tiles-revised", { id: 100, revs: { healed: 0, probs: 1 } });
+    await settled();
+    expect(status()).toContain("3 defects at");
+    await press("z");
+    expect(status()).toContain("mark 1 of 3, 1,600 px, 90% sure");
+  });
+
   it("says there are more than it lists", async () => {
     backend.on("components", () => ({ total: 168_000, marks: MARKS }));
     await openDetectedRoll();

@@ -580,6 +580,25 @@ fn a_scan_on_its_side_is_shown_upright_and_exported_as_stored() {
 }
 
 #[test]
+fn a_scan_brings_its_detection_to_a_frame_that_is_already_open() {
+    let session = Session::with_detector();
+    session.open();
+    let id = session.activate(0);
+    let marks = || {
+        let filter = images::MarkFilter {
+            threshold: 0.5,
+            min_area: 0,
+        };
+        let images = session.app.state::<Mutex<Images>>();
+        let marks = images.lock().unwrap().components(id, filter);
+        marks.map(|marks| marks.total)
+    };
+    assert_eq!(marks(), None);
+    session.scan();
+    assert_eq!(marks(), Some(1));
+}
+
+#[test]
 fn a_prefetch_for_a_frame_the_operator_has_left_is_dropped() {
     let session = Session::with_detector();
     for name in ["raw2.png", "raw3.png"] {

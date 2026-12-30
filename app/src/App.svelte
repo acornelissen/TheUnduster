@@ -95,6 +95,9 @@
   $effect(() => {
     return onEvent("tiles-revised", (e) => {
       tileRevs[e.id] = latestRevs(tileRevs[e.id], e.revs);
+      // The detection of the frame on screen can arrive long after it was
+      // opened, from the roll scan or out of the cache.
+      if (e.id === info?.id && e.revs.probs > 0 && !detected) probeDetected(e.id);
     });
   });
 

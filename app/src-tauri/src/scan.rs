@@ -10,7 +10,7 @@ use tauri::{Emitter, Manager, State};
 use crate::detect::DetectorId;
 use crate::heal_pipeline::{detect_probs, SourceFrame};
 use crate::images::Images;
-use crate::{emit_tiles_revised, images, models, roll};
+use crate::{cache, emit_tiles_revised, images, models, roll};
 
 #[derive(serde::Serialize, Clone)]
 pub(crate) struct RollProgress {
@@ -217,6 +217,42 @@ fn upright(rgba: &[u8], width: u32, height: u32, orientation: u8) -> (Vec<u8>, u
     (out, out_w as u32, out_h as u32)
 }
 
+/// Hands a detection to the frame's image if that is open, or its marks would
+/// stay the bare boxes of the scan result for as long as it is.
+fn show_detection<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    index: usize,
+    probs: Vec<u8>,
+    key: [u8; 32],
+    stamp: Option<cache::SourceStamp>,
+) -> Result<(), String> {
+    let roll = app.state::<roll::RollState>();
+    let Some(id) = roll.image_id(index)? else {
+        return Ok(());
+    };
+    let images = app.state::<Mutex<Images>>();
+    let level_dims = {
+        let images = images.lock().map_err(|e| e.to_string())?;
+        // Closed since, opened from another version of the file, or shown
+        // already.
+        let wanted = images.source_stamp(id) == stamp && images.probs_from(id, &key).is_none();
+        images.level_dims(id).filter(|_| wanted)
+    };
+    let Some(level_dims) = level_dims else {
+        return Ok(());
+    };
+    let pyramid = images::build_prob_pyramid_u8(&probs, &level_dims);
+    {
+        let mut images = images.lock().map_err(|e| e.to_string())?;
+        // The roll can have changed meanwhile, or the frame's film type.
+        if roll.image_id(index)? == Some(id) && roll.takes_detection(index, &key)? {
+            images.set_probs_built(id, probs, pyramid, key);
+        }
+    }
+    emit_tiles_revised(app, id);
+    Ok(())
+}
+
 /// Two passes over the plan: thumbnails first (cheap, seconds each) so the
 /// filmstrip fills in immediately, then detections (slow, ~9s each) trickle
 /// in behind them.
@@ -348,6 +384,7 @@ async fn scan_once<R: tauri::Runtime>(app: &tauri::AppHandle<R>, plan: &roll::Sc
                 filter,
             );
             let counted_from = frame.stamp.map(|stamp| roll::CountSource::new(&key, stamp));
+            show_detection(&app_for_task, index, probs, key, frame.stamp)?;
             Ok::<_, String>((marks, counted_from))
             // `frame` (the full-res pixels) drops here, before the task
             // moves to the next frame.
@@ -402,7 +439,6 @@ async fn scan_once<R: tauri::Runtime>(app: &tauri::AppHandle<R>, plan: &roll::Sc
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cache;
     use crate::detect::{self, Film};
 
     #[test]
