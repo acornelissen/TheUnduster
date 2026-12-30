@@ -55,10 +55,12 @@ The report scores each detector as follows:
 
 - `precision`: share of predicted blobs that lie at least 50% on labelled
   defects (labels dilated by 3 px). Pooled over all frames, not averaged per
-  frame. `None` when nothing was predicted. A mask covering the whole frame, or
-  merging specks into one blob, scores about 0.
+  frame. `None` when nothing was predicted. One blob that is mostly background
+  counts as wrong however many defects it covers.
 - `pixel_precision`, `mask_share` (share of the frame marked),
-  `unmatched_per_mp` (phantom blobs per megapixel).
+  `unmatched_per_mp` (phantom blobs per megapixel). Read these next to
+  `precision`: a blob merging specks only a few pixels apart can still pass
+  the 50% rule, and one frame-sized blob is a single wrong blob among many.
 - `recall_<kind>`: share of labelled defects at least 50% covered.
 - A threshold sweep (0.1 to 0.9) for detectors that expose probabilities.
 - Per-stock tables when `--groups groups.json` maps frame stems to stock names.

@@ -188,3 +188,8 @@ def test_report_includes_sweep_and_groups(tmp_path):
     assert "pixel_precision" in md and "unmatched_per_mp" in md
     assert "threshold sweep" in md and "| 0.9 |" in md
     assert "hp5" in md and "portra" in md
+
+
+def test_folder_without_frames_raises(tmp_path):
+    with pytest.raises(ValueError, match="no frames"):
+        run_benchmark(tmp_path, tmp_path, {"x": lambda img: img > 0})

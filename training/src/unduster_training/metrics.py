@@ -3,8 +3,9 @@
 Pixel IoU punishes thin scratches unfairly; what matters is whether each
 physical defect was found and how many phantoms were invented. A predicted
 blob only counts as correct when most of it lies on labelled defects, so a
-mask that swallows the whole frame (or merges specks into one blob) scores
-near zero precision instead of a free 1.0.
+mask that swallows the whole frame (or merges scattered specks into one blob)
+scores near zero precision instead of a free 1.0. Pixel precision catches what
+blob counting cannot: merged specks that were only a few pixels apart.
 
 Everything is computed in one pass over label images (bincount), so a 13 MP
 frame scores in about a second.

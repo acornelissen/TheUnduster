@@ -95,12 +95,15 @@ def run_benchmark(frames_dir, labels_dir, detectors: dict, groups: dict | None =
     groups maps a frame stem to a stock name for per-stock tables.
     """
     frames_dir, labels_dir = Path(frames_dir), Path(labels_dir)
+    frames = _frames(frames_dir)
+    if not frames:
+        raise ValueError(f"no frames in {frames_dir}")
     stems: list[str] = []
     scores: dict[str, list[dict]] = {name: [] for name in detectors}
     sweeps: dict[str, dict[float, list[dict]]] = {
         name: {t: [] for t in SWEEP} for name, d in detectors.items() if hasattr(d, "probabilities")
     }
-    for frame_path in _frames(frames_dir):
+    for frame_path in frames:
         img = load_image(frame_path)
         gt = _load_label(labels_dir, frame_path.stem)
         stems.append(frame_path.stem)
