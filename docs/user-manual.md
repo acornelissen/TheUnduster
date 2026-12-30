@@ -36,6 +36,8 @@ After a frame is detected, the Detect button greys out to "Detected" — there's
 
 Press `m` to toggle the red tint and circles on or off without losing your detection results. Press `z` or `shift-z` to jump the view from one flagged defect to the next. The largest and surest ones come first, so you can stop once only specks are left. The circle you're on turns amber, and the status bar says how big it is and how sure the detector is. Press `delete` or `backspace` to remove it: it loses its circle and won't be healed.
 
+A mark is removed together with the box around it. For a long slanted mark that box is large, and other marks in it go too: their circles turn amber as well, and the status bar says how many there are. To keep them, erase along the long mark with the brush instead (press `e`). It then keeps its circle, but the part you erased won't be healed.
+
 To remove many at once, hold shift and drag over an area, then press `delete`. The circles in the area turn amber first, so you can see what will go. The "Area" button (or `r`) does the same without shift, and pressing `enter` selects everything in view. Cmd+Z brings all of them back in one go. The count on the thumbnail stays what the detector found.
 
 ## Fixing by hand

@@ -159,6 +159,26 @@ describe("removing marks", () => {
     expect(document.activeElement).toBe(screen.getByRole("application"));
   });
 
+  it("shows beforehand which other marks a long slanted one takes along", async () => {
+    // Its box spans the picture. Two specks lie in it, one of them listed first.
+    const slanted: Mark = { bbox: [100, 100, 3900, 2900], area: 9000, confidence: 0.9 };
+    const outside = mark(3950, 20, 10);
+    const marks = [mark(500, 2500, 100), slanted, mark(3000, 300, 10), outside];
+    backend.on("components", () => ({ total: marks.length, marks }));
+    await openDetectedRoll();
+    await press("z");
+    await press("z");
+    expect(status()).toContain("mark 2 of 4");
+    expect(status()).toContain("delete also removes 2 marks next to it");
+    expect(removeButton()!.textContent).toBe("Remove 3 marks");
+    await drawn();
+    const [plain, amber] = drawnRings();
+    expect([plain.rings.length, amber.rings.length]).toEqual([1, 3]);
+    await press("Delete");
+    expect(status()).toContain("1 defect at");
+    expect(status()).toContain("mark 1 of 1");
+  });
+
   it("keeps removed marks away when the marks are fetched again", async () => {
     await openDetectedRoll();
     await press("z");

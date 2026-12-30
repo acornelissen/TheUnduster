@@ -89,15 +89,25 @@
   // Where the drag that is selecting an area began.
   let regionStart: [number, number] | null = null;
   const inRegion = $derived(region ? shown.filter((m) => isInside(m.bbox, region!)) : []);
-  /** What delete would remove now. */
-  const removable = $derived(region ? inRegion : selected ? [selected] : []);
+  const chosen = $derived(region ? inRegion : selected ? [selected] : []);
+  /** What delete would remove now: the chosen marks, and any other that lies
+   * in the box of one of them. A long slanted mark has a large box. */
+  const removable = $derived.by(() => {
+    if (chosen.length === 0) return [];
+    const erase = eraseBoxes(chosen.map((m) => m.bbox));
+    const isChosen = new Set(chosen);
+    const others = shown.filter((m) => !isChosen.has(m));
+    const kept = new Set(withoutErased(others, [erase]));
+    return shown.filter((m) => !kept.has(m));
+  });
 
-  const plainRings = $derived(
-    groupMarks(
-      shown.filter((m) => m !== selected && !(region && isInside(m.bbox, region))).map((m) => m.bbox),
+  const plainRings = $derived.by(() => {
+    const amber = new Set(removable);
+    return groupMarks(
+      shown.filter((m) => !amber.has(m)).map((m) => m.bbox),
       zoom,
-    ),
-  );
+    );
+  });
   let showHealed = $state(false);
   // Wipe compare (c): a draggable vertical divider, original left, healed
   // right. Exclusive with the brush (entering either exits the other) and
@@ -144,8 +154,9 @@
 
   /** The selected mark in words, for App's status line like the above. */
   export function selectionStatus(): string | null {
-    if (region) return describeRegion(inRegion.length);
-    return selected ? describeMark(current, shown.length, selected) : null;
+    const others = removable.length - chosen.length;
+    if (region) return describeRegion(inRegion.length, others);
+    return selected ? describeMark(current, shown.length, selected, others) : null;
   }
 
   /** Which version of a healed frame is on screen, in words. */
@@ -382,20 +393,22 @@
     }
   }
 
-  /** Removes the marks in the selected area, or the selected mark: one erase
-   * stroke over all of them, which `shown` then leaves out. */
+  /** Removes `removable`: one erase stroke over the chosen marks, which `shown`
+   * then leaves out. */
   function removeSelected() {
-    if (removable.length === 0) return;
+    if (chosen.length === 0) return;
     if (strokes.length >= MAX_STROKES) {
       onBrushLimit?.(STROKE_LIMIT);
       return;
     }
-    const boxes = removable.map((mark) => mark.bbox);
+    const boxes = chosen.map((mark) => mark.bbox);
     // With more marks than the list holds, the area has some without a ring.
     const unlisted = detected ? detectedTotal > listed.length : listed.length >= MAX_LISTED;
     if (region && unlisted) boxes.push(region);
     const next = pushStroke(strokes, redoStrokes, eraseBoxes(boxes));
-    const removed = region ? -1 : current;
+    // Where the mark after the removed one ends up in the shorter list.
+    const gone = new Set(removable);
+    const removed = region ? -1 : shown.slice(0, current).filter((m) => !gone.has(m)).length;
     onStrokesChange?.(next.strokes, next.redo);
     region = null;
     current = removed === -1 ? -1 : nextCurrentAfterRemoval(removed, shown.length);
