@@ -15,7 +15,10 @@
         "create": false,
         "title": "TheUnduster",
         "width": 1400,
-        "height": 900
+        "height": 900,
+        "minWidth": 900,
+        "minHeight": 600,
+        "theme": "Dark"
       }
     ],
     "security": {
@@ -42,6 +45,28 @@
         "frame-ancestors": "'none'"
       },
       "freezePrototype": true
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "app",
+      "dmg"
+    ],
+    "category": "Photography",
+    "copyright": "Copyright © 2026 TheUnduster contributors",
+    "license": "GPL-3.0-only",
+    "icon": [
+      "icons/icon.icns",
+      "icons/icon.png"
+    ],
+    "resources": {
+      "../../LICENSE": "LICENSE.txt"
+    },
+    "macOS": {
+      "minimumSystemVersion": "13.4",
+      "signingIdentity": "-",
+      "hardenedRuntime": true
     }
   }
 }

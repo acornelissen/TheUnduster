@@ -1,0 +1,37 @@
+<!-- The app icon: a frame of film, dusty on the left and clean on the right.
+     A placeholder until there is a designed one. After a change run, in app/:
+     npm run icon -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3a3a3a" />
+      <stop offset="1" stop-color="#161616" />
+    </linearGradient>
+    <linearGradient id="clean" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffc46b" />
+      <stop offset="1" stop-color="#e8912d" />
+    </linearGradient>
+    <clipPath id="frame">
+      <rect x="292" y="212" width="440" height="600" rx="36" />
+    </clipPath>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#body)" />
+  <g fill="#e8e6e3">
+    <rect x="166" y="262" width="76" height="116" rx="22" />
+    <rect x="166" y="454" width="76" height="116" rx="22" />
+    <rect x="166" y="646" width="76" height="116" rx="22" />
+    <rect x="782" y="262" width="76" height="116" rx="22" />
+    <rect x="782" y="454" width="76" height="116" rx="22" />
+    <rect x="782" y="646" width="76" height="116" rx="22" />
+  </g>
+  <g clip-path="url(#frame)">
+    <rect x="292" y="212" width="440" height="600" fill="url(#clean)" />
+    <path d="M292 212H640L440 812H292Z" fill="#a4561b" />
+    <g fill="none" stroke="#fff4e0" stroke-linecap="round" stroke-width="22">
+      <path d="M352 420C392 350 440 430 474 352" />
+      <path d="M356 700h.1M430 590h.1" stroke-width="46" />
+      <path d="M352 540h.1M540 270h.1M430 742h.1" stroke-width="32" />
+    </g>
+    <path d="M640 212L440 812" stroke="#fff4e0" stroke-width="16" />
+  </g>
+</svg>
