@@ -133,6 +133,46 @@ def make_cpu_only_fixture(path: Path) -> None:
     onnx.save(model, str(path))
 
 
+def make_bad_detectors(folder: Path) -> None:
+    """Models fd-infer must refuse with a message: one per way to be wrong."""
+    folder.mkdir(exist_ok=True)
+    h = onnx.helper
+    f32, i64 = onnx.TensorProto.FLOAT, onnx.TensorProto.INT64
+    tile = [1, 1, "h", "w"]
+    constant = h.make_tensor("c", f32, [], [0.25])
+    # name: nodes, inputs, output
+    models = {
+        "two-inputs": ([h.make_node("Add", ["x", "z"], ["y"])],
+                       [("x", f32, tile), ("z", f32, tile)], ("y", f32, tile)),
+        "rank-3": ([h.make_node("Identity", ["x"], ["y"])],
+                   [("x", f32, [1, "h", "w"])], ("y", f32, [1, "h", "w"])),
+        "two-channels": ([h.make_node("ReduceMean", ["x"], ["y"], axes=[1])],
+                         [("x", f32, [1, 2, "h", "w"])], ("y", f32, tile)),
+        "tile-256": ([h.make_node("Identity", ["x"], ["y"])],
+                     [("x", f32, [1, 1, 256, 256])], ("y", f32, [1, 1, 256, 256])),
+        "integer-output": ([h.make_node("Cast", ["x"], ["y"], to=i64)],
+                           [("x", f32, tile)], ("y", i64, tile)),
+        "three-maps": ([h.make_node("Concat", ["x", "x", "x"], ["y"], axis=1)],
+                       [("x", f32, tile)], ("y", f32, [1, 3, "h", "w"])),
+        # wrong only once it runs: the declared output size is open
+        "half-size-output": ([h.make_node("MaxPool", ["x"], ["y"], kernel_shape=[2, 2], strides=[2, 2])],
+                             [("x", f32, tile)], ("y", f32, [1, 1, "a", "b"])),
+        # loads, then gives NaN for every pixel darker than 0.25
+        "nan-in-shadows": ([h.make_node("Sub", ["x", "c"], ["d"]), h.make_node("Sqrt", ["d"], ["y"])],
+                           [("x", f32, tile)], ("y", f32, tile)),
+    }
+    for name, (nodes, inputs, output) in models.items():
+        graph = h.make_graph(
+            nodes, name.replace("-", "_"),
+            [h.make_tensor_value_info(*i) for i in inputs],
+            [h.make_tensor_value_info(*output)],
+            initializer=[constant] if name == "nan-in-shadows" else [],
+        )
+        model = h.make_model(graph, ir_version=10, opset_imports=[h.make_opsetid("", 17)])
+        onnx.checker.check_model(model)
+        onnx.save(model, str(folder / f"{name}.onnx"))
+
+
 def embed_weights(path: Path) -> None:
     """The dynamo exporter writes weights to a .data sidecar; fixtures must
     be single self-contained files, so re-save with embedded tensors."""
@@ -163,8 +203,9 @@ def main() -> None:
     embed_weights(OUT / "tiny-inpaint.onnx")
     make_fixed_inpaint_fixture(OUT / "tiny-inpaint-fixed.onnx")
     make_cpu_only_fixture(OUT / "cpu-only-detector.onnx")
+    make_bad_detectors(OUT / "bad-detectors")
     make_parity()
-    for f in sorted(OUT.iterdir()):
+    for f in sorted(OUT.rglob("*.*")):
         print(f"{f.name}: {f.stat().st_size} bytes")
 
 

@@ -280,3 +280,52 @@ fn rgb_input_to_gray_model_is_adapted() {
     let probs = det.probabilities(&img).unwrap();
     assert_eq!(probs.len(), 100 * 80);
 }
+
+fn load_bad(name: &str) -> Result<Detector, String> {
+    let path = fixtures().join("bad-detectors").join(name);
+    Detector::load(test_env(), &path, Ep::Cpu, None).map_err(|e| e.to_string())
+}
+
+/// Anything that is not a detector is refused when it is loaded. It used to
+/// panic, there or in the middle of a detect.
+#[test]
+fn load_refuses_models_that_are_not_detectors() {
+    for (name, reason) in [
+        ("two-inputs.onnx", "2 inputs and 1 outputs"),
+        ("rank-3.onnx", "its input has 3 dimensions"),
+        ("two-channels.onnx", "unsupported input channels: 2"),
+        ("tile-256.onnx", "not one 512x512 tile"),
+        ("integer-output.onnx", "not float32"),
+        ("three-maps.onnx", "its output has 3 channels"),
+        ("half-size-output.onnx", "answered a 512x512 tile with"),
+        // An inpainter: the file most likely to be mixed up with a detector.
+        ("../tiny-inpaint.onnx", "2 inputs and 1 outputs"),
+    ] {
+        let Err(err) = load_bad(name) else {
+            panic!("{name} was loaded as a detector");
+        };
+        assert!(err.contains(reason), "{name}: {err}");
+    }
+}
+
+/// NaN becomes 0 when it is quantized, so without this a broken model would
+/// report a clean scan.
+#[test]
+fn output_that_is_not_a_number_fails_the_detect() {
+    let mut det = load_bad("nan-in-shadows.onnx").unwrap();
+    let mut pixels = vec![200u8; 600 * 540];
+    let img = |pixels: Vec<u8>| ImageBuf {
+        width: 600,
+        height: 540,
+        channels: 1,
+        data: PixelData::U8(pixels),
+        icc: None,
+        exif: None,
+    };
+    assert!(det.probabilities(&img(pixels.clone())).is_ok());
+    pixels[539 * 600 + 599] = 0; // one bad pixel, in the last tile
+    let Err(err) = det.probabilities(&img(pixels)) else {
+        panic!("a result with NaN in it passed for a clean scan");
+    };
+    assert!(err.to_string().contains("not a number"), "{err}");
+}

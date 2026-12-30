@@ -11,7 +11,7 @@ use ndarray::Array4;
 use ort::ep::{self, ArbitrarilyConfigurableExecutionProvider};
 use ort::session::builder::GraphOptimizationLevel;
 use ort::session::Session;
-use ort::value::ValueType;
+use ort::value::{TensorElementType, ValueType};
 
 mod session;
 pub use session::{environment, session_builder, Environment};
@@ -33,6 +33,8 @@ pub enum InferError {
     Run(String),
     #[error("model has unsupported input channels: {0}")]
     Channels(i64),
+    #[error("model is not a detector: {0}")]
+    NotADetector(String),
     /// The progress callback returned `Break`: the caller asked for a
     /// cooperative abort. Mirrors `fd_heal::HealError::Cancelled`.
     #[error("detect cancelled")]
@@ -115,6 +117,45 @@ fn tile_start_count(len: usize, stride: usize) -> usize {
     n
 }
 
+/// Checks that the model is a detector this crate can run and returns its
+/// channel count. Dimensions the model leaves open are negative here; the trial
+/// run at the end of `load` checks what they turn into.
+fn check_signature(session: &Session) -> Result<usize, InferError> {
+    let bad = |what: String| Err(InferError::NotADetector(what));
+    let ([input], [output]) = (session.inputs(), session.outputs()) else {
+        return bad(format!(
+            "it has {} inputs and {} outputs, not one of each",
+            session.inputs().len(),
+            session.outputs().len()
+        ));
+    };
+    for (role, value) in [("input", input.dtype()), ("output", output.dtype())] {
+        let ValueType::Tensor { ty, shape, .. } = value else {
+            return bad(format!("its {role} is not a tensor"));
+        };
+        if *ty != TensorElementType::Float32 {
+            return bad(format!("its {role} is {ty}, not float32"));
+        }
+        let fits = |dim: i64, want: usize| dim < 0 || dim == want as i64;
+        let &[batch, channels, height, width] = &shape[..] else {
+            return bad(format!("its {role} has {} dimensions, not 4", shape.len()));
+        };
+        if !fits(batch, 1) || !fits(height, TILE) || !fits(width, TILE) {
+            return bad(format!(
+                "its {role} is {batch}x{channels}x{height}x{width}, not one {TILE}x{TILE} tile"
+            ));
+        }
+        if role == "output" && !fits(channels, 1) {
+            return bad(format!("its output has {channels} channels, not 1"));
+        }
+    }
+    match input.dtype().tensor_shape().map(|dims| dims[1]) {
+        Some(1) => Ok(1),
+        Some(3) => Ok(3),
+        other => Err(InferError::Channels(other.unwrap_or(-1))),
+    }
+}
+
 /// Names of the input dimensions the model leaves open, paired with the only
 /// sizes the tiler ever sends: one tile per run, TILE x TILE.
 fn open_dimensions(input: &ValueType) -> Vec<(String, i64)> {
@@ -178,16 +219,9 @@ impl Detector {
             .map_err(|e| mk_err(e.to_string()))?
             .commit_from_file(path)
             .map_err(|e| mk_err(e.to_string()))?;
+        let in_ch = check_signature(&probe)?;
         let input = &probe.inputs()[0];
         let input_name = input.name().to_string();
-        let in_ch = match input.dtype().tensor_shape() {
-            Some(dims) if dims.len() == 4 => match dims[1] {
-                1 => 1usize,
-                3 => 3usize,
-                other => return Err(InferError::Channels(other)),
-            },
-            _ => 1, // dynamic or unusual: assume grey, the safer default for our models
-        };
 
         let mut builder = session_builder(env).map_err(mk_err)?;
         for (name, size) in open_dimensions(input.dtype()) {
@@ -230,11 +264,39 @@ impl Detector {
                 )));
             }
         }
-        Ok(Detector {
+        let mut detector = Detector {
             session,
             input_name,
             in_ch,
-        })
+        };
+        // A model that leaves its output size open shows what it really
+        // returns only when it runs.
+        detector.run_tile(&Array4::from_elem((1, in_ch, TILE, TILE), 0.5))?;
+        Ok(detector)
+    }
+
+    /// The model's TILE x TILE answer to one tile, row by row.
+    fn run_tile(&mut self, tile: &Array4<f32>) -> Result<Vec<f32>, InferError> {
+        let run_err = |e: ort::Error| InferError::Run(e.to_string());
+        let tensor = ort::value::TensorRef::from_array_view(tile.view()).map_err(run_err)?;
+        let outputs = self
+            .session
+            .run(ort::inputs![self.input_name.as_str() => tensor])
+            .map_err(run_err)?;
+        let (shape, values) = outputs[0].try_extract_tensor::<f32>().map_err(run_err)?;
+        if shape[..] != [1, 1, TILE as i64, TILE as i64] {
+            return Err(InferError::NotADetector(format!(
+                "it answered a {TILE}x{TILE} tile with a {shape} tensor"
+            )));
+        }
+        // Quantizing would turn NaN into "no defect", and a broken model would
+        // look like a clean scan.
+        if values.iter().any(|v| !v.is_finite()) {
+            return Err(InferError::Run(
+                "the model gave a result that is not a number".into(),
+            ));
+        }
+        Ok(values.to_vec())
     }
 
     pub fn probabilities(&mut self, img: &ImageBuf) -> Result<Vec<f32>, InferError> {
@@ -287,18 +349,10 @@ impl Detector {
                         }
                     }
                 }
-                let tensor = ort::value::TensorRef::from_array_view(tile.view())
-                    .map_err(|e| InferError::Run(e.to_string()))?;
-                let outputs = self
-                    .session
-                    .run(ort::inputs![self.input_name.as_str() => tensor])
-                    .map_err(|e| InferError::Run(e.to_string()))?;
-                let logits = outputs[0]
-                    .try_extract_array::<f32>()
-                    .map_err(|e| InferError::Run(e.to_string()))?;
+                let logits = self.run_tile(&tile)?;
                 for ty in 0..(y1 - y0) {
                     for tx in 0..(x1 - x0) {
-                        let l = logits[[0, 0, ty, tx]];
+                        let l = logits[ty * TILE + tx];
                         let p = 1.0 / (1.0 + (-l).exp());
                         let idx = (y0 + ty) * w + (x0 + tx);
                         acc[idx] += p;
