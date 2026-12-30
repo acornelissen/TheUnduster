@@ -1,18 +1,17 @@
 //! Tiered defect healing with a bit-exactness guarantee outside masks.
 
-mod classical;
 mod components;
 mod dilate;
 mod grain;
 mod heal;
 mod inpaint;
+mod source;
+mod texture;
 mod windows;
 
-pub use classical::classical_fill;
 pub use components::{components, components_up_to, Bbox, Defect};
 pub use dilate::dilate;
-pub use grain::add_grain;
-pub use heal::{heal, heal_with_progress, HealReport, TINY_MAX_DIM};
+pub use heal::{heal, heal_with_progress, HealReport};
 pub use inpaint::Inpainter;
 
 #[derive(Debug, thiserror::Error)]

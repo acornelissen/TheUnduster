@@ -104,30 +104,20 @@ fn corner_defect_windows_safely() {
     heal(&mut img, &mask, Some(&mut fixed_inpainter())).unwrap();
 }
 
-/// Paints five 8px specks into `mask`, clustered so every pairwise gap is
-/// well under the window margin (n/8 = 8 for the 64px fixture, so the merge
-/// threshold is a 16px gap) and the union bbox (32x32) fits inside one
-/// window's 48px interior. Returns the specks' pixel count (should equal
-/// 5 * 8 * 8 = 320) for reference.
+/// Paints five 14px specks into `mask`, too wide for the texture tier, 2px
+/// apart in an L of 46x46 that fits one 64px window's 48px interior.
 fn five_clustered_specks(mask: &mut [bool], width: u32, x_off: u32, y_off: u32) {
-    let speck = |mask: &mut [bool], x0: u32, y0: u32| {
-        for y in y0..y0 + 8 {
-            for x in x0..x0 + 8 {
+    for (x0, y0) in [(9, 9), (25, 9), (41, 9), (9, 25), (9, 41)] {
+        for y in y_off + y0..y_off + y0 + 14 {
+            for x in x_off + x0..x_off + x0 + 14 {
                 mask[(y * width + x) as usize] = true;
             }
         }
-    };
-    speck(mask, x_off + 10, y_off + 10);
-    speck(mask, x_off + 22, y_off + 10); // 4px gap from the first, in x
-    speck(mask, x_off + 10, y_off + 22); // 4px gap from the first, in y
-    speck(mask, x_off + 34, y_off + 10); // 4px gap from the second, in x
-    speck(mask, x_off + 10, y_off + 34); // 4px gap from the third, in y
+    }
 }
 
-/// Five clustered specks, all well within one 64px window's 48px interior,
-/// must share ONE inpainter call -- not one call per defect. This is the
-/// batching behaviour Task 2 adds; on unbatched code this test is red (5
-/// calls, one per defect).
+/// Five clustered specks that fit one window must share ONE inpainter call,
+/// not take one call each.
 #[test]
 fn clustered_specks_share_one_inpainter_call() {
     let mut img = noisy_image(64, 64);
@@ -182,9 +172,8 @@ fn clustered_specks_are_one_step_of_progress() {
     assert_eq!(calls, vec![(1, 1)]);
 }
 
-/// Two clusters of five specks each, placed far enough apart that their
-/// margin-expanded bboxes never touch, must NOT share a window: two
-/// clusters, two inpainter calls.
+/// Two clusters of five specks each, further apart than a window reaches:
+/// two clusters, two inpainter calls.
 #[test]
 fn far_apart_clusters_get_separate_calls() {
     let mut img = noisy_image(300, 64);
@@ -211,37 +200,11 @@ fn far_apart_clusters_get_separate_calls() {
     }
 }
 
-/// Pins the Task 2 batching win as a regression test: 8 well-separated
-/// clusters of 5 specks each (40 defects total) must heal through roughly
-/// one inpainter call per cluster, not one call per defect.
-///
-/// Per-defect healing (grouping disabled) would cost >= 40 calls: each of
-/// the 40 defects sits comfortably inside a single 48px window interior on
-/// its own, so an ungrouped heal makes exactly one call per defect (the
-/// same shape `far_apart_clusters_get_separate_calls` above shows for two
-/// isolated clusters, scaled up). This was confirmed locally by setting
-/// the grouping gap to 0 (`n as u32 / 8` -> `0` in heal.rs, so `touches`'s
-/// `span < 2*gap` is never true and every defect is its own singleton
-/// group): `inp.calls()` came back 40 and the `<= 12` assertion below
-/// failed loudly. Reverted after confirming; see the Task 3 report for the
-/// full before/after output.
-///
-/// Batched healing collapses each cluster (union bbox 32x32, comfortably
-/// inside the 48px interior) to a single shared window, so the expected
-/// shape is 8 clusters x 1-2 windows each -- asserted here as a <= 12
-/// bound with headroom, not an exact count, so the test does not become
-/// brittle to incidental window-boundary shifts.
-///
-/// Geometry: a 4x2 grid of clusters on a 200px pitch in both axes. Each
-/// cluster's own footprint is 32x32 (`five_clustered_specks`'s doc
-/// comment), so neighbouring clusters sit 200 - 32 = 168px apart --
-/// ten times the 16px merge threshold (2 * margin, margin = 64 / 8 = 8),
-/// so no two clusters can merge even diagonally. The spec's starting
-/// point was a 2000x2000 image; the call-count ratio this test pins does
-/// not depend on image size once clusters clear the merge threshold, so
-/// the image is sized down to 742x342 (just enough to fit the grid plus
-/// slack) to keep the test fast -- disclosed here rather than silently
-/// shrunk.
+/// Pins the batching win: 8 well-separated clusters of 5 specks each (40
+/// defects) must heal through roughly one inpainter call per cluster, not
+/// one per defect. The bound leaves headroom so the test does not depend on
+/// where exactly windows fall. The clusters sit on a 200px pitch, far more
+/// than a 64px window can bridge.
 #[test]
 fn eight_clusters_share_windows_not_per_defect_calls() {
     let (width, height) = (742u32, 342u32);
@@ -277,13 +240,13 @@ fn eight_clusters_share_windows_not_per_defect_calls() {
     }
 }
 
-/// A 6px scratch from corner to corner: the box around it is almost all
-/// clean film.
+/// A scratch from corner to corner, just too wide for the texture tier: the
+/// box around it is almost all clean film.
 fn diagonal_scratch(width: u32, height: u32) -> Vec<bool> {
     let mut mask = vec![false; (width * height) as usize];
     for y in 0..height {
         let x = y * width / height;
-        for x in x..(x + 6).min(width) {
+        for x in x..(x + 24).min(width) {
             mask[(y * width + x) as usize] = true;
         }
     }

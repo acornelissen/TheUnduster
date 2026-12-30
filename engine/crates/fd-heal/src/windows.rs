@@ -9,6 +9,16 @@ pub struct Window {
     pub pixels: Vec<(u32, u32)>,
 }
 
+impl Window {
+    /// A window for one defect, whatever its size.
+    pub fn whole(defect: &Defect) -> Window {
+        Window {
+            bbox: defect.bbox,
+            pixels: defect.pixels.clone(),
+        }
+    }
+}
+
 /// Shares the pixels of `defects` out over as few windows as a single pass
 /// finds, each with a box of at most `reach` pixels a side. Every pixel
 /// lands in exactly one window and no window is empty, because windows are
@@ -48,10 +58,7 @@ pub fn plan_windows(defects: &[&Defect], reach: u32) -> Vec<Window> {
 /// keeping only the cells that hold any of it.
 fn split(defect: &Defect, reach: u32) -> Vec<Window> {
     if fits(&defect.bbox, reach) {
-        return vec![Window {
-            bbox: defect.bbox,
-            pixels: defect.pixels.clone(),
-        }];
+        return vec![Window::whole(defect)];
     }
     let mut cells: BTreeMap<(u32, u32), Vec<(u32, u32)>> = BTreeMap::new();
     for &(x, y) in &defect.pixels {

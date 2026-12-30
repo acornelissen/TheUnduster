@@ -70,7 +70,8 @@ fn main() {
     time_large_frame(inpainter.as_mut());
 }
 
-/// Cost on a 24 MP frame: nothing to do, one long scratch, many specks.
+/// Cost on a 24 MP frame: nothing to do, one long scratch, many
+/// specks, one stroke of the widest brush.
 fn time_large_frame(mut inpainter: Option<&mut Inpainter>) {
     const W: usize = 6000;
     const H: usize = 4000;
@@ -94,11 +95,17 @@ fn time_large_frame(mut inpainter: Option<&mut Inpainter>) {
         }
     }
 
+    let mut stroke = empty.clone();
+    for y in 1000..1512 {
+        stroke[y * W + 1000..y * W + 2500].fill(true);
+    }
+
     println!("\n24 MP frame     model calls  progress calls  seconds");
     for (name, mask) in [
         ("empty mask", empty),
         ("diagonal scratch", scratch),
         ("2000 specks", specks),
+        ("brush stroke", stroke),
     ] {
         let mut img = clean.clone();
         let calls_before = inpainter.as_ref().map_or(0, |i| i.calls());

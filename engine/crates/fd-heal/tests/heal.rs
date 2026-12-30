@@ -1,7 +1,7 @@
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 
-use fd_heal::{heal, Inpainter, TINY_MAX_DIM};
+use fd_heal::{heal, Inpainter};
 use fd_io::{ImageBuf, PixelData};
 
 fn fixtures() -> PathBuf {
@@ -68,17 +68,19 @@ fn unmasked_pixels_are_bit_identical_after_heal() {
 }
 
 #[test]
-fn tiny_defects_use_classical_tier_without_model() {
+fn tiny_defects_are_filled_without_the_model() {
     let mut img = noisy_image(64, 64);
-    // 5px diameter blob: exactly at the TINY_MAX_DIM boundary -> tiny tier
-    let mask = blob_mask(64, 64, 32, 32, TINY_MAX_DIM / 2);
-    let report = heal(&mut img, &mask, None).unwrap();
+    let mask = blob_mask(64, 64, 32, 32, 2);
+    let mut inp =
+        Inpainter::load(&fixtures().join("tiny-inpaint.onnx"), fd_infer::Ep::Cpu).unwrap();
+    let report = heal(&mut img, &mask, Some(&mut inp)).unwrap();
+    assert_eq!(inp.calls(), 0);
     assert_eq!(report.tiny, 1);
     assert_eq!(report.inpainted, 0);
 }
 
 #[test]
-fn large_defect_without_inpainter_falls_back_to_classical() {
+fn large_defect_without_inpainter_falls_back_to_texture() {
     let mut img = noisy_image(128, 128);
     let before = img.clone();
     let mask = blob_mask(128, 128, 64, 64, 10);
@@ -100,7 +102,7 @@ fn large_defect_without_inpainter_falls_back_to_classical() {
 
 #[test]
 fn healed_region_carries_grain() {
-    // inpaint fixture returns a flat mean fill; grain re-synthesis must add
+    // inpaint fixture returns a flat mean fill; donor grain must add
     // texture so the filled region is not flat
     let mut img = noisy_image(200, 160);
     let mask = blob_mask(200, 160, 100, 80, 12);
@@ -133,8 +135,8 @@ fn edge_hugging_inpaint_defect_does_not_panic() {
     let mut img = noisy_image(100, 50);
     let original = img.clone();
     let mut mask = vec![false; 100 * 50];
-    // 40x30 block hugging the bottom-right corner: bbox max_dim 40 >
-    // TINY_MAX_DIM, and the multiple-of-8 crop rounding cuts both the right
+    // 40x30 block hugging the bottom-right corner, wide enough for the
+    // model, and the multiple-of-8 crop rounding cuts both the right
     // and bottom defect extents, so unguarded write-back indexes past the
     // crop buffer (not merely wrapping within it).
     for y in 20..50 {
@@ -159,12 +161,13 @@ fn edge_hugging_inpaint_defect_does_not_panic() {
     }
 }
 
-/// Harder variant: the defect spans the full image width, so no multiple-of-8
-/// crop can contain it on a 100-wide image. The heal must degrade gracefully
-/// (edge slivers may stay unhealed) rather than panic.
+/// Harder variant: the defect spans the full image width, and 100 is not a
+/// multiple of 8. The crop is padded past the image's edge, so every masked
+/// pixel is still filled.
 #[test]
-fn full_width_defect_does_not_panic() {
+fn full_width_defect_is_filled_to_both_edges() {
     let mut img = noisy_image(100, 50);
+    let before = img.to_f32();
     let mut mask = vec![false; 100 * 50];
     for y in 40..50 {
         for x in 0..100 {
@@ -174,6 +177,11 @@ fn full_width_defect_does_not_panic() {
     let mut inpainter = Inpainter::load(&fixtures().join("tiny-inpaint.onnx"), fd_infer::Ep::Cpu)
         .expect("fixture inpainter loads");
     heal(&mut img, &mask, Some(&mut inpainter)).expect("heal succeeds");
+    let after = img.to_f32();
+    let untouched = (0..100 * 50)
+        .filter(|&i| mask[i] && before[i * 3..i * 3 + 3] == after[i * 3..i * 3 + 3])
+        .count();
+    assert_eq!(untouched, 0, "masked pixels left as they were");
 }
 
 /// Progress callback fires once per defect with a stable total, ending at
