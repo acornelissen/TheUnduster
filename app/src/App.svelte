@@ -1660,7 +1660,7 @@
       position: r ? { index: currentIndex, total: r.frames.length } : null,
       // Live count at the current slider threshold once probabilities exist
       // (`detected` flips via a real detect or the activation probe);
-      // otherwise fall back to the roll's persisted 0.5-threshold count, or
+      // otherwise fall back to the roll's persisted count, or
       // null (not yet detected) outside a roll.
       defectCount:
         detected && liveDefectCount !== null

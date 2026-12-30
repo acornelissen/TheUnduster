@@ -223,7 +223,7 @@
   /** One source of truth for defect markers, shared by z/Z navigation and
    * the ring pass: live detections once a detect has run (even when empty --
    * raising the threshold to zero components must not resurrect stale
-   * boxes), otherwise the roll queue's stored 0.5-threshold bboxes. */
+   * boxes), otherwise the bboxes the roll scan stored. */
   function markerSource(): [number, number, number, number][] {
     return detected ? detections : (bboxes ?? []);
   }

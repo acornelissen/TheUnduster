@@ -866,6 +866,18 @@ impl RollState {
         ))
     }
 
+    /// Frame `index`'s sensitivity, for counting its defects at the value the
+    /// filmstrip and status bar show beside the count.
+    pub fn threshold(&self, generation: u64, index: usize) -> Result<f32, String> {
+        let guard = self.roll.lock().map_err(|e| e.to_string())?;
+        if self.generation() != generation {
+            return Err("roll changed during detection; result discarded".to_string());
+        }
+        let roll = guard.as_ref().ok_or("no roll open")?;
+        let frame = roll.frames.get(index);
+        Ok(frame.ok_or_else(|| format!("no frame {index}"))?.threshold)
+    }
+
     /// Sets a frame's threshold together with the recomputed component count
     /// and boxes, in one sidecar write. The sole setter for a frame's
     /// threshold: the operator's sensitivity slider only has fresh
@@ -1155,9 +1167,9 @@ impl RollState {
     }
 
     /// Clears every frame's operator decisions -- threshold, approval,
-    /// strokes, exported flag and provenance -- while KEEPING scan results
-    /// (defect counts/bboxes were computed at the default threshold, and
-    /// the on-disk caches self-invalidate by provenance anyway). The export
+    /// strokes, exported flag and provenance -- while KEEPING scan results.
+    /// Only a count made at another threshold goes with that threshold; the
+    /// scan on reopening counts again from the cached probabilities. The export
     /// stamp stays too: which file we wrote is a fact, not a decision, and
     /// without it the next export would ask about our own files. Backs the
     /// "Reset roll decisions" menu action (TheUnduster-vem); the caller
@@ -1166,7 +1178,11 @@ impl RollState {
         let mut guard = self.roll.lock().map_err(|e| e.to_string())?;
         let roll = guard.as_mut().ok_or("no roll open")?;
         for frame in &mut roll.frames {
-            frame.threshold = default_threshold();
+            if frame.threshold != default_threshold() {
+                frame.threshold = default_threshold();
+                frame.defect_count = None;
+                frame.bboxes = None;
+            }
             frame.approved = false;
             frame.exported = false;
             frame.export_provenance = None;
@@ -1648,15 +1664,19 @@ mod state_tests {
         // The "Reset roll decisions" menu action (TheUnduster-vem):
         // thresholds, approvals, strokes, exported flags and provenance all
         // go; defect counts and bboxes are SCAN results, not decisions, and
-        // survive (they were computed at the default threshold anyway).
+        // survive unless they belong to a threshold that does not.
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.png"), b"x").unwrap();
+        std::fs::write(dir.path().join("b.png"), b"x").unwrap();
         let state = RollState::default();
         state.open(dir.path()).unwrap();
         let generation = state.generation();
-        state
-            .set_threshold_and_components(generation, 0, 0.8, Some(4), Some(vec![[1, 1, 2, 2]]))
-            .unwrap();
+        for (index, threshold) in [(0, 0.8), (1, 0.5)] {
+            let boxes = Some(vec![[1, 1, 2, 2]]);
+            state
+                .set_threshold_and_components(generation, index, threshold, Some(4), boxes)
+                .unwrap();
+        }
         state.set_approved(0, true).unwrap();
         state
             .set_exported(generation, 0, Some("cafe01".to_string()), Some(STAMP))
@@ -1678,8 +1698,11 @@ mod state_tests {
         assert!(!f.exported);
         assert!(f.strokes.is_empty());
         assert!(f.redo_strokes.is_empty());
-        assert_eq!(f.defect_count, Some(4), "scan results must survive");
-        assert_eq!(f.bboxes.as_deref(), Some(&[[1, 1, 2, 2]][..]));
+        assert_eq!(f.defect_count, None, "counted at 0.8, shown at 0.5");
+        assert_eq!(f.bboxes, None);
+        let untouched = &info.frames[1];
+        assert_eq!(untouched.defect_count, Some(4), "scan results must survive");
+        assert_eq!(untouched.bboxes.as_deref(), Some(&[[1, 1, 2, 2]][..]));
         // Export provenance cleared too: a reset frame must never be
         // skipped by the next "Export approved".
         let mut guard = state.roll.lock().unwrap();

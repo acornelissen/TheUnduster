@@ -190,8 +190,7 @@ pub(crate) fn delete_roll_data(
 /// Sets a frame's threshold and, when the frame's image is registry-resident
 /// with probabilities, recomputes and persists its component count and boxes
 /// alongside it -- so the filmstrip's defect-count chip (sourced from the
-/// sidecar) follows the sensitivity slider instead of staying pinned at the
-/// scan's fixed `SCAN_THRESHOLD`. Returns the new count: `None` when the
+/// sidecar) follows the sensitivity slider. Returns the new count: `None` when the
 /// frame isn't resident or has no probabilities yet (nothing to recompute),
 /// or when the write was discarded because the roll changed mid-command --
 /// either way the frontend leaves the chip alone.

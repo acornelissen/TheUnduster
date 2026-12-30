@@ -13,7 +13,7 @@ use crate::heal_pipeline::{
 };
 use crate::image_commands::{DetectProgress, HealProgress};
 use crate::images::{self, build_prob_pyramid_u8, Images};
-use crate::scan::{RollProgress, SCAN_THRESHOLD};
+use crate::scan::RollProgress;
 use crate::{detect, emit_tiles_revised, export, jobs, models, roll, stamp_or_skip};
 
 /// One background job's identity; the payload for the `job-queued`,
@@ -207,11 +207,15 @@ async fn run_job(app: &tauri::AppHandle, generation: u64, job: jobs::Job) -> Res
                             narrate(&app_for_progress, resident_id, step);
                             cancel_check(&app_for_progress)
                         })?;
+                    // Read after the detection; see scan_once.
+                    let threshold = app_for_progress
+                        .state::<roll::RollState>()
+                        .threshold(generation, index)?;
                     let bboxes = images::components_from_probs(
                         &probs,
                         frame.image.width,
                         frame.image.height,
-                        SCAN_THRESHOLD,
+                        threshold,
                     );
                     let pyramid = level_dims.map(|dims| build_prob_pyramid_u8(&probs, &dims));
                     Ok::<_, String>((probs, hash, pyramid, bboxes))

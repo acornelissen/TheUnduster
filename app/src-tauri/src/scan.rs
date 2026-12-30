@@ -8,14 +8,6 @@ use tauri::{Emitter, Manager, State};
 use crate::heal_pipeline::{detect_probs, SourceFrame};
 use crate::{cache, images, models, roll, stamp_or_skip};
 
-/// Fixed threshold for the background queue's stored bboxes/count. The
-/// operator's per-frame sensitivity slider (Task 2's `set_frame_threshold`)
-/// only affects live overlay/z-navigation on the activated frame; the queue
-/// runs once per roll at a stable threshold so counts are comparable across
-/// frames regardless of what the operator was looking at when the queue
-/// reached them.
-pub(crate) const SCAN_THRESHOLD: f32 = 0.5;
-
 #[derive(serde::Serialize, Clone)]
 pub(crate) struct RollProgress {
     pub(crate) index: usize,
@@ -249,11 +241,16 @@ async fn scan_once(app: &tauri::AppHandle, plan: &roll::ScanPlan) {
                 }
                 ControlFlow::Continue(())
             })?;
+            // Read after the detection, which takes seconds in which the
+            // operator can move the slider.
+            let threshold = app_for_task
+                .state::<roll::RollState>()
+                .threshold(generation, index)?;
             let bboxes = images::components_from_probs(
                 &probs,
                 frame.image.width,
                 frame.image.height,
-                SCAN_THRESHOLD,
+                threshold,
             );
             Ok::<_, String>(bboxes)
             // `frame` (the full-res pixels) drops here, before the task
