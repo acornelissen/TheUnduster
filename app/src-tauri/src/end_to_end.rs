@@ -168,6 +168,22 @@ impl Session {
         .unwrap();
     }
 
+    /// Runs a prefetch and returns whether the frame is resident after it.
+    fn prefetch(&self, index: usize) -> bool {
+        job_worker::enqueue_job(
+            self.app.handle().clone(),
+            self.app.state(),
+            self.app.state(),
+            JobKind::Prefetch,
+            index,
+            false,
+        )
+        .unwrap();
+        self.wait_for("job-done");
+        let roll = self.app.state::<RollState>();
+        roll.image_id(index).unwrap().is_some()
+    }
+
     fn heal(&self, index: usize) {
         self.enqueue_heal(index);
         let (done, _) = self.wait_for("job-done");
@@ -402,6 +418,24 @@ fn a_colour_profile_changes_the_screen_and_nothing_else() {
         assert!(plain.2.icc.is_none() && tagged.2.icc.is_some());
         assert!(plain.3 != tagged.3, "the profile never reached the screen");
     }
+}
+
+#[test]
+fn a_prefetch_for_a_frame_the_operator_has_left_is_dropped() {
+    let session = Session::with_detector();
+    for name in ["raw2.png", "raw3.png"] {
+        std::fs::copy(
+            session.roll.path().join("raw1.png"),
+            session.roll.path().join(name),
+        )
+        .unwrap();
+    }
+    session.open();
+    session.activate(0);
+    assert!(session.prefetch(1));
+    assert!(!session.prefetch(3), "decoded for nothing");
+    session.activate(2);
+    assert!(session.prefetch(3));
 }
 
 #[test]

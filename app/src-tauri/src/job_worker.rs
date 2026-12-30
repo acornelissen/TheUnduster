@@ -508,6 +508,13 @@ async fn run_job<R: tauri::Runtime>(
                 }
             }
             let roll_state = app.state::<roll::RollState>();
+            // The operator can page on faster than frames decode; one they
+            // have left behind would only push out something useful.
+            if let Some(current) = roll_state.current_index()? {
+                if index.abs_diff(current) > 1 {
+                    return Ok(());
+                }
+            }
             let queue = app.state::<jobs::JobQueue>();
             let info = decode_and_insert(&images_state, path, None::<fn()>).await?;
             // Tie-loss registration, NOT activation's supersede: the operator
