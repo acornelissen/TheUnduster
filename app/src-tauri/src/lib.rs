@@ -22,6 +22,26 @@ struct Progress {
     stage: &'static str,
 }
 
+#[derive(serde::Serialize, Clone)]
+struct TilesRevised {
+    id: u64,
+    revs: images::TileRevs,
+}
+
+/// Tells the webview which tile revisions to ask for from now on. Call after
+/// every write of healed pixels or probabilities to the registry, without
+/// holding its lock. Order does not matter: the frontend keeps the highest.
+fn emit_tiles_revised(app: &tauri::AppHandle, id: u64) {
+    let revs = app
+        .state::<Mutex<Images>>()
+        .lock()
+        .ok()
+        .and_then(|images| images.tile_revs(id));
+    if let Some(revs) = revs {
+        let _ = app.emit("tiles-revised", TilesRevised { id, revs });
+    }
+}
+
 #[tauri::command]
 async fn open_image(
     app: tauri::AppHandle,
@@ -201,6 +221,7 @@ async fn run_detect(
             ));
         }
     }
+    emit_tiles_revised(app, id);
     // Post-detect component count via the same off-lock spawn_blocking shape
     // as the components/set_frame_threshold commands: this was the last sync
     // CCL under the Images lock (TheUnduster-u98). Still primes the memo for
@@ -383,11 +404,14 @@ async fn run_heal(
         })
         .await
         .map_err(|e| e.to_string())??;
-    let mut images = images.lock().map_err(|e| e.to_string())?;
     let parts = (original, healed.clone(), mask.clone());
-    if !images.set_healed(id, healed, pyramid, mask, provenance) {
-        return Err(format!("image {id} closed during healing"));
+    {
+        let mut images = images.lock().map_err(|e| e.to_string())?;
+        if !images.set_healed(id, healed, pyramid, mask, provenance) {
+            return Err(format!("image {id} closed during healing"));
+        }
     }
+    emit_tiles_revised(app, id);
     let summary = HealSummary {
         id,
         defects: report.defects,
@@ -982,12 +1006,12 @@ async fn activate_frame(
             images.image(id)
         };
         if let Some(image) = known {
-            let (levels, healed) = {
+            let (levels, revs) = {
                 let images = images.lock().map_err(|e| e.to_string())?;
                 let levels = images
                     .level_dims(id)
                     .ok_or_else(|| format!("no image {id}"))?;
-                (levels, images.has_healed(id))
+                (levels, images.tile_revs(id).unwrap_or_default())
             };
             let info = ImageInfo {
                 id,
@@ -997,7 +1021,7 @@ async fn activate_frame(
                     .into_iter()
                     .map(|(width, height)| images::LevelInfo { width, height })
                     .collect(),
-                healed,
+                revs,
             };
             // Reuse path never emits "decoding"/"building-pyramid", but the
             // frontend's loading state is only cleared on "ready" -- without
@@ -1082,6 +1106,7 @@ async fn activate_frame(
                 if let Ok(mut guard) = app_for_restore.state::<Mutex<Images>>().lock() {
                     guard.set_probs_built(id, probs, pyramid);
                 }
+                emit_tiles_revised(&app_for_restore, id);
             }
         });
     }
@@ -1894,10 +1919,13 @@ async fn run_job(app: &tauri::AppHandle, generation: u64, job: jobs::Job) -> Res
             // directory or is discarded there, never in the wrong roll.
             if job.generation == app.state::<roll::RollState>().generation() {
                 if let (Some(id), Some(pyramid)) = (current_id, pyramid) {
-                    let mut images = images_state.lock().map_err(|e| e.to_string())?;
                     // A frame closed mid-job is benign for a background detect:
                     // the sidecar result below still lands.
-                    images.set_probs_built(id, probs, pyramid);
+                    images_state
+                        .lock()
+                        .map_err(|e| e.to_string())?
+                        .set_probs_built(id, probs, pyramid);
+                    emit_tiles_revised(app, id);
                 }
             }
             let count = bboxes.len();
@@ -2139,10 +2167,13 @@ async fn run_job(app: &tauri::AppHandle, generation: u64, job: jobs::Job) -> Res
             // and content-validated, so it is safe regardless of generation.
             if job.generation == app.state::<roll::RollState>().generation() {
                 if let (Some(id), Some(pyramid)) = (current_id, pyramid) {
-                    let mut images = images_state.lock().map_err(|e| e.to_string())?;
                     // A frame closed mid-heal is benign here: the heal cache
                     // already holds the result for the next activation or export.
-                    images.set_healed(id, healed, pyramid, mask, provenance);
+                    images_state
+                        .lock()
+                        .map_err(|e| e.to_string())?
+                        .set_healed(id, healed, pyramid, mask, provenance);
+                    emit_tiles_revised(app, id);
                 }
             }
             Ok(())

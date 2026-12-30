@@ -1,4 +1,5 @@
 import { TILE } from "./viewport";
+import { isOutdatedTile, type TileRevs } from "./tilerevs";
 
 const VERT = `#version 300 es
 in vec2 pos;
@@ -35,11 +36,6 @@ void main() {
   // trial): masks must read at a glance; subtlety costs missed defects.
   color = mix(base, vec4(1.0, 0.05, 0.05, 1.0), hit * 0.9);
 }`;
-
-/** Maps a tile's rgba path to its probability-layer counterpart. */
-export function probPathFor(path: string): string {
-  return "/probs" + path;
-}
 
 const RING_VERT = `#version 300 es
 in vec2 corner;
@@ -151,6 +147,16 @@ export class TextureStore<T> {
     }
   }
 
+  /** Evict the entries whose key matches, freeing their textures. */
+  drop(matches: (key: string) => boolean): void {
+    for (const [k, e] of this.entries) {
+      if (!matches(k)) continue;
+      this.entries.delete(k);
+      this.used -= e.bytes;
+      this.onEvict(e.value);
+    }
+  }
+
   /** Evict everything, running onEvict for each so GPU textures are freed. */
   clear(): void {
     for (const e of this.entries.values()) this.onEvict(e.value);
@@ -245,8 +251,7 @@ export class TileRenderer {
 
   /** Fetch a tile via tiles:// and upload it; no-op if cached or in flight.
    * `single` uploads as a single-channel R8 probability texture instead of
-   * RGBA; a 404 (no detection yet) is simply not cached, so a later detect
-   * can retry the same path (the pending guard clears in finally either way). */
+   * RGBA; a 404 (a revision replaced since) is simply not cached. */
   private ensure(
     path: string,
     expectedW: number,
@@ -299,6 +304,11 @@ export class TileRenderer {
     return undefined;
   }
 
+  /** Frees the textures of image `id` that a re-heal or re-detect replaced. */
+  dropOutdated(id: number, revs: TileRevs): void {
+    this.textures.drop((path) => isOutdatedTile(path, id, revs));
+  }
+
   /** Draw one frame. tiles come from visibleTiles(), coarse first.
    * overlay.enabled/threshold drive uniforms only — never triggers a fetch;
    * prob textures already hold raw probabilities fetched via ensure().
@@ -310,7 +320,7 @@ export class TileRenderer {
   draw(
     tiles: {
       path: string;
-      probPath: string;
+      probPath: string | null;
       screenX: number;
       screenY: number;
       screenW: number;
@@ -366,7 +376,7 @@ export class TileRenderer {
       gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STREAM_DRAW);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, tex);
-      const probTex = overlay.enabled
+      const probTex = overlay.enabled && t.probPath
         ? this.ensure(t.probPath, t.tileW, t.tileH, { single: true })
         : undefined;
       gl.activeTexture(gl.TEXTURE1);

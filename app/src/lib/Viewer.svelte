@@ -3,7 +3,8 @@
   import { invoke } from "@tauri-apps/api/core";
   import Icon from "./Icon.svelte";
   import { fitZoom, visibleTiles, ringsFor, ringForBbox, wheelZoomFactor, TILE, type Level } from "./viewport";
-  import { TileRenderer, probPathFor, type StrokeSegment } from "./renderer";
+  import { TileRenderer, type StrokeSegment } from "./renderer";
+  import { healedTilePath, originalTilePath, probTilePath, type TileRevs } from "./tilerevs";
   import {
     screenToImage,
     stepRadius,
@@ -20,7 +21,6 @@
     width: number;
     height: number;
     levels: Level[];
-    healed: boolean;
   }
 
   interface Overlay {
@@ -32,7 +32,7 @@
     info,
     overlay,
     detected,
-    healedAvailable,
+    revs,
     onRequestDetect,
     onRequestHeal,
     bboxes = null,
@@ -45,7 +45,7 @@
     info: ImageInfo;
     overlay: Overlay;
     detected: boolean;
-    healedAvailable: boolean;
+    revs: TileRevs;
     onRequestDetect: () => void;
     onRequestHeal: () => void;
     bboxes?: [number, number, number, number][] | null;
@@ -55,6 +55,8 @@
     onBrushLimit?: (message: string) => void;
     onDetectionsChange?: (count: number) => void;
   } = $props();
+
+  const healedAvailable = $derived(revs.healed > 0);
 
   let canvas: HTMLCanvasElement;
   let renderer: TileRenderer | undefined;
@@ -164,6 +166,17 @@
       showHealed = false;
       wipeActive = false;
     }
+  });
+
+  // A re-heal or re-detect landed: the next draw asks for the new tiles by
+  // their new paths, and the replaced ones would only take up budget.
+  $effect(() => {
+    // Read outside the optional call: `renderer` does not exist yet on the
+    // first run, and a skipped call would leave the effect without triggers.
+    const { id } = info;
+    const current = revs;
+    renderer?.dropOutdated(id, current);
+    requestFrame();
   });
 
   export async function refreshDetections(threshold: number) {
@@ -392,10 +405,11 @@
         const l = info.levels[t.level];
         const tileW = Math.min(l.width - t.tx * TILE, TILE);
         const tileH = Math.min(l.height - t.ty * TILE, TILE);
-        const base = `/${info.id}/${t.level}/${t.tx}/${t.ty}`;
         return {
-          path: healed ? `/healed${base}` : base,
-          probPath: probPathFor(base),
+          path: healed
+            ? healedTilePath(info.id, revs, t.level, t.tx, t.ty)
+            : originalTilePath(info.id, t.level, t.tx, t.ty),
+          probPath: probTilePath(info.id, revs, t.level, t.tx, t.ty),
           screenX: t.screenX,
           screenY: t.screenY,
           screenW: t.screenW,

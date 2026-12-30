@@ -17,6 +17,7 @@
   import { enqueueExport, healedFileName, type ExportOutcome } from "./lib/export";
   import { routeDrop, type PathKind } from "./lib/drop";
   import type { Level } from "./lib/viewport";
+  import { latestRevs, type TileRevs } from "./lib/tilerevs";
   import { undoStroke, redoStroke, type StrokeData } from "./lib/brush";
   import {
     composeActivity,
@@ -41,7 +42,7 @@
     width: number;
     height: number;
     levels: Level[];
-    healed: boolean;
+    revs: TileRevs;
   }
 
   interface FrameInfo {
@@ -63,6 +64,23 @@
   }
 
   let info: ImageInfo | null = $state(null);
+  // Newest known tile revisions by image id. Separate from `info` because a
+  // heal can land, and be reported, before the activation that shows the
+  // image resolves here.
+  let tileRevs: Record<number, TileRevs> = $state({});
+  const revs = $derived.by(() =>
+    info ? latestRevs(tileRevs[info.id], info.revs) : { healed: 0, probs: 0 },
+  );
+
+  $effect(() => {
+    const un = listen<{ id: number; revs: TileRevs }>("tiles-revised", (e) => {
+      tileRevs[e.payload.id] = latestRevs(tileRevs[e.payload.id], e.payload.revs);
+    });
+    return () => {
+      un.then((f) => f());
+    };
+  });
+
   let toastList: Toast[] = $state([]);
   let activityLog: { id: number; time: string; level: string; message: string }[] = $state([]);
   let logOpen = $state(false);
@@ -277,7 +295,7 @@
   let healInputs: Record<string, { threshold: number; strokeCount: number }> = $state({});
   // Roll-mode only: frame index -> whether the on-disk heal cache matches
   // that frame's CURRENT inputs, i.e. whether reactivating it would replay
-  // an existing heal instantly. Distinct from `info.healed` (live registry
+  // an existing heal instantly. Distinct from `revs.healed` (live registry
   // state, cleared the moment a frame is evicted) -- this is what lets the
   // filmstrip badge and the current-frame status fragment keep showing
   // "healed" for a frame the operator merely navigated away from. Filled by
@@ -441,18 +459,15 @@
           // full stop, whether or not it's the frame on screen.
           healedCached[e.payload.index] = true;
         }
-        // Index-guarded on purpose: only refresh detections / mark healed when
-        // the completed job belongs to the frame still on screen. Activity
+        // Index-guarded on purpose: only refresh detections when the
+        // completed job belongs to the frame still on screen (healed tiles
+        // announce themselves through tiles-revised). Activity
         // flags themselves are derived (see `rollDetecting`/`rollHealing`), so
         // there is nothing to clear here for a stale/navigated-away index.
         if (e.payload.index === currentIndex) {
           if (e.payload.kind === "detect") {
             detected = true;
             void viewer?.refreshDetections(overlay.threshold);
-          } else if (e.payload.kind === "heal" && info) {
-            // Export completions land here too now; only a heal makes the
-            // registry's healed tiles real, so only a heal may claim healed.
-            info = { ...info, healed: true };
           }
         }
       },
@@ -1332,7 +1347,7 @@
     // values ARE the provenance inputs that matched the cache -- capture
     // them so the staleness check has something to compare against. A real
     // capture point (heal job-done) always overwrites this if one exists.
-    if (result.healed && !(`roll:${index}` in healInputs)) {
+    if (result.revs.healed > 0 && !(`roll:${index}` in healInputs)) {
       healInputs[`roll:${index}`] = {
         threshold: persistedThreshold,
         strokeCount: persistedStrokeCount,
@@ -1573,7 +1588,6 @@
       if (key) {
         healInputs[key] = { threshold: healThreshold, strokeCount: healStrokes.length };
       }
-      info = { ...info, healed: true };
     } catch (e) {
       pushError(String(e));
     } finally {
@@ -1674,8 +1688,8 @@
             ? r.frames[currentIndex].defect_count
             : null,
       threshold: overlay.threshold,
-      healed: info?.healed ?? false,
-      // Roll-only (single-image mode has no heal-cache probe -- `info.healed`
+      healed: revs.healed > 0,
+      // Roll-only (single-image mode has no heal-cache probe -- `revs.healed`
       // already covers it there). Absent entry reads as false, same as
       // `healedCached`'s own "never probed" default.
       healedCached: r ? (healedCached[currentIndex] ?? false) : false,
@@ -1954,7 +1968,7 @@
           <Icon name="heal" /> {isHealing ? "Healing..." : "Heal"}
         </button>
         {#if !roll}
-          <button class="btn" title="Export" onclick={exportSingle} disabled={!info.healed || exportingSingle}>
+          <button class="btn" title="Export" onclick={exportSingle} disabled={revs.healed === 0 || exportingSingle}>
             <Icon name="export" /> {exportingSingle ? "Exporting..." : "Export"}
           </button>
         {/if}
@@ -2070,7 +2084,7 @@
         {info}
         {overlay}
         {detected}
-        healedAvailable={info.healed ?? false}
+        {revs}
         onRequestDetect={requestDetect}
         onRequestHeal={requestHeal}
         bboxes={roll ? roll.frames[displayedIndex].bboxes : null}

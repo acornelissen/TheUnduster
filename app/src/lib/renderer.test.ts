@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { probPathFor, TextureStore } from "./renderer";
+import { TextureStore } from "./renderer";
 
 describe("TextureStore", () => {
   it("evicts least-recently-used past the budget", () => {
@@ -16,9 +16,18 @@ describe("TextureStore", () => {
   });
 });
 
-describe("probPathFor", () => {
-  it("prefixes the layer and preserves the tile path", () => {
-    expect(probPathFor("/3/0/1/2")).toBe("/probs/3/0/1/2");
+describe("TextureStore.drop", () => {
+  it("frees matching entries and returns their bytes to the budget", () => {
+    const store = new TextureStore<number>(2000);
+    const freed: number[] = [];
+    store.onEvict = (t) => freed.push(t);
+    store.put("old", 1, 1000);
+    store.put("keep", 2, 1000);
+    store.drop((key) => key === "old");
+    expect(freed).toEqual([1]);
+    store.put("new", 3, 1000); // fits only if "old" gave its bytes back
+    expect(freed).toEqual([1]);
+    expect(store.get("keep")).toBe(2);
   });
 });
 

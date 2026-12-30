@@ -42,13 +42,22 @@ pub struct LevelInfo {
     pub height: u32,
 }
 
+/// How often each replaceable tile layer of an image has been written; 0
+/// means never. Part of the layer's tile URLs, so a texture the webview
+/// fetched before a re-heal or re-detect can never pass for the new one.
+#[derive(Serialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TileRevs {
+    pub healed: u64,
+    pub probs: u64,
+}
+
 #[derive(Serialize, Clone, Debug)]
 pub struct ImageInfo {
     pub id: u64,
     pub width: u32,
     pub height: u32,
     pub levels: Vec<LevelInfo>,
-    pub healed: bool,
+    pub revs: TileRevs,
 }
 
 /// A frame's healed pixels: a deep copy of the original with defects filled,
@@ -93,6 +102,7 @@ struct Entry {
     /// every probs writer (`set_probs_built`; `close` drops the whole entry).
     components_memo: Option<(u8, Vec<[u32; 4]>)>,
     healed: Option<HealedData>,
+    revs: TileRevs,
     /// Source stamp captured immediately BEFORE this entry's pixels were
     /// decoded (activation/open time). Cache writes made later from these
     /// registry pixels must use THIS stamp, not a fresh stat at operation
@@ -220,7 +230,7 @@ impl Images {
             width: prepared.image.width,
             height: prepared.image.height,
             levels,
-            healed: false,
+            revs: TileRevs::default(),
         };
         self.entries.insert(
             id,
@@ -230,6 +240,7 @@ impl Images {
                 probs: None,
                 components_memo: None,
                 healed: None,
+                revs: TileRevs::default(),
                 stamp: prepared.stamp,
                 source: prepared.source,
             },
@@ -351,6 +362,7 @@ impl Images {
             mask,
             provenance,
         });
+        entry.revs.healed += 1;
         true
     }
 
@@ -364,8 +376,8 @@ impl Images {
         Some(threshold_mask_from_probs(probs, threshold))
     }
 
-    pub fn has_healed(&self, id: u64) -> bool {
-        self.entries.get(&id).is_some_and(|e| e.healed.is_some())
+    pub fn tile_revs(&self, id: u64) -> Option<TileRevs> {
+        self.entries.get(&id).map(|e| e.revs)
     }
 
     /// True once a detection has stored probabilities for this image. The
@@ -395,9 +407,13 @@ impl Images {
     }
 
     // Served by the tiles:// protocol for the /healed/{id}/{level}/{tx}/{ty} layer.
-    pub fn healed_tile(&self, id: u64, level: u8, tx: u32, ty: u32) -> Option<Tile> {
-        let healed = self.entries.get(&id)?.healed.as_ref()?;
-        healed.pyramid.tile(level, tx, ty)
+    /// None unless `rev` is the heal that is resident now.
+    pub fn healed_tile(&self, id: u64, rev: u64, level: u8, tx: u32, ty: u32) -> Option<Tile> {
+        let entry = self.entries.get(&id)?;
+        if rev != entry.revs.healed {
+            return None;
+        }
+        entry.healed.as_ref()?.pyramid.tile(level, tx, ty)
     }
 
     /// Store native-res u8-quantized probabilities from detection (fresh
@@ -449,12 +465,24 @@ impl Images {
         // Fresh probabilities invalidate any memoized component walk -- it
         // was computed against the probs this call just replaced.
         entry.components_memo = None;
+        entry.revs.probs += 1;
         true
     }
 
-    /// Single-channel probability tile, edge-sized like RGBA tiles.
-    pub fn prob_tile(&self, id: u64, level: u8, tx: u32, ty: u32) -> Option<(u32, u32, Vec<u8>)> {
+    /// Single-channel probability tile, edge-sized like RGBA tiles. None
+    /// unless `rev` is the detection that is resident now.
+    pub fn prob_tile(
+        &self,
+        id: u64,
+        rev: u64,
+        level: u8,
+        tx: u32,
+        ty: u32,
+    ) -> Option<(u32, u32, Vec<u8>)> {
         let entry = self.entries.get(&id)?;
+        if rev != entry.revs.probs {
+            return None;
+        }
         let (_, pyramid) = entry.probs.as_ref()?;
         let l = pyramid.levels.get(level as usize)?;
         level_tile(l.width, l.height, &l.data, tx, ty)
@@ -667,7 +695,7 @@ mod tests {
             }
         }
         images.set_probs(info.id, probs.clone());
-        let (w, h, bytes) = images.prob_tile(info.id, 0, 0, 0).unwrap();
+        let (w, h, bytes) = images.prob_tile(info.id, 1, 0, 0, 0).unwrap();
         assert_eq!((w, h), (512, 400));
         assert_eq!(bytes.len(), (512 * 400) as usize);
         assert!(bytes[100 * 512 + 200] > 200);
@@ -675,7 +703,7 @@ mod tests {
         assert_eq!(comps.len(), 1);
         let b = comps[0];
         assert_eq!((b[0], b[1], b[2], b[3]), (200, 100, 205, 104));
-        assert!(images.prob_tile(999, 0, 0, 0).is_none());
+        assert!(images.prob_tile(999, 1, 0, 0, 0).is_none());
         assert!(images.components(info.id, 0.9).unwrap().is_empty());
     }
 
@@ -875,9 +903,8 @@ mod tests {
         let path = temp_png(&dir, 600, 400);
         let mut images = Images::default();
         let info = images.open(&path).unwrap();
-        assert!(!info.healed);
-        assert!(!images.has_healed(info.id));
-        assert!(images.healed_tile(info.id, 0, 0, 0).is_none());
+        assert_eq!(info.revs.healed, 0);
+        assert!(images.healed_tile(info.id, 0, 0, 0, 0).is_none());
 
         let original = images.image(info.id).unwrap();
         let mut healed_buf = (*original).clone();
@@ -892,8 +919,8 @@ mod tests {
         let digest = [1u8; 32];
         assert!(images.set_healed(info.id, healed.clone(), pyramid, mask.clone(), Some(digest)));
 
-        assert!(images.has_healed(info.id));
-        let t = images.healed_tile(info.id, 0, 0, 0).unwrap();
+        assert_eq!(images.tile_revs(info.id).unwrap().healed, 1);
+        let t = images.healed_tile(info.id, 1, 0, 0, 0).unwrap();
         assert_eq!(t.rgba[0], 255); // healed pixels, not original
         let (orig, heal, m) = images.healed_parts(info.id, &digest).unwrap();
         assert_eq!(orig.width, heal.width);
@@ -903,8 +930,8 @@ mod tests {
         assert!(images.retained_bytes(info.id).unwrap() > base_bytes + 600 * 400);
 
         images.close(info.id);
-        assert!(images.healed_tile(info.id, 0, 0, 0).is_none());
-        assert!(!images.has_healed(info.id));
+        assert!(images.healed_tile(info.id, 1, 0, 0, 0).is_none());
+        assert!(images.tile_revs(info.id).is_none());
     }
 
     /// Heals `id` to a flat `value`, so tiles from different heals differ.
@@ -926,9 +953,28 @@ mod tests {
         let mut images = Images::default();
         let id = images.open(&path).unwrap().id;
         heal_flat(&mut images, id, 10);
-        assert_eq!(images.healed_tile(id, 0, 0, 0).unwrap().rgba[0], 10);
+        assert_eq!(images.healed_tile(id, 1, 0, 0, 0).unwrap().rgba[0], 10);
         heal_flat(&mut images, id, 20);
-        assert_eq!(images.healed_tile(id, 0, 0, 0).unwrap().rgba[0], 20);
+        assert_eq!(images.healed_tile(id, 2, 0, 0, 0).unwrap().rgba[0], 20);
+        assert!(
+            images.healed_tile(id, 1, 0, 0, 0).is_none(),
+            "a request for the first heal must not get the second's pixels"
+        );
+    }
+
+    #[test]
+    fn a_second_detection_retires_the_probability_tiles_of_the_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = temp_png(&dir, 64, 48);
+        let mut images = Images::default();
+        let id = images.open(&path).unwrap().id;
+        assert!(images.prob_tile(id, 0, 0, 0, 0).is_none());
+        assert!(images.set_probs(id, vec![10; 64 * 48]));
+        assert_eq!(images.prob_tile(id, 1, 0, 0, 0).unwrap().2[0], 10);
+        assert!(images.set_probs(id, vec![20; 64 * 48]));
+        assert_eq!(images.tile_revs(id).unwrap().probs, 2);
+        assert_eq!(images.prob_tile(id, 2, 0, 0, 0).unwrap().2[0], 20);
+        assert!(images.prob_tile(id, 1, 0, 0, 0).is_none());
     }
 
     #[test]
@@ -1126,7 +1172,7 @@ mod tests {
         assert_eq!(restored, probs);
 
         assert!(images.set_probs(info.id, restored));
-        let (w, h, bytes) = images.prob_tile(info.id, 0, 0, 0).unwrap();
+        let (w, h, bytes) = images.prob_tile(info.id, 1, 0, 0, 0).unwrap();
         assert_eq!((w, h), (64, 48));
         assert_eq!(bytes, probs);
     }

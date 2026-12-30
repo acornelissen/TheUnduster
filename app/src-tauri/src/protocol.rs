@@ -5,15 +5,20 @@ use crate::images::Images;
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Layer {
     Rgba,
-    Probs,
+    /// `rev` as in [`crate::images::TileRevs`]; any but the current one 404s.
+    Probs {
+        rev: u64,
+    },
     Thumb,
-    Healed,
+    Healed {
+        rev: u64,
+    },
 }
 
 /// Parses:
 /// - "/{id}/{level}/{tx}/{ty}" (Rgba)
-/// - "/probs/{id}/{level}/{tx}/{ty}" (Probs)
-/// - "/healed/{id}/{level}/{tx}/{ty}" (Healed)
+/// - "/probs/{id}/{rev}/{level}/{tx}/{ty}" (Probs)
+/// - "/healed/{id}/{rev}/{level}/{tx}/{ty}" (Healed)
 /// - "/thumb/{index}" (Thumb; level/tx/ty are unused and returned as 0)
 ///
 /// Leading slash optional on all four forms.
@@ -30,15 +35,21 @@ pub fn parse_tile_path(path: &str) -> Option<(Layer, u64, u8, u32, u32)> {
         }
         return Some((Layer::Thumb, index, 0, 0, 0));
     }
-    let (layer, rest) = match trimmed.strip_prefix("probs/") {
-        Some(rest) => (Layer::Probs, rest),
-        None => match trimmed.strip_prefix("healed/") {
-            Some(rest) => (Layer::Healed, rest),
-            None => (Layer::Rgba, trimmed),
-        },
+    let mut parts = trimmed.split('/');
+    let first = parts.next()?;
+    let (layer, id) = match first {
+        "probs" | "healed" => {
+            let id = parts.next()?.parse().ok()?;
+            let rev = parts.next()?.parse().ok()?;
+            let layer = if first == "probs" {
+                Layer::Probs { rev }
+            } else {
+                Layer::Healed { rev }
+            };
+            (layer, id)
+        }
+        id => (Layer::Rgba, id.parse().ok()?),
     };
-    let mut parts = rest.split('/');
-    let id = parts.next()?.parse().ok()?;
     let level = parts.next()?.parse().ok()?;
     let tx = parts.next()?.parse().ok()?;
     let ty = parts.next()?.parse().ok()?;
@@ -123,7 +134,7 @@ pub fn tile_response(
                 }
             }
         }
-        Layer::Rgba | Layer::Probs | Layer::Healed => {
+        Layer::Rgba | Layer::Probs { .. } | Layer::Healed { .. } => {
             let Ok(images) = images.lock() else {
                 return respond(500, Vec::new(), 0, 0);
             };
@@ -139,21 +150,22 @@ pub fn tile_response(
                         respond(404, Vec::new(), 0, 0)
                     }
                 },
-                Layer::Probs => match images.prob_tile(id, level, tx, ty) {
+                Layer::Probs { rev } => match images.prob_tile(id, rev, level, tx, ty) {
                     Some((w, h, bytes)) => respond(200, bytes, w, h),
                     None => {
-                        // Expected pre-detection; still logged in dev so blank-canvas
-                        // sessions can tell harmless probs 404s from real rgba ones.
+                        // Expected when a re-detect just landed; still logged in dev so
+                        // blank-canvas sessions can tell harmless probs 404s from real
+                        // rgba ones.
                         #[cfg(debug_assertions)]
-                        eprintln!("[tiles] 404 probs {path} (no detection yet is normal)");
+                        eprintln!("[tiles] 404 probs {path} (not the current detection)");
                         respond(404, Vec::new(), 0, 0)
                     }
                 },
-                Layer::Healed => match images.healed_tile(id, level, tx, ty) {
+                Layer::Healed { rev } => match images.healed_tile(id, rev, level, tx, ty) {
                     Some(tile) => respond(200, tile.rgba, tile.width, tile.height),
                     None => {
                         #[cfg(debug_assertions)]
-                        eprintln!("[tiles] 404 healed {path} (no heal yet is normal)");
+                        eprintln!("[tiles] 404 healed {path} (not the current heal)");
                         respond(404, Vec::new(), 0, 0)
                     }
                 },
@@ -185,11 +197,11 @@ mod tests {
     #[test]
     fn parses_probs_layer() {
         assert_eq!(
-            parse_tile_path("/probs/3/1/7/2"),
-            Some((Layer::Probs, 3, 1, 7, 2))
+            parse_tile_path("/probs/3/9/1/7/2"),
+            Some((Layer::Probs { rev: 9 }, 3, 1, 7, 2))
         );
         assert_eq!(parse_tile_path("/3/1/7/2"), Some((Layer::Rgba, 3, 1, 7, 2)));
-        assert_eq!(parse_tile_path("/probs/3/1/7"), None);
+        assert_eq!(parse_tile_path("/probs/3/1/7/2"), None);
         assert_eq!(parse_tile_path("/unknown/3/1/7/2"), None);
     }
 
@@ -218,7 +230,7 @@ mod tests {
         let images = Mutex::new(Images::default());
         let roll = Mutex::new(None);
         assert_eq!(
-            tile_response(&images, &roll, "/probs/1/0/0/0").status(),
+            tile_response(&images, &roll, "/probs/1/0/0/0/0").status(),
             404
         );
     }
@@ -298,11 +310,11 @@ mod tests {
     #[test]
     fn parses_healed_layer() {
         assert_eq!(
-            parse_tile_path("/healed/3/1/7/2"),
-            Some((Layer::Healed, 3, 1, 7, 2))
+            parse_tile_path("/healed/3/9/1/7/2"),
+            Some((Layer::Healed { rev: 9 }, 3, 1, 7, 2))
         );
-        assert_eq!(parse_tile_path("/healed/3/1/7"), None);
-        assert_eq!(parse_tile_path("/healed/3/1/7/2/9"), None);
+        assert_eq!(parse_tile_path("/healed/3/1/7/2"), None);
+        assert_eq!(parse_tile_path("/healed/3/9/1/7/2/9"), None);
     }
 
     #[test]
@@ -310,7 +322,7 @@ mod tests {
         let images = Mutex::new(Images::default());
         let roll = Mutex::new(None);
         assert_eq!(
-            tile_response(&images, &roll, "/healed/1/0/0/0").status(),
+            tile_response(&images, &roll, "/healed/1/0/0/0/0").status(),
             404
         );
     }
