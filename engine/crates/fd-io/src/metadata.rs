@@ -6,9 +6,10 @@
 //!
 //! Not carried: the EXIF sub-IFD and GPS directory of a TIFF source. The tiff
 //! crate 0.9.1 encoder cannot write a directory that another tag points to.
-//! JPEG and PNG sources keep their EXIF block whole.
+//! JPEG and PNG sources keep their EXIF block, but for the thumbnail in it.
 
-use std::io::{Read, Seek};
+use std::io::{Cursor, Read, Seek};
+use std::ops::Range;
 
 use crate::ifd::Ifd;
 
@@ -100,8 +101,8 @@ pub struct Metadata {
     /// Text by tag number: description, make, model, software,
     /// date and time, artist, copyright.
     pub text: Vec<(u16, String)>,
-    /// The EXIF block of a JPEG or PNG source, without the "Exif\0\0" prefix,
-    /// kept whole.
+    /// The EXIF block of a JPEG or PNG source, without the "Exif\0\0" prefix
+    /// and without its thumbnail.
     pub exif: Option<Vec<u8>>,
     pub xmp: Option<Vec<u8>>,
     pub iptc: Option<Vec<u8>>,
@@ -115,8 +116,14 @@ impl Metadata {
         let Some(block) = block else {
             return Metadata::default();
         };
+        let block = strip_exif_prefix(block);
+        let readable = Ifd::open(&mut Cursor::new(block), block.len() as u64, &[]).is_some();
         Metadata {
-            exif: Some(strip_exif_prefix(block).to_vec()),
+            exif: if readable {
+                without_thumbnail(block)
+            } else {
+                Some(block.to_vec())
+            },
             ..Metadata::from_exif_block(block)
         }
     }
@@ -145,15 +152,8 @@ impl Metadata {
 
     /// The tags and blocks of a TIFF file's first directory.
     pub(crate) fn from_tiff<R: Read + Seek>(reader: &mut R, len: u64) -> Metadata {
-        let mut want = vec![
-            ORIENTATION,
-            X_RESOLUTION,
-            Y_RESOLUTION,
-            RESOLUTION_UNIT,
-            XMP,
-            IPTC,
-        ];
-        want.extend(TEXT_TAGS);
+        let mut want = block_tags();
+        want.extend([XMP, IPTC]);
         let Some(mut ifd) = Ifd::open(reader, len, &want) else {
             return Metadata::default();
         };
@@ -169,15 +169,13 @@ impl Metadata {
     /// kept either way.
     pub(crate) fn from_exif_block(block: &[u8]) -> Metadata {
         let block = strip_exif_prefix(block);
-        let mut reader = std::io::Cursor::new(block);
-        let mut want = vec![ORIENTATION, X_RESOLUTION, Y_RESOLUTION, RESOLUTION_UNIT];
-        want.extend(TEXT_TAGS);
-        let mut m = match Ifd::open(&mut reader, block.len() as u64, &want) {
+        let mut reader = Cursor::new(block);
+        let mut m = match Ifd::open(&mut reader, block.len() as u64, &block_tags()) {
             Some(mut ifd) => Metadata::from_ifd(&mut ifd),
             None => return Metadata::default(),
         };
         if block.len() <= MAX_EXIF {
-            m.exif = Some(block.to_vec());
+            m.exif = without_thumbnail(block);
         }
         m
     }
@@ -283,8 +281,60 @@ impl Metadata {
     }
 }
 
+/// The tags `Metadata::from_ifd` reads.
+fn block_tags() -> Vec<u16> {
+    let mut tags = vec![ORIENTATION, X_RESOLUTION, Y_RESOLUTION, RESOLUTION_UNIT];
+    tags.extend(TEXT_TAGS);
+    tags
+}
+
 pub(crate) fn strip_exif_prefix(block: &[u8]) -> &[u8] {
     block.strip_prefix(b"Exif\0\0").unwrap_or(block)
+}
+
+/// `block` without its thumbnail, which shows the picture before healing. The
+/// second directory describes the thumbnail and nothing else, so the link to
+/// it is cut and the thumbnail's bytes are cleared. Nothing moves: camera
+/// makers store offsets in ways only they know.
+///
+/// None when that cannot be done, which a real block never causes: the block
+/// is not a TIFF structure, or it says its thumbnail is where its tags are.
+fn without_thumbnail(block: &[u8]) -> Option<Vec<u8>> {
+    // Offset and length: of a JPEG, and of an uncompressed picture.
+    const PLACES: [(u16, u16); 2] = [(513, 514), (273, 279)];
+    let mut reader = Cursor::new(block);
+    let mut ifd = Ifd::open(&mut reader, block.len() as u64, &[])?;
+    let mut out = block.to_vec();
+    let Some((directory, link)) = ifd.place() else {
+        return Some(out); // ends right after its only directory
+    };
+    out[link].fill(0);
+    if ifd
+        .follow_link(&PLACES.map(|(at, len)| [at, len]).concat())
+        .is_none()
+    {
+        return Some(out);
+    }
+    for (at, len) in PLACES {
+        let (Some(at), Some(len)) = (ifd.number(at), ifd.number(len)) else {
+            continue;
+        };
+        let place = at as usize..(at + len) as usize;
+        let Some(thumbnail) = out.get_mut(place.clone()) else {
+            continue; // points outside the block
+        };
+        let over = |r: &Range<usize>| place.start < r.end && r.start < place.end;
+        if over(&(0..8)) || over(&directory) {
+            return None;
+        }
+        thumbnail.fill(0);
+    }
+    let tags = |block: &[u8]| {
+        let ifd = &mut Cursor::new(block);
+        Ifd::open(ifd, block.len() as u64, &block_tags())
+            .map(|mut ifd| Metadata::from_ifd(&mut ifd))
+    };
+    (tags(&out) == tags(block)).then_some(out)
 }
 
 fn density_of<R: Read + Seek>(ifd: &mut Ifd<R>) -> Option<Density> {

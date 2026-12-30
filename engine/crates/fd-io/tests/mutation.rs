@@ -69,6 +69,16 @@ fn damaged_files_never_panic() {
         xmp: Some(b"<x:xmpmeta/>".to_vec()),
         ..Metadata::default()
     };
+    // A first directory with an orientation and a second with a thumbnail.
+    let mut block = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\x1a\0\0\0".to_vec();
+    block.extend(
+        b"\x02\0\x01\x02\x04\0\x01\0\0\0\x38\0\0\0\x02\x02\x04\0\x01\0\0\0\x28\0\0\0\0\0\0\0",
+    );
+    block.extend([0xaa; 40]);
+    let with_thumbnail = Metadata {
+        exif: Some(block),
+        ..Metadata::default()
+    };
     let files = [
         ("8-bit PNG", "png", encoded("png", false)),
         ("16-bit PNG", "png", encoded("png", true)),
@@ -123,6 +133,11 @@ fn damaged_files_never_panic() {
             "TIFF with metadata",
             "tif",
             encoded_with("tif", false, &meta),
+        ),
+        (
+            "PNG with a thumbnail",
+            "png",
+            encoded_with("png", false, &with_thumbnail),
         ),
     ];
 

@@ -5,6 +5,7 @@
 //! whatever does not add up is skipped, never an error.
 
 use std::io::{Read, Seek, SeekFrom};
+use std::ops::Range;
 
 /// No real photo has more than a few dozen tags in its first directory.
 const MAX_ENTRIES: u64 = 1024;
@@ -24,6 +25,11 @@ pub(crate) struct Ifd<'a, R> {
     little: bool,
     big: bool,
     entries: Vec<(u16, Entry)>,
+    /// Where the directory starts.
+    start: usize,
+    /// Where the link to the next directory is stored; None when the stream
+    /// ends before it.
+    link: Option<Range<usize>>,
 }
 
 impl<'a, R: Read + Seek> Ifd<'a, R> {
@@ -46,6 +52,8 @@ impl<'a, R: Read + Seek> Ifd<'a, R> {
             little,
             big: false,
             entries: Vec::new(),
+            start: 0,
+            link: None,
         };
         let at = match ifd.num(&head[2..4]) {
             42 => ifd.num(head.get(4..8)?),
@@ -55,40 +63,72 @@ impl<'a, R: Read + Seek> Ifd<'a, R> {
             }
             _ => return None,
         };
-        if at < 8 || at >= len {
+        ifd.read_directory(at, want)?;
+        Some(ifd)
+    }
+
+    /// Replaces the entries by those of the directory at `at`.
+    fn read_directory(&mut self, at: u64, want: &[u16]) -> Option<()> {
+        self.entries.clear();
+        self.link = None;
+        if at < 8 || at >= self.len {
             return None;
         }
-        ifd.reader.seek(SeekFrom::Start(at)).ok()?;
-        let width = if ifd.big { 8 } else { 2 };
+        self.reader.seek(SeekFrom::Start(at)).ok()?;
+        let width = if self.big { 8 } else { 2 };
         let mut count = [0u8; 8];
-        ifd.reader.read_exact(&mut count[..width]).ok()?;
-        let count = ifd.num(&count[..width]);
-        let size = if ifd.big { 20 } else { 12 };
-        if count > MAX_ENTRIES || at + width as u64 + count * size > len {
+        self.reader.read_exact(&mut count[..width]).ok()?;
+        let count = self.num(&count[..width]);
+        let size = if self.big { 20 } else { 12 };
+        if count > MAX_ENTRIES || at + width as u64 + count * size > self.len {
             return None;
         }
         let mut raw = vec![0u8; (count * size) as usize];
-        ifd.reader.read_exact(&mut raw).ok()?;
+        self.reader.read_exact(&mut raw).ok()?;
         for e in raw.chunks_exact(size as usize) {
-            let tag = ifd.num(&e[0..2]) as u16;
-            if !want.contains(&tag) || ifd.entries.iter().any(|(t, _)| *t == tag) {
+            let tag = self.num(&e[0..2]) as u16;
+            if !want.contains(&tag) || self.entries.iter().any(|(t, _)| *t == tag) {
                 continue;
             }
-            let (count, field) = if ifd.big {
-                (ifd.num(&e[4..12]), &e[12..20])
+            let (count, field) = if self.big {
+                (self.num(&e[4..12]), &e[12..20])
             } else {
-                (ifd.num(&e[4..8]), &e[8..12])
+                (self.num(&e[4..8]), &e[8..12])
             };
             let mut stored = [0u8; 8];
             stored[..field.len()].copy_from_slice(field);
             let entry = Entry {
-                kind: ifd.num(&e[2..4]) as u16,
+                kind: self.num(&e[2..4]) as u16,
                 count,
                 field: stored,
             };
-            ifd.entries.push((tag, entry));
+            self.entries.push((tag, entry));
         }
-        Some(ifd)
+        self.start = at as usize;
+        let link_at = at + width as u64 + count * size;
+        let link_end = link_at + if self.big { 8 } else { 4 };
+        if link_end <= self.len {
+            self.link = Some(link_at as usize..link_end as usize);
+        }
+        Some(())
+    }
+
+    /// Where the directory is, and the link to the next one at its end. None
+    /// when the stream ends before the link.
+    pub fn place(&self) -> Option<(Range<usize>, Range<usize>)> {
+        let link = self.link.clone()?;
+        Some((self.start..link.end, link))
+    }
+
+    /// Goes on to the next directory. None when there is none, or it does not
+    /// fit; the entries are gone then.
+    pub fn follow_link(&mut self, want: &[u16]) -> Option<()> {
+        let link = self.link.clone()?;
+        let mut raw = [0u8; 8];
+        self.reader.seek(SeekFrom::Start(link.start as u64)).ok()?;
+        self.reader.read_exact(&mut raw[..link.len()]).ok()?;
+        let at = self.num(&raw[..link.len()]);
+        self.read_directory(at, want)
     }
 
     fn num(&self, bytes: &[u8]) -> u64 {
@@ -144,6 +184,15 @@ impl<'a, R: Read + Seek> Ifd<'a, R> {
     pub fn short(&mut self, tag: u16) -> Option<u16> {
         let e = self.entry(tag).filter(|e| e.kind == 3 && e.count == 1)?;
         Some(self.num(&e.field[..2]) as u16)
+    }
+
+    /// A single SHORT or LONG.
+    pub fn number(&mut self, tag: u16) -> Option<u64> {
+        let e = self
+            .entry(tag)
+            .filter(|e| matches!(e.kind, 3 | 4) && e.count == 1)?;
+        let raw = self.raw(e, 4)?;
+        Some(self.num(&raw))
     }
 
     /// A single RATIONAL with a nonzero numerator and denominator.
