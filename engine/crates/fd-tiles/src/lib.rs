@@ -1,5 +1,6 @@
 //! Display tile pyramids.
 
+mod bands;
 mod probs;
 mod pyramid;
 

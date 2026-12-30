@@ -1,5 +1,7 @@
 use fd_io::{ImageBuf, PixelData};
 
+use crate::bands::fill_rows;
+
 pub const TILE_SIZE: u32 = 512;
 
 pub struct Level {
@@ -20,36 +22,29 @@ pub struct Pyramid {
 }
 
 fn base_rgba(img: &ImageBuf) -> Vec<u8> {
-    let n = img.width as usize * img.height as usize;
-    let mut out = vec![255u8; n * 4];
-    let ch = img.channels as usize;
-    let write = |out: &mut [u8], i: usize, r: u8, g: u8, b: u8| {
-        out[i * 4] = r;
-        out[i * 4 + 1] = g;
-        out[i * 4 + 2] = b;
-    };
-    match &img.data {
-        PixelData::U8(v) => {
-            for i in 0..n {
-                if ch == 1 {
-                    write(&mut out, i, v[i], v[i], v[i]);
-                } else {
-                    write(&mut out, i, v[i * 3], v[i * 3 + 1], v[i * 3 + 2]);
-                }
-            }
+    let (w, ch) = (img.width as usize, img.channels as usize);
+    let mut out = vec![0u8; w * img.height as usize * 4];
+    fill_rows(&mut out, w * 4, |first_row, band| {
+        let samples = first_row * w * ch..(first_row * w + band.len() / 4) * ch;
+        match &img.data {
+            PixelData::U8(v) => write_rgba(band, &v[samples], ch, |x| x),
+            PixelData::U16(v) => write_rgba(band, &v[samples], ch, |x| (x >> 8) as u8),
         }
-        PixelData::U16(v) => {
-            let g = |x: u16| (x >> 8) as u8;
-            for i in 0..n {
-                if ch == 1 {
-                    write(&mut out, i, g(v[i]), g(v[i]), g(v[i]));
-                } else {
-                    write(&mut out, i, g(v[i * 3]), g(v[i * 3 + 1]), g(v[i * 3 + 2]));
-                }
-            }
-        }
-    }
+    });
     out
+}
+
+/// Interleaved grey or RGB samples to opaque RGBA.
+fn write_rgba<T: Copy>(out: &mut [u8], samples: &[T], channels: usize, to_u8: impl Fn(T) -> u8) {
+    for (px, src) in out.chunks_exact_mut(4).zip(samples.chunks_exact(channels)) {
+        let rgb = if channels == 1 {
+            [src[0]; 3]
+        } else {
+            [src[0], src[1], src[2]]
+        };
+        px[..3].copy_from_slice(&rgb.map(&to_u8));
+        px[3] = 255;
+    }
 }
 
 /// Output dims of one 2x downsample step. THE halving rule: `Pyramid::build`
@@ -61,31 +56,41 @@ pub fn downsample_dims(width: u32, height: u32) -> (u32, u32) {
     (width.div_ceil(2).max(1), height.div_ceil(2).max(1))
 }
 
-/// 2x2 box-average downsample of an RGBA buffer. Returns (rgba, w, h).
+/// 2x2 box-average downsample of an RGBA buffer, rounded to nearest: rounding
+/// down would darken the picture a little more at every level. Returns
+/// (rgba, w, h).
 pub fn downsample_2x(rgba: &[u8], width: u32, height: u32) -> (Vec<u8>, u32, u32) {
     let (out_width, out_height) = downsample_dims(width, height);
     // Indices are usize: width * height * 4 can pass u32::MAX.
     let (w, h) = (width as usize, height as usize);
     let (nw, nh) = (out_width as usize, out_height as usize);
-    let mut out = vec![255u8; nw * nh * 4];
-    for oy in 0..nh {
-        for ox in 0..nw {
-            for c in 0..3usize {
-                let mut sum = 0u32;
-                let mut cnt = 0u32;
-                for dy in 0..2 {
-                    for dx in 0..2 {
-                        let (sx, sy) = (ox * 2 + dx, oy * 2 + dy);
-                        if sx < w && sy < h {
-                            sum += rgba[(sy * w + sx) * 4 + c] as u32;
-                            cnt += 1;
-                        }
-                    }
+    let mut out = vec![0u8; nw * nh * 4];
+    fill_rows(&mut out, nw * 4, |first_row, band| {
+        for (i, out_row) in band.chunks_exact_mut(nw * 4).enumerate() {
+            // An odd last row or column averages with itself, which gives
+            // the mean of the pixels that are there.
+            let y = (first_row + i) * 2;
+            let row = |y: usize| &rgba[y * w * 4..(y + 1) * w * 4];
+            let (top, bottom) = (row(y), row((y + 1).min(h - 1)));
+            for ((px, t), b) in out_row
+                .chunks_exact_mut(4)
+                .zip(top.chunks_exact(8))
+                .zip(bottom.chunks_exact(8))
+            {
+                for c in 0..4 {
+                    let sum = t[c] as u16 + t[c + 4] as u16 + b[c] as u16 + b[c + 4] as u16;
+                    px[c] = ((sum + 2) / 4) as u8;
                 }
-                out[(oy * nw + ox) * 4 + c] = (sum / cnt) as u8;
+            }
+            if w % 2 == 1 {
+                let last = (w - 1) * 4;
+                for c in last..last + 4 {
+                    let sum = top[c] as u16 + bottom[c] as u16;
+                    out_row[(nw - 1) * 4 + c - last] = sum.div_ceil(2) as u8;
+                }
             }
         }
-    }
+    });
     (out, out_width, out_height)
 }
 

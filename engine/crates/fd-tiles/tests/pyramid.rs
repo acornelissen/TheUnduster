@@ -63,3 +63,79 @@ fn rgba_is_opaque_and_downsample_averages() {
     assert!((avg.0[0] as i32 - 127).abs() <= 1);
     assert_eq!((avg.1, avg.2), (1, 1));
 }
+
+/// What `downsample_2x` must return, written the slow and obvious way: the
+/// mean of the source pixels under each output pixel, rounded to nearest.
+fn halve_slowly(rgba: &[u8], w: usize, h: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    for y in (0..h).step_by(2) {
+        for x in (0..w).step_by(2) {
+            for c in 0..4 {
+                let under: Vec<f64> = [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)]
+                    .into_iter()
+                    .filter(|&(x, y)| x < w && y < h)
+                    .map(|(x, y)| rgba[(y * w + x) * 4 + c] as f64)
+                    .collect();
+                out.push((under.iter().sum::<f64>() / under.len() as f64).round() as u8);
+            }
+        }
+    }
+    out
+}
+
+/// An opaque RGBA buffer of noise.
+fn noise(w: usize, h: usize) -> Vec<u8> {
+    let mut x = 0x2545F491u32;
+    (0..w * h * 4)
+        .map(|i| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            if i % 4 == 3 {
+                255
+            } else {
+                x as u8
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn halving_rounds_to_nearest_at_every_size() {
+    // Odd sizes end in half and quarter blocks; 300 rows span several bands
+    // of the parallel version.
+    for (w, h) in [
+        (1, 1),
+        (1, 7),
+        (7, 1),
+        (2, 2),
+        (5, 4),
+        (4, 5),
+        (33, 301),
+        (64, 300),
+    ] {
+        let rgba = noise(w, h);
+        let (half, hw, hh) = fd_tiles::downsample_2x(&rgba, w as u32, h as u32);
+        assert_eq!((hw as usize, hh as usize), (w.div_ceil(2), h.div_ceil(2)));
+        assert!(half == halve_slowly(&rgba, w, h), "{w}x{h}");
+    }
+}
+
+#[test]
+fn zooming_out_does_not_darken_the_picture() {
+    // Rounding down lost 3/8 of a value per level on average. Halves still
+    // round up, which adds 1/8: less than one value over a whole pyramid.
+    let (w, h) = (1024, 1024);
+    let mean = |rgba: &[u8]| {
+        let sum: u64 = rgba.chunks_exact(4).map(|p| p[0] as u64).sum();
+        sum as f64 / (rgba.len() / 4) as f64
+    };
+    let mut level = noise(w, h);
+    let before = mean(&level);
+    let (mut w, mut h) = (w as u32, h as u32);
+    for _ in 0..5 {
+        (level, w, h) = fd_tiles::downsample_2x(&level, w, h);
+    }
+    let after = mean(&level);
+    assert!((after - before).abs() < 1.0, "{before} became {after}");
+}
