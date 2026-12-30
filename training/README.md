@@ -59,6 +59,28 @@ The report scores each detector as follows:
 - A threshold sweep (0.1 to 0.9) for detectors that expose probabilities.
 - Per-stock tables when `--groups groups.json` maps frame stems to stock names.
 
+## Public damaged/restored pairs (local evaluation only)
+
+`scripts/fetch_public_pairs.py` downloads 44 damaged/restored scan pairs
+(figshare article 21803304) with MD5 checks into the gitignored `data/`
+folder and derives labels from the difference between the two scans:
+
+    uv run python scripts/fetch_public_pairs.py --out data/public_pairs
+    uv run python -m unduster_training.benchmark \
+        --frames data/public_pairs/tuning/frames --labels data/public_pairs/tuning/labels \
+        --groups data/public_pairs/groups.json --onnx ours=data/onnx/colour.onnx
+
+**No licence is stated for this dataset.** Use it for local evaluation only:
+never commit it, never train on it, never use it in CI.
+
+- Whole stocks are held out (`heldout/`: Gold 200, Portra 400, Provia 100,
+  Velvia 50). Tune thresholds on `tuning/` only, then check `heldout/`.
+- `groups.json` groups results by stock, `groups_type.json` by negative or slide.
+- Labels are rough (the restorer left some real dust, so precision reads low)
+  and every label is "dust". The frames are about 6 MP JPEGs, so this is tuning
+  evidence for comparing detectors, not a release gate. The labelled roll
+  below is the gate.
+
 ## Release gate
 
 A model ships only if, on the labelled roll, it beats the classical baseline
