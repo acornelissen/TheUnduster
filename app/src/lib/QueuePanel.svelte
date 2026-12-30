@@ -37,10 +37,10 @@
       {#each entries as entry (entry.key)}
         <li class="queue-entry">
           <div class="queue-row">
-            <span class="queue-label" class:queue-label-queued={entry.state === "queued"}
+            <span class={["queue-label", { "queue-label-queued": entry.state === "queued" }]}
               >{entry.label}</span
             >
-            <span class="badge queue-tag" class:queue-tag-running={entry.state === "running"}
+            <span class={["badge queue-tag", { "queue-tag-running": entry.state === "running" }]}
               >{entry.cancelling ? "cancelling" : entry.state}</span
             >
             <button
@@ -58,7 +58,7 @@
           </div>
           {#if entry.progress}
             {#if hasDoneTotal(entry.progress)}
-              {@const { done, total } = entry.progress}
+              {const { done, total } = $derived(entry.progress)}
               <div class="queue-progress">
                 <div
                   class="queue-progress-track"

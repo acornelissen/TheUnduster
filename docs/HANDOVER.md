@@ -29,7 +29,7 @@ No P1 open. Everything doable without Albert's input or the trained model has be
 - **Trunk-based**: commit directly to `main`, atomic commits, tests green each commit. Plain-English, why-focused commit messages. **No `Co-Authored-By`, no emoji** anywhere (code, commits, docs, UI).
 - **Gates, every commit** (all must pass):
   - Rust (repo root): `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all --check`
-  - Frontend (from `app/`): `npm run test` (vitest) and `npm run check` (svelte-check: 0 errors; baseline is exactly 4 warnings — Viewer.svelte x3, Filmstrip.svelte x1 — never grow it)
+  - Frontend (from `app/`): `npm run test` (vitest) and `npm run check` (svelte-check: 0 errors and 0 warnings; it fails on either)
   - Training (from `training/`): `uv run pytest`
 - **beads (`bd`) is the issue tracker** — not TODO files, not TodoWrite. `bd ready` / `bd show <id>` / `bd close <id>`. Note: `bd update -d` REPLACES the whole description; append with `--notes` or resend old text + addendum.
 - **Runtimes via mise** (`mise.toml` per subtree): Node LTS + Rust for `app/`, the same Rust for `engine/`, Python 3.12 + uv for `training/`, all pinned to exact versions. Don't suggest nvm/pyenv/etc.

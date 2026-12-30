@@ -40,9 +40,7 @@
 <div class="toast-stack">
   {#each toasts as toast (toast.id)}
     <div
-      class="toast"
-      class:toast-error={toast.level === "error"}
-      class:toast-info={toast.level === "info"}
+      class={["toast", toast.level === "error" ? "toast-error" : "toast-info"]}
       role={toast.level === "error" ? "alert" : "status"}
     >
       <span class="toast-message"

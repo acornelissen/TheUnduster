@@ -57,8 +57,9 @@
   // Device px per CSS px. canvas.width is in device px, and so is zoom.
   let dpr = window.devicePixelRatio || 1;
   let zoom = $state(1);
-  let centerX = info.width / 2;
-  let centerY = info.height / 2;
+  // The view's centre in image pixels; set with every frame, see below.
+  let centerX = 0;
+  let centerY = 0;
   let dragging = false;
   let needsFrame = true;
   let running = true;
@@ -815,13 +816,20 @@
   <p role="alert" class="gl-error">Viewer failed to start: {glError}</p>
 {/if}
 <div class="viewer-canvas-wrap">
+  <!-- svelte-ignore a11y_no_interactive_element_to_noninteractive_role --
+       "application" is the role for an area with its own keyboard handling:
+       it makes a screen reader pass the keys on, which is what this canvas
+       needs. Svelte counts it as non-interactive because ARIA files it under
+       document structure. -->
   <canvas
     bind:this={canvas}
     role="application"
     aria-label="Scan viewer: arrows pan, plus and minus zoom, 0 fits, 1 is 100%, d detects, m toggles overlay, z and shift-z cycle defects, delete or backspace removes the selected defect, h heals, space toggles before and after, c toggles the wipe compare and its divider drags, b paints, e erases, bracket keys size the brush, arrows nudge it and enter stamps while brushing, cmd-z undoes, escape exits, shift-cmd-z redoes"
     tabindex="0"
-    class:brushing={brushMode !== "off" && !showHealed}
-    class:wipe-grab={(wipeHover || wipeDragging) && brushMode === "off"}
+    class={{
+      brushing: brushMode !== "off" && !showHealed,
+      "wipe-grab": (wipeHover || wipeDragging) && brushMode === "off",
+    }}
     onwheel={onWheel}
     onpointerdown={(e) => {
       canvas.setPointerCapture(e.pointerId);
@@ -879,8 +887,7 @@
   {#if !glError}
     <div class="palette tool-palette">
       <button
-          class="btn"
-          class:btn-toggle-on={brushMode === "paint"}
+          class={["btn", { "btn-toggle-on": brushMode === "paint" }]}
           title="Paint mask (b)"
           aria-label="Paint mask"
           aria-pressed={brushMode === "paint"}
@@ -890,8 +897,7 @@
           }}><Icon name="paint" /> Paint</button
         >
         <button
-          class="btn"
-          class:btn-toggle-on={brushMode === "erase"}
+          class={["btn", { "btn-toggle-on": brushMode === "erase" }]}
           title="Erase mask (e)"
           aria-label="Erase mask"
           aria-pressed={brushMode === "erase"}
@@ -901,8 +907,7 @@
           }}><Icon name="erase" /> Erase</button
         >
         <button
-          class="btn"
-          class:btn-toggle-on={overlay.enabled}
+          class={["btn", { "btn-toggle-on": overlay.enabled }]}
           title="Overlay (m)"
           aria-label="Toggle defect overlay"
           aria-pressed={overlay.enabled}
@@ -912,8 +917,7 @@
           }}><Icon name="overlay" /> Overlay</button
         >
         <button
-          class="btn"
-          class:btn-toggle-on={wipeActive}
+          class={["btn", { "btn-toggle-on": wipeActive }]}
           title="Compare healed with a draggable wipe (c)"
           aria-label="Compare healed with a wipe"
           aria-pressed={wipeActive}

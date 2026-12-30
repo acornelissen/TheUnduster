@@ -1804,7 +1804,7 @@
     {#if modelStatus !== "loaded"}
       <div class="toolbar-group">
         {#if model.download}
-          {@const { received, total, cancelling } = model.download}
+          {const { received, total, cancelling } = $derived(model.download)}
           <!-- aria-live so screen readers hear progress without focus; the
                text only changes every 250ms (backend throttle), so "polite"
                stays quiet enough. -->

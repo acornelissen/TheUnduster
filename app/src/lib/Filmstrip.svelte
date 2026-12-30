@@ -29,15 +29,12 @@
   const jobs = $derived(jobByFrame(jobStates));
 
   let listEl: HTMLDivElement | undefined = $state();
-  let focusIndex = $state(currentIndex);
+  // Follows the frame on screen; the arrow keys move it away from there.
+  let focusIndex = $derived(currentIndex);
 
   // Read once at component init, not per keypress/scroll.
   const prefersReducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const scrollBehavior: ScrollBehavior = prefersReducedMotion ? "auto" : "smooth";
-
-  $effect(() => {
-    focusIndex = currentIndex;
-  });
 
   $effect(() => {
     // Scroll the current frame into view whenever it changes (keyboard
@@ -103,8 +100,7 @@
       aria-label={frameLabel(frame)}
       aria-selected={frame.index === currentIndex}
       tabindex={frame.index === focusIndex ? 0 : -1}
-      class="frame"
-      class:current={frame.index === currentIndex}
+      class={["frame", { current: frame.index === currentIndex }]}
       onclick={() => onSelect(frame.index)}
       onkeydown={onKey}
     >
@@ -141,21 +137,13 @@
         {/if}
         {#if jobs[frame.index]?.state === "queued"}
           <span
-            class="badge job-marker job-queued"
-            class:job-detect={jobs[frame.index].kind === "detect"}
-            class:job-heal={jobs[frame.index].kind === "heal"}
-            class:job-export={jobs[frame.index].kind === "export"}
-            class:job-prefetch={jobs[frame.index].kind === "prefetch"}
+            class={["badge job-marker job-queued", `job-${jobs[frame.index].kind}`]}
             title={`${jobs[frame.index].kind} queued`}
             aria-hidden="true">&#9675;</span
           >
         {:else if jobs[frame.index]?.state === "running"}
           <span
-            class="badge job-marker job-running"
-            class:job-detect={jobs[frame.index].kind === "detect"}
-            class:job-heal={jobs[frame.index].kind === "heal"}
-            class:job-export={jobs[frame.index].kind === "export"}
-            class:job-prefetch={jobs[frame.index].kind === "prefetch"}
+            class={["badge job-marker job-running", `job-${jobs[frame.index].kind}`]}
             title={`${jobs[frame.index].kind} running`}
             aria-hidden="true">&#9679;</span
           >

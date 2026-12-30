@@ -28,7 +28,7 @@
   {:else}
     <ul>
       {#each reversed as entry (entry.id)}
-        <li class="log-entry" class:log-error={entry.level === "error"}>
+        <li class={["log-entry", { "log-error": entry.level === "error" }]}>
           <span class="log-time">{entry.time}</span>
           <span class="log-message">{entry.message}</span>
         </li>
