@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use crate::source::{add, Rgb, Source};
-use crate::texture::{donor_offsets, in_row_order, Hole};
+use crate::texture::{donor_offsets, in_row_order, variance, Hole};
 use crate::Defect;
 
 /// Half the side of the box whose mean separates grain from tone.
@@ -42,7 +42,7 @@ pub fn add_missing_grain(fill: &mut [Rgb], defect: &Defect, src: Source) {
     let mut grain = vec![[0.0; 3]; fill.len()];
     for members in cells.into_values() {
         let part: Vec<(i64, i64)> = members.iter().map(|&i| signed(hole.pixels[i])).collect();
-        let Some((dx, dy)) = flattest_donor(&part, hole.width(), src) else {
+        let Some((dx, dy)) = grain_donor(&part, hole.width(), want, src) else {
             continue;
         };
         for (&i, &(x, y)) in members.iter().zip(&part) {
@@ -75,24 +75,21 @@ fn signed((x, y): (u32, u32)) -> (i64, i64) {
     (x as i64, y as i64)
 }
 
-/// The offset near `part` with the least picture in it. The model has drawn
-/// the picture already, so unlike a texture donor this one must bring none.
-fn flattest_donor(part: &[(i64, i64)], width: f32, src: Source) -> Option<(i64, i64)> {
+/// The offset near `part` that varies most like grain of strength `want`
+/// and nothing else. More would be picture, which the model has drawn
+/// already; less is a clipped area without any grain to copy.
+fn grain_donor(part: &[(i64, i64)], width: f32, want: Rgb, src: Source) -> Option<(i64, i64)> {
+    let want = want.iter().map(|s| s * s).sum::<f32>();
     let mut best: Option<(f32, (i64, i64))> = None;
     for (dx, dy) in donor_offsets(width) {
         if !part.iter().all(|&(x, y)| src.is_clean(x + dx, y + dy)) {
             continue;
         }
-        let (mut sum, mut squares, mut n) = ([0.0; 3], 0.0, 0.0);
-        for &(x, y) in part.iter().step_by(part.len() / GRAIN_SAMPLES + 1) {
-            let v = src.clean(x + dx, y + dy)?;
-            add(&mut sum, v);
-            squares += v.iter().map(|v| v * v).sum::<f32>();
-            n += 1.0;
-        }
-        let spread = squares / n - sum.iter().map(|s| (s / n) * (s / n)).sum::<f32>();
-        if best.is_none_or(|(least, _)| spread < least) {
-            best = Some((spread, (dx, dy)));
+        let samples = part.iter().step_by(part.len() / GRAIN_SAMPLES + 1);
+        let spread = variance(samples.filter_map(|&(x, y)| src.clean(x + dx, y + dy)));
+        let off = (spread - want).abs();
+        if best.is_none_or(|(least, _)| off < least) {
+            best = Some((off, (dx, dy)));
         }
     }
     best.map(|(_, offset)| offset)

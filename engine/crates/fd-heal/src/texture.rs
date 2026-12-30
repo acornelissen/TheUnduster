@@ -392,6 +392,20 @@ pub fn donor_offsets(width: f32) -> impl Iterator<Item = (i64, i64)> {
     })
 }
 
+/// Variance of `values` around their mean, summed over the channels. In
+/// f64, because it is a small difference between large sums.
+pub fn variance(values: impl Iterator<Item = Rgb>) -> f32 {
+    let (mut sum, mut squares, mut n) = ([0f64; 3], 0f64, 0f64);
+    for v in values {
+        for c in 0..3 {
+            sum[c] += v[c] as f64;
+            squares += (v[c] as f64).powi(2);
+        }
+        n += 1.0;
+    }
+    (squares / n - sum.iter().map(|s| (s / n).powi(2)).sum::<f64>()).max(0.0) as f32
+}
+
 fn best_donor(hole: &Hole, width: f32, noise: f32, src: Source) -> Option<(f32, i64, i64)> {
     let rim: Vec<(i64, i64, Rgb)> = hole
         .outer
@@ -429,7 +443,16 @@ fn best_donor(hole: &Hole, width: f32, noise: f32, src: Source) -> Option<(f32, 
         let n = rim.len() as f32;
         let bias: f32 = sum.iter().map(|s| (s / n) * (s / n)).sum();
         let mismatch = (squares / n - bias).max(0.0) / noise;
-        Some((mismatch + 0.05 * distance + 0.02 * bias / noise, mismatch))
+        // Flat film differs least from any rim, so on mismatch alone a
+        // clipped highlight would beat real grain. Less than half the
+        // variance of the grain, which `noise` counts twice, is no chance.
+        let donor_variance = variance(
+            rim.iter()
+                .filter_map(|&(x, y, _)| src.clean(x + dx, y + dy)),
+        );
+        let too_flat = (noise / 4.0 - donor_variance).max(0.0) / noise;
+        let score = mismatch + 4.0 * too_flat + 0.05 * distance + 0.02 * bias / noise;
+        Some((score, mismatch))
     };
 
     let mut found: Vec<(f32, f32, i64, i64)> = donor_offsets(width)

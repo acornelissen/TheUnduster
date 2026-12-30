@@ -186,3 +186,43 @@ fn a_hole_with_only_a_sliver_of_film_around_it_keeps_the_tone() {
         assert!(healed.iter().all(|&v| v > 0.2), "{name}: black in the fill");
     }
 }
+
+/// Clipped highlights and the clear edge of a scan hold no grain. They are
+/// the flattest film around, which must not make them the best donor.
+#[test]
+fn a_hole_next_to_a_clipped_area_still_gets_grain() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/tiny-inpaint-fixed.onnx"
+    );
+    let mut model = Inpainter::load(path.as_ref(), fd_infer::Ep::Cpu).unwrap();
+    let mut state = 7u32;
+    let noise: Vec<f32> = (0..400 * 400)
+        .map(|_| {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            (state >> 20) as f32 / 4096.0 - 0.5
+        })
+        .collect();
+    let mask = disc(400, 400, 15);
+    // Clear film starts 20 px right of the hole.
+    let film = grey(400, 400, |x, y| match x {
+        ..235 => 0.85 + 0.12 * noise[(y * 400 + x) as usize],
+        _ => 1.0,
+    });
+    for model in [None, Some(&mut model)] {
+        let tier = if model.is_some() { "model" } else { "texture" };
+        let mut img = film.clone();
+        damage(&mut img, &mask, 0);
+        heal(&mut img, &mask, model).unwrap();
+        let healed = img.to_f32();
+        // Differences between neighbours, so a tone the model got wrong
+        // does not count as grain.
+        let steps: Vec<f32> = (0..400 * 400 - 1)
+            .filter(|&i| mask[i] && mask[i + 1])
+            .map(|i| (healed[i] - healed[i + 1]).powi(2))
+            .collect();
+        let strength = (steps.iter().sum::<f32>() / steps.len() as f32 / 2.0).sqrt();
+        let ratio = strength / (0.12 / 12f32.sqrt());
+        assert!((0.8..1.2).contains(&ratio), "{tier}: grain is {ratio}");
+    }
+}
