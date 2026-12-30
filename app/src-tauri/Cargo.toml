@@ -27,7 +27,7 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls", "s
 sha2 = "0.10"
 tokio = { version = "1", features = ["fs", "io-util"] }
 futures-util = "0.3"
-zstd = "0.13"
+zstd = "0.14"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"

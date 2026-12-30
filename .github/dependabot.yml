@@ -30,6 +30,9 @@ updates:
       # A breaking rename with no gain for hashing files.
       - dependency-name: sha2
         versions: [">=0.11"]
+      # Follows the image crate, or the app carries two copies.
+      - dependency-name: moxcms
+        versions: [">=0.9"]
 
   - package-ecosystem: npm
     directory: /app
