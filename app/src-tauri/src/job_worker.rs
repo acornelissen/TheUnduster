@@ -79,7 +79,7 @@ struct ExportProgress {
 }
 
 /// The `ExportProgress::engine` value for the currently loaded inpainter.
-fn healing_engine(app: &tauri::AppHandle) -> &'static str {
+fn healing_engine<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> &'static str {
     let inpainter = app.state::<detect::InpainterState>();
     // "is a model loaded" needs only the hash mirror, not `inner`. This
     // caller runs on the worker thread after the export's lock is released,
@@ -99,9 +99,9 @@ fn healing_engine(app: &tauri::AppHandle) -> &'static str {
 /// Clears the job-worker running flag when dropped, including on unwind, so
 /// a panic anywhere in the drain task can never wedge the queue permanently.
 /// Mirrors `ScanFlagGuard`.
-struct JobFlagGuard(tauri::AppHandle);
+struct JobFlagGuard<R: tauri::Runtime>(tauri::AppHandle<R>);
 
-impl Drop for JobFlagGuard {
+impl<R: tauri::Runtime> Drop for JobFlagGuard<R> {
     fn drop(&mut self) {
         self.0.state::<jobs::JobQueue>().clear_running();
     }
@@ -110,9 +110,9 @@ impl Drop for JobFlagGuard {
 /// Clears the job queue's eviction pin when dropped, so an early `?` in a
 /// job body can never leave a stale pin shielding a long-gone frame from
 /// eviction.
-struct PinGuard(tauri::AppHandle);
+struct PinGuard<R: tauri::Runtime>(tauri::AppHandle<R>);
 
-impl Drop for PinGuard {
+impl<R: tauri::Runtime> Drop for PinGuard<R> {
     fn drop(&mut self) {
         let _ = self.0.state::<jobs::JobQueue>().pin(None);
     }
@@ -120,7 +120,7 @@ impl Drop for PinGuard {
 
 /// Cooperative abort check-in for the running job, passed on by every
 /// progress callback: once per detected tile and once per healed defect.
-fn cancel_check(app: &tauri::AppHandle) -> ControlFlow<()> {
+fn cancel_check<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> ControlFlow<()> {
     if app.state::<jobs::JobQueue>().cancel_requested() {
         return ControlFlow::Break(());
     }
@@ -129,7 +129,7 @@ fn cancel_check(app: &tauri::AppHandle) -> ControlFlow<()> {
 
 /// Forwards a detect or heal job's progress for the frame that was resident
 /// as `id` when the job started, if any.
-fn narrate(app: &tauri::AppHandle, id: Option<u64>, step: Step) {
+fn narrate<R: tauri::Runtime>(app: &tauri::AppHandle<R>, id: Option<u64>, step: Step) {
     let Some(id) = id else { return };
     match step {
         Step::Detected { done, total } => {
@@ -145,7 +145,11 @@ fn narrate(app: &tauri::AppHandle, id: Option<u64>, step: Step) {
 /// Runs the fallible body of one background job. Split out so the worker
 /// loop's done/error emission is a single match, mirroring the export
 /// queue's per-frame outcome shape.
-async fn run_job(app: &tauri::AppHandle, generation: u64, job: jobs::Job) -> Result<(), String> {
+async fn run_job<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    generation: u64,
+    job: jobs::Job,
+) -> Result<(), String> {
     let index = job.index;
     let (path, file_name, threshold, strokes) =
         app.state::<roll::RollState>().export_frame_meta(index)?;
@@ -563,8 +567,8 @@ async fn run_job(app: &tauri::AppHandle, generation: u64, job: jobs::Job) -> Res
 }
 
 #[tauri::command]
-pub(crate) fn enqueue_job(
-    app: tauri::AppHandle,
+pub(crate) fn enqueue_job<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     roll: State<'_, roll::RollState>,
     queue: State<'_, jobs::JobQueue>,
     kind: jobs::JobKind,
@@ -671,7 +675,10 @@ pub(crate) fn cancel_all_jobs(
 /// running. `spawn_generation` is the roll generation at the caller's
 /// enqueue time; see the comment inside for why the terminal queue-idle
 /// must carry it rather than a generation read at emit time.
-pub(crate) fn spawn_worker_if_idle(app: &tauri::AppHandle, spawn_generation: u64) {
+pub(crate) fn spawn_worker_if_idle<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    spawn_generation: u64,
+) {
     let queue = app.state::<jobs::JobQueue>();
     if !queue.try_start() {
         return; // a worker is already draining; it will reach the new jobs

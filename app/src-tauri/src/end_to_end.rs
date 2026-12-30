@@ -1,0 +1,386 @@
+//! The whole job path on a small roll: the real commands, queue, worker and
+//! caches, on Tauri's mock runtime with the fixture models. Exports are
+//! compared with a heal worked out here, straight from the source file.
+
+use std::path::{Path, PathBuf};
+use std::sync::{mpsc, Mutex};
+use std::time::Duration;
+
+use fd_io::{ImageBuf, PixelData};
+use serde_json::Value;
+use tauri::{Listener, Manager};
+
+use crate::export_commands::{enqueue_exports, ExportEnqueueOutcome};
+use crate::heal_pipeline::HealInputs;
+use crate::images::{self, Images};
+use crate::jobs::{JobKind, JobQueue};
+use crate::masks::{self, Stroke};
+use crate::roll::{RollInfo, RollState};
+use crate::{activation, detect, job_worker, models, roll_commands, scan, DetectorLoadError};
+
+const W: usize = 96;
+const H: usize = 64;
+/// Middle of the bright speck drawn into every scan, which the demo detector
+/// finds.
+const SPECK: [f32; 2] = [33.0, 23.0];
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../engine/fixtures")
+        .join(name)
+}
+
+/// Grey with a little texture and one bright speck.
+fn grey_level(i: usize) -> u8 {
+    let (x, y) = (i % W, i / W);
+    let texture = (i * 37 % 5) as u8;
+    let speck = (30..36).contains(&x) && (20..26).contains(&y);
+    texture + if speck { 250 } else { 120 }
+}
+
+struct Session {
+    app: tauri::App<tauri::test::MockRuntime>,
+    events: mpsc::Receiver<(&'static str, Value)>,
+    roll: tempfile::TempDir,
+    out: tempfile::TempDir,
+}
+
+impl Session {
+    /// A roll with a 16-bit colour TIFF and an 8-bit grey PNG.
+    fn new() -> Session {
+        let roll = tempfile::tempdir().unwrap();
+        let deep = (0..W * H * 3)
+            .map(|i| grey_level(i / 3) as u16 * 257 + (i % 3) as u16)
+            .collect();
+        let grey = (0..W * H).map(grey_level).collect();
+        for (name, channels, data) in [
+            ("raw0.tif", 3, PixelData::U16(deep)),
+            ("raw1.png", 1, PixelData::U8(grey)),
+        ] {
+            let img = ImageBuf {
+                width: W as u32,
+                height: H as u32,
+                channels,
+                data,
+                icc: None,
+                exif: None,
+            };
+            fd_io::encode(&roll.path().join(name), &img).unwrap();
+        }
+
+        let app = tauri::test::mock_app();
+        app.manage(Mutex::new(Images::default()));
+        app.manage(detect::DetectorState::default());
+        app.manage(DetectorLoadError::default());
+        app.manage(detect::InpainterState::default());
+        app.manage(RollState::default());
+        app.manage(JobQueue::default());
+        app.state::<detect::InpainterState>()
+            .load(&fixture("tiny-inpaint.onnx"))
+            .unwrap();
+        let (tx, events) = mpsc::channel();
+        for name in [
+            "roll-progress",
+            "roll-frame-error",
+            "roll-done",
+            "job-done",
+            "job-error",
+        ] {
+            let tx = tx.clone();
+            app.listen(name, move |e| {
+                let _ = tx.send((name, serde_json::from_str(e.payload()).unwrap()));
+            });
+        }
+        Session {
+            app,
+            events,
+            roll,
+            out: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn with_detector() -> Session {
+        let session = Session::new();
+        session
+            .app
+            .state::<detect::DetectorState>()
+            .load(&fixture("demo-detector.onnx"))
+            .unwrap();
+        session
+    }
+
+    /// The next event called `name`, and everything that came before it.
+    fn wait_for(&self, name: &str) -> (Value, Vec<(&'static str, Value)>) {
+        let mut earlier = Vec::new();
+        loop {
+            let event = self
+                .events
+                .recv_timeout(Duration::from_secs(120))
+                .unwrap_or_else(|_| panic!("no {name}; got {earlier:?}"));
+            if event.0 == name {
+                return (event.1, earlier);
+            }
+            assert_ne!(event.0, "job-error", "{}", event.1);
+            earlier.push(event);
+        }
+    }
+
+    fn open(&self) -> RollInfo {
+        let dir = self.roll.path().display().to_string();
+        roll_commands::open_roll(self.app.state(), self.app.state(), self.app.state(), dir).unwrap()
+    }
+
+    /// Scans the open roll; returns roll-done and the events before it.
+    fn scan(&self) -> (Value, Vec<(&'static str, Value)>) {
+        scan::scan_roll(self.app.handle().clone(), self.app.state()).unwrap();
+        self.wait_for("roll-done")
+    }
+
+    fn activate(&self, index: usize) -> u64 {
+        let info = tauri::async_runtime::block_on(activation::activate_frame(
+            self.app.handle().clone(),
+            self.app.state(),
+            self.app.state(),
+            self.app.state(),
+            index,
+            self.app.state::<RollState>().generation(),
+        ));
+        info.unwrap().unwrap().id
+    }
+
+    fn paint(&self, index: usize, strokes: &[Stroke]) {
+        roll_commands::set_frame_strokes(self.app.state(), index, strokes.to_vec(), vec![])
+            .unwrap();
+    }
+
+    fn enqueue_heal(&self, index: usize) {
+        let app = self.app.handle().clone();
+        job_worker::enqueue_job(
+            app,
+            self.app.state(),
+            self.app.state(),
+            JobKind::Heal,
+            index,
+            true,
+        )
+        .unwrap();
+    }
+
+    fn heal(&self, index: usize) {
+        self.enqueue_heal(index);
+        let (done, _) = self.wait_for("job-done");
+        assert_eq!(
+            (&done["kind"], &done["index"]),
+            (&"heal".into(), &index.into())
+        );
+    }
+
+    /// Exports the approved frames, waits for them, and returns how many were
+    /// exported and how many skipped as up to date.
+    fn export(&self) -> (usize, usize) {
+        let outcome = enqueue_exports(
+            self.app.handle().clone(),
+            self.app.state(),
+            self.app.state(),
+            self.out.path().display().to_string(),
+            false,
+            Default::default(),
+        );
+        let ExportEnqueueOutcome::Queued { queued, skipped } = outcome.unwrap() else {
+            panic!("the export asked a question");
+        };
+        for _ in 0..queued {
+            assert_eq!(self.wait_for("job-done").0["kind"], "export");
+        }
+        (queued, skipped)
+    }
+
+    fn healed_badges(&self) -> Vec<bool> {
+        tauri::async_runtime::block_on(roll_commands::healed_cached_all(
+            self.app.handle().clone(),
+            self.app.state(),
+        ))
+        .unwrap()
+    }
+
+    fn sources(&self) -> Vec<Vec<u8>> {
+        ["raw0.tif", "raw1.png"]
+            .map(|name| std::fs::read(self.roll.path().join(name)).unwrap())
+            .to_vec()
+    }
+
+    /// Checks the exported `name` against a heal made here from the source
+    /// file with models of its own, and that nothing else moved.
+    fn check_export(&self, name: &str, threshold: f32, strokes: &[Stroke]) {
+        let original = fd_io::decode(&self.roll.path().join(name)).unwrap();
+        let detector = detect::DetectorState::default();
+        detector.load(&fixture("demo-detector.onnx")).unwrap();
+        let probs: Vec<u8> = detector
+            .detect(&original)
+            .unwrap()
+            .iter()
+            .map(|&p| images::quantize_prob(p))
+            .collect();
+        let detected = images::threshold_mask_from_probs(&probs, threshold);
+        let (w, h) = (original.width, original.height);
+        let mask = masks::compose_heal_mask(detected, w, h, 2, strokes).unwrap();
+        let mut expected = original.clone();
+        let mut inpainter =
+            fd_heal::Inpainter::load(&fixture("tiny-inpaint.onnx"), fd_infer::Ep::Cpu).unwrap();
+        fd_heal::heal(&mut expected, &mask, Some(&mut inpainter)).unwrap();
+
+        let exported = fd_io::decode(&self.out.path().join(name)).unwrap();
+        assert_eq!(
+            exported.data, expected.data,
+            "{name} is not the heal of its inputs"
+        );
+        let (before, after) = (original.to_f32(), exported.to_f32());
+        let channels = original.channels as usize;
+        for (i, &healed) in mask.iter().enumerate() {
+            let pixel = i * channels..(i + 1) * channels;
+            assert!(
+                healed || before[pixel.clone()] == after[pixel],
+                "{name}: pixel {i}"
+            );
+        }
+    }
+
+    /// Whether the export of `name` differs from the scan at a point.
+    fn changed(&self, name: &str, at: [f32; 2]) -> bool {
+        let pixel = |dir: &Path| {
+            let img = fd_io::decode(&dir.join(name)).unwrap();
+            let i = (at[1] as usize * W + at[0] as usize) * img.channels as usize;
+            img.to_f32()[i]
+        };
+        pixel(self.roll.path()) != pixel(self.out.path())
+    }
+}
+
+fn dab(at: [f32; 2], erase: bool) -> Stroke {
+    Stroke {
+        erase,
+        radius: 9.0,
+        points: vec![at],
+    }
+}
+
+#[test]
+fn a_roll_from_open_to_export_and_back() {
+    let session = Session::with_detector();
+    let sources = session.sources();
+    let info = session.open();
+    assert_eq!(info.frames.len(), 2);
+
+    // Scan: both specks found, nothing failed.
+    let (done, events) = session.scan();
+    assert_eq!(done["detector_problem"], Value::Null);
+    let counts: Vec<_> = events
+        .iter()
+        .map(|(name, e)| (*name, &e["count"]))
+        .collect();
+    assert_eq!(counts, [("roll-progress", &1.into()); 2]);
+
+    // Stroke and heal the frame on screen.
+    let id = session.activate(0);
+    let first = [dab([70.0, 50.0], false)];
+    session.paint(0, &first);
+    session.heal(0);
+    assert_eq!(session.healed_badges(), [true, false]);
+
+    // Frame 1 was never healed, so its export has to.
+    for index in 0..2 {
+        roll_commands::approve_frame(session.app.state(), index, true).unwrap();
+    }
+    assert_eq!(session.export(), (2, 0));
+    session.check_export("raw0.tif", 0.5, &first);
+    session.check_export("raw1.png", 0.5, &[]);
+    assert!(session.changed("raw0.tif", SPECK));
+    assert!(session.changed("raw0.tif", [70.0, 50.0]));
+
+    // Change the strokes and export at once: the heal on screen is not it.
+    let second = [dab([15.0, 50.0], false)];
+    session.paint(0, &second);
+    assert_eq!(session.healed_badges(), [false, true]);
+    assert_eq!(session.export(), (1, 1));
+    session.check_export("raw0.tif", 0.5, &second);
+    assert!(!session.changed("raw0.tif", [70.0, 50.0]));
+
+    // Protect the speck, heal again, and look at the screen's own pixels.
+    let third = [dab([15.0, 50.0], false), dab(SPECK, true)];
+    session.paint(0, &third);
+    session.heal(0);
+    let shown = {
+        let images = session.app.state::<Mutex<Images>>();
+        let images = images.lock().unwrap();
+        let inputs = HealInputs {
+            threshold: 0.5,
+            strokes: third.to_vec(),
+        };
+        let stamp = images.source_stamp(id).unwrap();
+        let digest = models(session.app.handle()).current_digest(&inputs, &stamp);
+        images.healed_parts(id, &digest).unwrap().1
+    };
+    assert_eq!(session.export(), (1, 1));
+    session.check_export("raw0.tif", 0.5, &third);
+    assert!(!session.changed("raw0.tif", SPECK));
+    let exported = fd_io::decode(&session.out.path().join("raw0.tif")).unwrap();
+    assert_eq!(shown.data, exported.data);
+
+    // Reopened, the roll knows all of it: nothing to scan, heal or export.
+    let info = session.open();
+    assert_eq!(info.notice, None);
+    assert_eq!(info.frames[0].strokes, third);
+    assert_eq!(info.frames[1].defect_count, Some(1));
+    let (_, events) = session.scan();
+    assert!(events.is_empty(), "scanned again: {events:?}");
+    assert_eq!(session.healed_badges(), [true, true]);
+    assert_eq!(session.export(), (0, 2));
+
+    assert!(session.sources() == sources, "a scan was changed");
+}
+
+#[test]
+fn a_rescan_counts_at_the_frames_own_sensitivity() {
+    let session = Session::with_detector();
+    let info = session.open();
+    session.scan();
+    // Nothing is above 1.0. No image is resident, so the count is unknown.
+    let roll = session.app.state::<RollState>();
+    roll.set_threshold_and_components(info.generation, 0, 1.0, None, None)
+        .unwrap();
+    session.open();
+    let (_, events) = session.scan();
+    assert_eq!(events.len(), 1, "only the uncounted frame: {events:?}");
+    assert_eq!(events[0].1["index"], 0);
+    assert_eq!(events[0].1["count"], 0);
+}
+
+#[test]
+fn a_roll_without_a_detector_heals_what_is_painted() {
+    let session = Session::new();
+    std::fs::write(session.roll.path().join("raw2.png"), b"not an image").unwrap();
+    let info = session.open();
+    let (done, events) = session.scan();
+    let problem = done["detector_problem"].as_str().unwrap();
+    assert!(problem.contains("No dust detector"), "said: {problem}");
+    // One word about the detector; only the broken frame is an error.
+    assert_eq!(events.len(), 1, "{events:?}");
+    let (name, error) = &events[0];
+    assert_eq!((*name, &error["index"]), ("roll-frame-error", &2.into()));
+    assert_eq!(error["generation"], info.generation);
+
+    session.paint(0, &[dab([70.0, 50.0], false)]);
+    session.heal(0);
+    assert_eq!(session.healed_badges(), [true, false, false]);
+    session.enqueue_heal(1);
+    let error = loop {
+        let (name, event) = session
+            .events
+            .recv_timeout(Duration::from_secs(120))
+            .unwrap();
+        if name == "job-error" {
+            break event;
+        }
+    };
+    assert_eq!(error["message"], problem);
+}

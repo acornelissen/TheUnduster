@@ -286,8 +286,8 @@ async fn decode_and_register(
 /// `decode_and_register`). The frontend null-checks this instead of
 /// inspecting error strings; real failures still arrive as `Err`.
 #[tauri::command]
-pub(crate) async fn activate_frame(
-    app: tauri::AppHandle,
+pub(crate) async fn activate_frame<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     images: State<'_, Mutex<Images>>,
     roll: State<'_, roll::RollState>,
     detector: State<'_, detect::DetectorState>,

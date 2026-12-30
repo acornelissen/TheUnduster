@@ -5,6 +5,8 @@ mod cache;
 // `DetectorState::detect_hashed` has only test callers left.
 #[cfg_attr(not(test), allow(dead_code))]
 mod detect;
+#[cfg(test)]
+mod end_to_end;
 mod export;
 mod export_commands;
 mod heal_pipeline;
@@ -39,7 +41,7 @@ struct TilesRevised {
 /// Tells the webview which tile revisions to ask for from now on. Call after
 /// every write of healed pixels or probabilities to the registry, without
 /// holding its lock. Order does not matter: the frontend keeps the highest.
-fn emit_tiles_revised(app: &tauri::AppHandle, id: u64) {
+fn emit_tiles_revised<R: tauri::Runtime>(app: &tauri::AppHandle<R>, id: u64) {
     let revs = app
         .state::<Mutex<Images>>()
         .lock()
@@ -88,7 +90,7 @@ fn load_detector_file(app: &tauri::AppHandle, path: &std::path::Path) -> Result<
 }
 
 /// Handles to the two loaded models, for work that outlives a command.
-fn models(app: &tauri::AppHandle) -> heal_pipeline::Models {
+fn models<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> heal_pipeline::Models {
     heal_pipeline::Models {
         detector: app.state::<detect::DetectorState>().inner().clone(),
         detector_error: app

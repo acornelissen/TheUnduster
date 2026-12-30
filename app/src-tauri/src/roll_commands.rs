@@ -29,8 +29,8 @@ use crate::{cache, jobs, masks, models, roll, stamp_or_skip};
 /// mirroring `stamp_or_skip`'s cache-interaction-skip rule everywhere else.
 /// Errors are reserved for a genuinely bad `index` or no roll open.
 #[tauri::command]
-pub(crate) fn heal_cached(
-    app: tauri::AppHandle,
+pub(crate) fn heal_cached<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     roll: State<'_, roll::RollState>,
     index: usize,
 ) -> Result<bool, String> {
@@ -67,8 +67,8 @@ fn is_heal_cached(
 /// `spawn_blocking`, since a large roll means real (if cheap: header reads
 /// are ~100 bytes each) filesystem work.
 #[tauri::command]
-pub(crate) async fn healed_cached_all(
-    app: tauri::AppHandle,
+pub(crate) async fn healed_cached_all<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     roll: State<'_, roll::RollState>,
 ) -> Result<Vec<bool>, String> {
     let (dir, frames) = roll.frames_meta_snapshot()?;

@@ -112,8 +112,8 @@ pub(crate) enum ExportEnqueueOutcome {
 }
 
 #[tauri::command]
-pub(crate) fn enqueue_exports(
-    app: tauri::AppHandle,
+pub(crate) fn enqueue_exports<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     roll: State<'_, roll::RollState>,
     queue: State<'_, jobs::JobQueue>,
     dest_dir: String,

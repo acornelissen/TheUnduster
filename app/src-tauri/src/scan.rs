@@ -46,17 +46,17 @@ struct RollDone {
 /// Clears the roll-scan flag when dropped, including on unwind, so a panic
 /// anywhere in the `scan_roll` queue task (outer async body, not just the
 /// `spawn_blocking` closures) can never wedge scanning permanently.
-struct ScanFlagGuard(tauri::AppHandle);
+struct ScanFlagGuard<R: tauri::Runtime>(tauri::AppHandle<R>);
 
-impl Drop for ScanFlagGuard {
+impl<R: tauri::Runtime> Drop for ScanFlagGuard<R> {
     fn drop(&mut self) {
         self.0.state::<roll::RollState>().clear_scanning();
     }
 }
 
 #[tauri::command]
-pub(crate) fn scan_roll(
-    app: tauri::AppHandle,
+pub(crate) fn scan_roll<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     roll: State<'_, roll::RollState>,
 ) -> Result<(), String> {
     if roll
@@ -137,7 +137,7 @@ pub(crate) fn scan_roll(
 /// torn down mid-scan shows as a mismatch with the plan's. Every frame checks
 /// it before starting and again before reporting: a stale scan stops, rather
 /// than writing into the old folder or naming the new roll's frames.
-async fn scan_once(app: &tauri::AppHandle, plan: &roll::ScanPlan) {
+async fn scan_once<R: tauri::Runtime>(app: &tauri::AppHandle<R>, plan: &roll::ScanPlan) {
     let roll_state = app.state::<roll::RollState>();
     let generation = plan.generation;
     let replaced = || app.state::<roll::RollState>().generation() != generation;
