@@ -1,5 +1,6 @@
 [package]
 name = "fd-tiles"
+publish = false
 edition.workspace = true
 version.workspace = true
 

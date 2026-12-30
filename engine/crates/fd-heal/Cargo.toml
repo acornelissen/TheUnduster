@@ -1,5 +1,6 @@
 [package]
 name = "fd-heal"
+publish = false
 edition.workspace = true
 version.workspace = true
 

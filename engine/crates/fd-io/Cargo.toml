@@ -1,5 +1,6 @@
 [package]
 name = "fd-io"
+publish = false
 edition.workspace = true
 version.workspace = true
 

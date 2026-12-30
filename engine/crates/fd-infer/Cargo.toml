@@ -1,5 +1,6 @@
 [package]
 name = "fd-infer"
+publish = false
 edition.workspace = true
 version.workspace = true
 
