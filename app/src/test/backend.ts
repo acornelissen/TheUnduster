@@ -76,6 +76,7 @@ function defaults(): Record<string, Handler> {
     ],
     revs: { healed: 0, probs: 0 },
     orientation: 1,
+    profile_ignored: false,
   });
   return {
     model_status: () => modelReport(),

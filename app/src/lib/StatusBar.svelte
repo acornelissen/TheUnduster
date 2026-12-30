@@ -2,6 +2,7 @@
   let {
     left,
     activity,
+    note = null,
     right,
     logOpen = false,
     onToggleLog = null,
@@ -14,6 +15,8 @@
   }: {
     left: string;
     activity: string | null;
+    /** About the image on screen; makes room while something is going on. */
+    note?: string | null;
     right: string;
     logOpen?: boolean;
     onToggleLog?: (() => void) | null;
@@ -33,6 +36,8 @@
   <span class="zone zone-activity">
     {#if activity}
       <span class="dot" aria-hidden="true"></span>{activity}
+    {:else if note}
+      <span class="note">{note}</span>
     {/if}
   </span>
   <span class="zone zone-right">
@@ -104,6 +109,11 @@
     display: flex;
     align-items: center;
     gap: var(--space-1);
+  }
+  .note {
+    color: var(--text-2);
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .zone-right {
     color: var(--text-2);

@@ -102,8 +102,10 @@ pub fn downsample_2x(rgba: &[u8], width: u32, height: u32) -> (Vec<u8>, u32, u32
 impl Pyramid {
     /// Colours are converted to sRGB for the screen; `img` stays as it is.
     pub fn build(img: &ImageBuf) -> Pyramid {
-        let converted = img.icc.as_deref().and_then(|icc| srgb_rgba(img, icc));
-        let profile_ignored = img.icc.is_some() && converted.is_none();
+        // Some programs write the tag with nothing in it.
+        let icc = img.icc.as_deref().filter(|icc| !icc.is_empty());
+        let converted = icc.and_then(|icc| srgb_rgba(img, icc));
+        let profile_ignored = icc.is_some() && converted.is_none();
         let mut levels = vec![Level {
             width: img.width,
             height: img.height,

@@ -1873,6 +1873,10 @@
   // What would heal right now, for the Heal buttons to say when it is less
   // than the real model.
   const healingEngine = $derived.by(() => models?.healing ?? "lama");
+  const colourNote = $derived.by(() => {
+    if (!frameOnScreen || !info?.profile_ignored) return null;
+    return "Colours are approximate: the scan's colour profile could not be used";
+  });
   const statusRight = $derived.by(() => {
     const r = roll;
     if (!models) return "checking the models";
@@ -1904,6 +1908,7 @@
     if (!frameOnScreen || revs.healed === 0) return null;
     return healStale ? "The heal is out of date" : "Healed";
   }, true);
+  announceChanges(() => colourNote);
   announceChanges(() => viewer?.selectionStatus());
   announceChanges(() => viewer?.viewStatus());
   announceChanges(() => (filmShown && !filmOpen ? "Choose the film type to look for dust" : null));
@@ -2336,6 +2341,7 @@
   <StatusBar
     left={statusLeft}
     activity={statusActivity}
+    note={colourNote}
     right={statusRight}
     modelsOpen={panel === "models"}
     onToggleModels={() => togglePanel("models")}

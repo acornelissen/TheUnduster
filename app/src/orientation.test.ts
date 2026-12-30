@@ -27,6 +27,7 @@ beforeEach(async () => {
     ],
     revs: { healed: 0, probs: 1 },
     orientation: 6,
+    profile_ignored: false,
   }));
   backend.on("components", () => ({ total: 1, marks: [SPECK] }));
   await openRoll();

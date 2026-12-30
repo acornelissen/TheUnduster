@@ -140,7 +140,6 @@ fn a_profile_that_cannot_be_used_is_ignored_and_reported() {
     let mut huge = rgb.clone();
     huge.resize(5 * 1024 * 1024, 0);
     for (what, channels, icc) in [
-        ("empty", 3, vec![]),
         ("text", 3, b"not a profile".repeat(50)),
         ("header only", 3, rgb[..128].to_vec()),
         ("cut short", 3, rgb[..rgb.len() / 2].to_vec()),
@@ -155,6 +154,15 @@ fn a_profile_that_cannot_be_used_is_ignored_and_reported() {
         assert!(Pyramid::build(&tagged).profile_ignored, "{what}");
         assert_eq!(shown(&tagged), shown(&plain), "{what}");
     }
+}
+
+#[test]
+fn an_empty_profile_is_no_profile() {
+    let samples: Vec<u8> = (0..=254).collect();
+    let plain = row(3, PixelData::U8(samples.clone()), None);
+    let tagged = row(3, PixelData::U8(samples), Some(vec![]));
+    assert!(!Pyramid::build(&tagged).profile_ignored);
+    assert_eq!(shown(&tagged), shown(&plain));
 }
 
 #[test]

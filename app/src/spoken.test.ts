@@ -42,6 +42,32 @@ describe("what a screen reader hears", () => {
   });
 });
 
+describe("a colour profile that cannot be used", () => {
+  it("is mentioned while such a frame is on screen", async () => {
+    let id = 100;
+    const levels = [{ width: 4000, height: 3000 }];
+    backend.on("activate_frame", () => ({
+      id: id++,
+      ...levels[0],
+      levels,
+      revs: { healed: 0, probs: 0 },
+      orientation: 1,
+      profile_ignored: id === 101,
+    }));
+    await openRoll();
+    await settled();
+    const note = "Colours are approximate: the scan's colour profile could not be used";
+    const bar = () => document.querySelector(".status-bar")!.textContent;
+    expect(spoken()).toContain(note);
+    expect(bar()).not.toContain(note); // the scan is running
+    await backend.emit("roll-done", { generation: GENERATION, detector_problem: null });
+    expect(bar()).toContain(note);
+    await press(".");
+    await settled();
+    expect(bar()).not.toContain(note);
+  });
+});
+
 describe("the focus", () => {
   it("returns to the button after the shortcuts list closes", async () => {
     await openRoll();
@@ -76,6 +102,7 @@ describe("the focus", () => {
       levels: [{ width: 4000, height: 3000 }],
       revs: { healed: 0, probs: 0 },
       orientation: 1,
+      profile_ignored: false,
     });
     await settled();
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Approve" }));

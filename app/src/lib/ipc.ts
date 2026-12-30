@@ -61,6 +61,8 @@ export interface ImageInfo {
   revs: TileRevs;
   /** Width, height and everything else here are of the stored image. */
   orientation: Orientation;
+  /** Its colour profile could not be used. */
+  profile_ignored: boolean;
 }
 
 export interface FrameInfo {

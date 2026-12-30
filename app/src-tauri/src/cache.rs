@@ -28,7 +28,7 @@ pub const DETECT_ALGO_VERSION: u32 = 2;
 /// windows.
 pub const HEAL_ALGO_VERSION: u32 = 2;
 /// Display pyramid: colour conversion, reduction to 8 bits, downsampling.
-pub const PYRAMID_ALGO_VERSION: u32 = 2;
+pub const PYRAMID_ALGO_VERSION: u32 = 3;
 
 pub const PROBS_MAGIC: &[u8; 8] = b"UNDPROB1";
 /// 3: algorithm version in the header, checksummed payload.
