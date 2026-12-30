@@ -30,8 +30,8 @@ pub enum Ep {
 
 #[derive(Debug, thiserror::Error)]
 pub enum InferError {
-    #[error("cannot load model {path}: {reason}")]
-    Load { path: String, reason: String },
+    #[error("cannot load the detector: {0}")]
+    Load(String),
     #[error("inference failed: {0}")]
     Run(String),
     #[error("model has unsupported input channels: {0}")]
@@ -136,6 +136,22 @@ impl Detector {
         Detector::load_with_spec(env, path, ep, coreml_cache, DetectorSpec::default())
     }
 
+    /// `load_from_bytes` for a model file that needs no check.
+    pub fn load_with_spec(
+        env: &Environment,
+        path: &Path,
+        ep: Ep,
+        coreml_cache: Option<&Path>,
+        spec: DetectorSpec,
+    ) -> Result<Detector, InferError> {
+        let model = std::fs::read(path)
+            .map_err(|e| InferError::Load(format!("{}: {e}", path.display())))?;
+        Detector::load_from_bytes(env, &model, ep, coreml_cache, spec)
+    }
+
+    /// `model` is the content of an ONNX file. Taking bytes and not a path lets
+    /// the caller check exactly what gets loaded.
+    ///
     /// Loads the model onto `ep`, or fails: asking for CoreML never returns a
     /// detector that quietly runs on the CPU. Falling back is the caller's
     /// decision, and the error says why it is needed.
@@ -144,17 +160,14 @@ impl Detector {
     /// without it the model is compiled again on every load. The directory
     /// must belong to this exact model file, because ONNX Runtime does not
     /// notice when a cached model has changed weights.
-    pub fn load_with_spec(
+    pub fn load_from_bytes(
         env: &Environment,
-        path: &Path,
+        model: &[u8],
         ep: Ep,
         coreml_cache: Option<&Path>,
         spec: DetectorSpec,
     ) -> Result<Detector, InferError> {
-        let mk_err = |reason: String| InferError::Load {
-            path: path.display().to_string(),
-            reason,
-        };
+        let mk_err = InferError::Load;
 
         // Read the input's shape first: its open dimensions have to be fixed
         // while the real session is being built.
@@ -162,7 +175,7 @@ impl Detector {
             .map_err(mk_err)?
             .with_optimization_level(GraphOptimizationLevel::Disable)
             .map_err(|e| mk_err(e.to_string()))?
-            .commit_from_file(path)
+            .commit_from_memory(model)
             .map_err(|e| mk_err(e.to_string()))?;
         let in_ch = check_signature(&probe)?;
         if spec.input != InputMapping::Byte255 && in_ch != 3 {
@@ -207,7 +220,7 @@ impl Detector {
                 .map_err(|e| mk_err(e.to_string()))?;
         }
         let session = builder
-            .commit_from_file(path)
+            .commit_from_memory(model)
             .map_err(|e| mk_err(e.to_string()))?;
         if ep == Ep::CoreML {
             // A stray unsupported node is fine. A model mostly on the CPU is
@@ -302,21 +315,17 @@ impl Detector {
         Ok(map)
     }
 
-    pub fn probabilities(&mut self, img: &ImageBuf) -> Result<Vec<f32>, InferError> {
-        self.probabilities_with_progress(img, &mut |_, _| ControlFlow::Continue(()))
-    }
-
     /// The bare probabilities, neither lowered nor quantized, of a detector that
-    /// does not need to know how the dust stands out.
-    pub fn probabilities_with_progress(
-        &mut self,
-        img: &ImageBuf,
-        progress: &mut dyn FnMut(usize, usize) -> ControlFlow<()>,
-    ) -> Result<Vec<f32>, InferError> {
+    /// does not need to know how the dust stands out. For comparing the model's
+    /// own output with a reference; the app uses `detect`.
+    pub fn probabilities(&mut self, img: &ImageBuf) -> Result<Vec<f32>, InferError> {
         let mut out = Vec::with_capacity(img.width as usize * img.height as usize);
-        self.stream_rows(img, Dust::Light, progress, &mut |row| {
-            out.extend_from_slice(row)
-        })?;
+        self.stream_rows(
+            img,
+            Dust::Light,
+            &mut |_, _| ControlFlow::Continue(()),
+            &mut |row| out.extend_from_slice(row),
+        )?;
         Ok(out)
     }
 
@@ -365,14 +374,6 @@ impl Detector {
             band[kept..].fill(0.0);
         }
         Ok(())
-    }
-
-    pub fn mask(&mut self, img: &ImageBuf, threshold: f32) -> Result<Vec<bool>, InferError> {
-        Ok(self
-            .probabilities(img)?
-            .iter()
-            .map(|&p| p > threshold)
-            .collect())
     }
 }
 

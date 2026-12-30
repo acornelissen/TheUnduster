@@ -152,8 +152,10 @@ fn coreml_load_refuses_a_model_that_would_run_on_the_cpu() {
     );
 }
 
+/// The app's detections are the bare probabilities, quantized, when the spec has
+/// no contrast filter.
 #[test]
-fn mask_thresholds_probabilities() {
+fn detect_quantizes_the_probabilities() {
     let (img, ..) = load_parity_input();
     let mut det = Detector::load(
         test_env(),
@@ -163,10 +165,9 @@ fn mask_thresholds_probabilities() {
     )
     .unwrap();
     let probs = det.probabilities(&img).unwrap();
-    let mask = det.mask(&img, 0.5).unwrap();
-    for (p, m) in probs.iter().zip(mask.iter()) {
-        assert_eq!(*m, *p > 0.5);
-    }
+    let map = det.detect(&img, Dust::Light, &mut go_on).unwrap();
+    let quantized: Vec<u8> = probs.iter().map(|&p| fd_tiles::quantize_prob(p)).collect();
+    assert!(map == quantized);
 }
 
 #[test]
@@ -190,13 +191,13 @@ fn progress_callback_fires_once_per_tile_with_monotonic_done() {
     )
     .unwrap();
     let mut calls: Vec<(usize, usize)> = Vec::new();
-    let probs = det
-        .probabilities_with_progress(&img, &mut |done, total| {
+    let map = det
+        .detect(&img, Dust::Light, &mut |done, total| {
             calls.push((done, total));
             ControlFlow::Continue(())
         })
         .unwrap();
-    assert_eq!(probs.len(), 600 * 600);
+    assert_eq!(map.len(), 600 * 600);
 
     assert_eq!(calls.len(), 4, "2x2 tile grid should fire exactly 4 times");
     let total = calls[0].1;
@@ -205,25 +206,6 @@ fn progress_callback_fires_once_per_tile_with_monotonic_done() {
         assert_eq!(t, total, "total must stay constant across calls");
     }
     assert_eq!(total, calls.len(), "total must equal the number of calls");
-}
-
-#[test]
-fn probabilities_without_progress_matches_the_progress_variant() {
-    // The no-op-callback wrapper (`probabilities`) must produce bit-identical
-    // output to the progress-tracking variant it delegates to.
-    let (img, ..) = load_parity_input();
-    let mut det = Detector::load(
-        test_env(),
-        &fixtures().join("tiny-detector.onnx"),
-        Ep::Cpu,
-        None,
-    )
-    .unwrap();
-    let via_wrapper = det.probabilities(&img).unwrap();
-    let via_progress = det
-        .probabilities_with_progress(&img, &mut |_, _| ControlFlow::Continue(()))
-        .unwrap();
-    assert_eq!(via_wrapper, via_progress);
 }
 
 /// A Break from the per-tile callback aborts the detect with
@@ -248,7 +230,7 @@ fn break_from_progress_cancels_the_detect() {
     .unwrap();
     let mut calls = 0usize;
     let err = det
-        .probabilities_with_progress(&img, &mut |_, _| {
+        .detect(&img, Dust::Light, &mut |_, _| {
             calls += 1;
             ControlFlow::Break(())
         })
@@ -447,4 +429,27 @@ fn a_film_spec_needs_a_colour_model() {
     let path = fixtures().join("tiny-detector.onnx");
     let loaded = Detector::load_with_spec(test_env(), &path, Ep::Cpu, None, FILM_SPEC);
     assert!(matches!(loaded, Err(fd_infer::InferError::Channels(1))));
+}
+
+/// The app loads a downloaded model from the bytes it has checked. That has to
+/// be the same detector, on CoreML too.
+#[test]
+fn a_detector_from_bytes_is_the_one_from_the_file() {
+    let bytes = std::fs::read(fixtures().join("film-detector.onnx")).unwrap();
+    let expected = film_detector()
+        .detect(&film_scan(), Dust::Light, &mut go_on)
+        .unwrap();
+    let load = |ep| Detector::load_from_bytes(test_env(), &bytes, ep, None, FILM_SPEC);
+    let map = load(Ep::Cpu)
+        .unwrap()
+        .detect(&film_scan(), Dust::Light, &mut go_on)
+        .unwrap();
+    assert!(map == expected);
+    // Not every machine has CoreML; the parity test above says when it is a fault.
+    if let Ok(mut on_coreml) = load(Ep::CoreML) {
+        let map = on_coreml
+            .detect(&film_scan(), Dust::Light, &mut go_on)
+            .unwrap();
+        assert!(map.iter().zip(&expected).all(|(a, b)| a.abs_diff(*b) <= 3));
+    }
 }

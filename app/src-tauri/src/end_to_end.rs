@@ -109,7 +109,7 @@ impl Session {
         session
             .app
             .state::<detect::DetectorState>()
-            .load(&fixture("demo-detector.onnx"))
+            .load_fixture(&fixture("demo-detector.onnx"))
             .unwrap();
         session
     }
@@ -276,13 +276,10 @@ impl Session {
     fn check_export(&self, name: &str, threshold: f32, strokes: &[Stroke]) {
         let original = fd_io::decode(&self.roll.path().join(name)).unwrap();
         let detector = detect::DetectorState::default();
-        detector.load(&fixture("demo-detector.onnx")).unwrap();
-        let probs: Vec<u8> = detector
-            .detect(&original)
-            .unwrap()
-            .iter()
-            .map(|&p| images::quantize_prob(p))
-            .collect();
+        detector
+            .load_fixture(&fixture("demo-detector.onnx"))
+            .unwrap();
+        let probs = detector.detect(&original).unwrap();
         let detected = images::threshold_mask_from_probs(&probs, threshold);
         let (w, h) = (original.width, original.height);
         let mask = masks::compose_heal_mask(detected, w, h, 2, strokes).unwrap();

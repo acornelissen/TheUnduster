@@ -379,7 +379,7 @@ mod tests {
         // yields a handle that still resolves after the original `State`
         // borrow is gone (used across an async task boundary).
         let state = detect::DetectorState::default();
-        state.load(&fixture_detector()).unwrap();
+        state.load_fixture(&fixture_detector()).unwrap();
         let cloned = state.clone();
         let img = fd_io::ImageBuf {
             width: 8,

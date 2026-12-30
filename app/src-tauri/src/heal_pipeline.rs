@@ -6,11 +6,12 @@ use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use fd_infer::Dust;
 use fd_io::ImageBuf;
 
 use crate::cache::{self, SourceStamp};
 use crate::detect::{DetectorState, InpainterState};
-use crate::images::{self, quantize_prob, HealedParts, Images, MarkFilter};
+use crate::images::{self, HealedParts, Images, MarkFilter};
 use crate::masks::{self, Stroke};
 use crate::{roll, stamp_or_skip};
 
@@ -202,12 +203,10 @@ fn run_detector(
     progress: OnStep,
 ) -> Result<(Vec<u8>, [u8; 32]), String> {
     let (probs, hash) = detector
-        .detect_hashed_with_progress(&frame.image, &mut |done, total| {
+        // The same for every scan until the film type is known.
+        .detect_hashed_with_progress(&frame.image, Dust::Light, &mut |done, total| {
             progress(Step::Detected { done, total })
         })?;
-    // Quantized once, here: the registry, the disk cache and every mask use
-    // the same u8 values, so an export matches what the app showed.
-    let probs: Vec<u8> = probs.iter().map(|&p| quantize_prob(p)).collect();
     if let (Some(path), Some(stamp)) = (cache, &frame.stamp) {
         let (width, height) = (frame.image.width, frame.image.height);
         if let Err(_e) = cache::write_probs(path, &probs, width, height, &hash, stamp) {
@@ -392,7 +391,7 @@ mod tests {
             };
             models
                 .detector
-                .load(&fixture("tiny-detector.onnx"))
+                .load_fixture(&fixture("tiny-detector.onnx"))
                 .unwrap();
             models
                 .inpainter
@@ -643,7 +642,7 @@ mod tests {
         setup
             .models
             .detector
-            .load(&fixture("tiny-detector.onnx"))
+            .load_fixture(&fixture("tiny-detector.onnx"))
             .unwrap();
         let (fresh, detected) = setup.heal(&setup.decode(), &painted);
         assert_eq!((fresh.origin, detected), (Origin::Fresh, true));

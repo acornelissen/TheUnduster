@@ -4,10 +4,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fd_heal::OutputRange;
-use fd_infer::{Detector, Environment, Ep};
+use fd_infer::{Detector, DetectorSpec, Dust, Environment, Ep};
 use fd_io::ImageBuf;
 
-use crate::models::ModelBytes;
+use crate::models::{hex_encode, ModelBytes};
 
 /// What the loaded detector runs on, for the UI to show.
 #[derive(serde::Serialize, Clone, Debug, PartialEq)]
@@ -83,9 +83,10 @@ impl DetectorState {
 
     /// Loads on CoreML, or says why that is not possible. A cache problem is
     /// never the reason: it only costs a compile.
-    fn load_coreml(&self, path: &Path, hash: &[u8; 32]) -> Result<Detector, String> {
+    fn load_coreml(&self, model: &ModelBytes, spec: DetectorSpec) -> Result<Detector, String> {
         let load = |cache: Option<&Path>| {
-            Detector::load(&self.env, path, Ep::CoreML, cache).map_err(|e| e.to_string())
+            Detector::load_from_bytes(&self.env, model.bytes(), Ep::CoreML, cache, spec)
+                .map_err(|e| e.to_string())
         };
         let root = self
             .coreml_cache_root
@@ -97,8 +98,7 @@ impl DetectorState {
         };
         // One folder per model file: ONNX Runtime reuses a cached model even
         // when the file it came from has been replaced.
-        let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
-        let cache = root.join(hex);
+        let cache = root.join(hex_encode(&model.hash()));
         load(Some(&cache)).or_else(|_| {
             // A quit halfway through compiling leaves a cache that fails every
             // later load. Clear it, so the next launch builds a new one.
@@ -107,20 +107,21 @@ impl DetectorState {
         })
     }
 
-    /// Only debug builds have a detector to load so far.
-    #[cfg_attr(not(debug_assertions), allow(dead_code))]
-    pub fn load(&self, path: &Path) -> Result<(), String> {
-        // Read apart from the load below, which is fine for the fixtures. A
-        // downloaded detector has to load from the bytes that were checked.
-        let hash = ModelBytes::read(path)
-            .map_err(|e| format!("cannot load model {}: {e}", path.display()))?
-            .hash();
+    /// Loads one of the repo's own detectors, for tests and dev builds.
+    #[cfg(any(test, debug_assertions))]
+    pub fn load_fixture(&self, path: &Path) -> Result<(), String> {
+        let model = ModelBytes::read(path)
+            .map_err(|e| format!("cannot load model {}: {e}", path.display()))?;
+        self.load(&model, DetectorSpec::default())
+    }
+
+    pub fn load(&self, model: &ModelBytes, spec: DetectorSpec) -> Result<(), String> {
         // CoreML first: on Apple Silicon it detects a 168MP frame in ~9s at
         // ~2.9 GB peak versus ~36s at 11+ GB on the CPU EP (which was
         // enough, stacked with a decoded roll frame, to get the app
         // memory-killed). Per tile, tests/tile_speed.rs in fd-infer measures
         // both.
-        let (det, provider) = match self.load_coreml(path, &hash) {
+        let (det, provider) = match self.load_coreml(model, spec) {
             Ok(det) => (
                 det,
                 DetectorProvider {
@@ -130,7 +131,8 @@ impl DetectorState {
                 },
             ),
             Err(reason) => (
-                Detector::load(&self.env, path, Ep::Cpu, None).map_err(|e| e.to_string())?,
+                Detector::load_from_bytes(&self.env, model.bytes(), Ep::Cpu, None, spec)
+                    .map_err(|e| e.to_string())?,
                 DetectorProvider {
                     name: "CPU",
                     summary: "The dust detector runs on the processor, which is slower.",
@@ -142,6 +144,7 @@ impl DetectorState {
             eprintln!("[models] detector runs on the CPU: {reason}");
         }
         *self.provider.lock().map_err(|e| e.to_string())? = Some(provider);
+        let hash = model.hash();
         // Mirror the hash before taking `model`, matching the inpainter: the
         // standalone `hash()` read stays cheap and current.
         *self.hash.lock().map_err(|e| e.to_string())? = Some(hash);
@@ -153,27 +156,28 @@ impl DetectorState {
     }
 
     #[cfg(test)]
-    pub fn detect(&self, img: &ImageBuf) -> Result<Vec<f32>, String> {
-        self.detect_hashed_with_progress(img, &mut |_, _| ControlFlow::Continue(()))
+    pub fn detect(&self, img: &ImageBuf) -> Result<Vec<u8>, String> {
+        self.detect_hashed_with_progress(img, Dust::Light, &mut |_, _| ControlFlow::Continue(()))
             .map(|(probs, _)| probs)
     }
 
-    /// Runs inference, with a per-tile progress callback `(done, total)`, and
-    /// reads the model's file hash under one lock acquisition, mirroring
-    /// `InpainterState::with_inpainter_hashed`: with two separate locks a
-    /// model load could complete between them, and the hash recorded for
-    /// cache provenance would name a model that did not make `probs`.
+    /// Runs `Detector::detect` and reads the model's file hash under one lock
+    /// acquisition, mirroring `InpainterState::with_inpainter_hashed`: with two
+    /// separate locks a model load could complete between them, and the hash
+    /// recorded for cache provenance would name a model that did not make
+    /// `probs`.
     pub fn detect_hashed_with_progress(
         &self,
         img: &ImageBuf,
+        dust: Dust,
         progress: &mut dyn FnMut(usize, usize) -> ControlFlow<()>,
-    ) -> Result<(Vec<f32>, [u8; 32]), String> {
+    ) -> Result<(Vec<u8>, [u8; 32]), String> {
         let mut guard = self.model.lock().map_err(|e| e.to_string())?;
         match guard.as_mut() {
             Some(loaded) => {
                 let probs = loaded
                     .detector
-                    .probabilities_with_progress(img, progress)
+                    .detect(img, dust, progress)
                     .map_err(|e| e.to_string())?;
                 Ok((probs, loaded.hash))
             }
@@ -382,7 +386,7 @@ mod tests {
     #[test]
     fn loads_fixture_and_detects() {
         let state = DetectorState::default();
-        state.load(&fixture()).unwrap();
+        state.load_fixture(&fixture()).unwrap();
         let img = ImageBuf {
             width: 64,
             height: 48,
@@ -393,13 +397,12 @@ mod tests {
         };
         let probs = state.detect(&img).unwrap();
         assert_eq!(probs.len(), 64 * 48);
-        assert!(probs.iter().all(|p| (0.0..=1.0).contains(p)));
     }
 
     #[test]
     fn detect_hashed_with_progress_fires_the_callback_and_pairs_the_hash() {
         let state = DetectorState::default();
-        state.load(&fixture()).unwrap();
+        state.load_fixture(&fixture()).unwrap();
         let expected_hash = state.hash().unwrap();
         let img = ImageBuf {
             width: 64,
@@ -411,7 +414,7 @@ mod tests {
         };
         let mut calls: Vec<(usize, usize)> = Vec::new();
         let (probs, hash) = state
-            .detect_hashed_with_progress(&img, &mut |done, total| {
+            .detect_hashed_with_progress(&img, Dust::Light, &mut |done, total| {
                 calls.push((done, total));
                 ControlFlow::Continue(())
             })
@@ -441,7 +444,7 @@ mod tests {
             exif: None,
         };
         assert!(state
-            .detect_hashed_with_progress(&img, &mut |_, _| ControlFlow::Continue(()))
+            .detect_hashed_with_progress(&img, Dust::Light, &mut |_, _| ControlFlow::Continue(()))
             .unwrap_err()
             .contains("no detector"));
     }
@@ -461,13 +464,13 @@ mod tests {
         let state = DetectorState::default();
         assert_eq!(state.provider(), None);
         state
-            .load(&fixture().with_file_name("cpu-only-detector.onnx"))
+            .load_fixture(&fixture().with_file_name("cpu-only-detector.onnx"))
             .unwrap();
         let provider = state.provider().unwrap();
         assert_eq!(provider.name, "CPU");
         assert!(provider.fallback_reason.unwrap().contains("CoreML"));
         // A later load that does get CoreML clears the reason.
-        state.load(&fixture()).unwrap();
+        state.load_fixture(&fixture()).unwrap();
         if runs_on_coreml(&state) {
             assert_eq!(state.provider().unwrap().fallback_reason, None);
         }
@@ -478,16 +481,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = DetectorState::default();
         state.set_coreml_cache_root(dir.path().join("coreml"));
-        state.load(&fixture()).unwrap();
+        state.load_fixture(&fixture()).unwrap();
         if !runs_on_coreml(&state) {
             return;
         }
-        let hex: String = state
-            .hash()
-            .unwrap()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let hex = hex_encode(&state.hash().unwrap());
         let cached = dir.path().join("coreml").join(hex);
         assert!(std::fs::read_dir(&cached).unwrap().next().is_some());
     }
@@ -511,15 +509,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = DetectorState::default();
         state.set_coreml_cache_root(dir.path().to_path_buf());
-        state.load(&fixture()).unwrap();
+        state.load_fixture(&fixture()).unwrap();
         if !runs_on_coreml(&state) {
             return;
         }
         assert!(remove_model_programs(dir.path()) > 0);
-        state.load(&fixture()).unwrap();
+        state.load_fixture(&fixture()).unwrap();
         assert_eq!(state.provider().unwrap().name, "CoreML");
         // The damaged copy is gone, so the next load caches a good one.
-        state.load(&fixture()).unwrap();
+        state.load_fixture(&fixture()).unwrap();
         assert!(remove_model_programs(dir.path()) > 0);
     }
 
@@ -527,7 +525,7 @@ mod tests {
     fn load_missing_model_errors_with_path() {
         let state = DetectorState::default();
         let err = state
-            .load(Path::new("/nonexistent/model.onnx"))
+            .load_fixture(Path::new("/nonexistent/model.onnx"))
             .unwrap_err();
         assert!(err.contains("model.onnx"));
     }
@@ -564,10 +562,10 @@ mod tests {
     fn loaded_detector_exposes_file_hash() {
         let state = DetectorState::default();
         assert!(state.hash().is_none());
-        state.load(&fixture()).unwrap();
+        state.load_fixture(&fixture()).unwrap();
         let h = state.hash().expect("hash after load");
         // stable across loads of the same file
-        state.load(&fixture()).unwrap();
+        state.load_fixture(&fixture()).unwrap();
         assert_eq!(state.hash().unwrap(), h);
     }
 
@@ -637,7 +635,7 @@ mod tests {
         use std::time::Duration;
 
         let state = DetectorState::default();
-        state.load(&fixture()).unwrap();
+        state.load_fixture(&fixture()).unwrap();
 
         // Hold `model` the way a running detect does, releasing on command.
         let (release_tx, release_rx) = mpsc::channel::<()>();

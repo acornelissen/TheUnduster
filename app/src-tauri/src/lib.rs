@@ -81,14 +81,20 @@ fn stamp_or_skip(path: &std::path::Path) -> Option<cache::SourceStamp> {
 #[derive(Default)]
 struct DetectorLoadError(Mutex<Option<String>>);
 
-/// Loads a detector and records the outcome for `Models::detector_problem`.
-/// Only debug builds have one to load, from a fixed path.
+impl DetectorLoadError {
+    fn set(&self, problem: Option<String>) {
+        if let Ok(mut error) = self.0.lock() {
+            *error = problem;
+        }
+    }
+}
+
+/// Loads one of the repo's own detectors, so that a debug build has one before
+/// film-dust is downloaded.
 #[cfg(debug_assertions)]
 fn load_detector_file(app: &tauri::AppHandle, path: &std::path::Path) -> Result<(), String> {
-    let result = app.state::<detect::DetectorState>().load(path);
-    if let Ok(mut error) = app.state::<DetectorLoadError>().0.lock() {
-        *error = result.clone().err();
-    }
+    let result = app.state::<detect::DetectorState>().load_fixture(path);
+    app.state::<DetectorLoadError>().set(result.clone().err());
     result
 }
 

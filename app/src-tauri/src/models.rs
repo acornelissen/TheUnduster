@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use fd_heal::OutputRange;
+use fd_infer::DetectorSpec;
 use futures_util::future::{AbortHandle, AbortRegistration};
 use sha2::{Digest, Sha256};
 use tauri::{Manager, State};
@@ -13,7 +14,7 @@ use tauri::{Manager, State};
 use crate::detect::{DetectorProvider, DetectorState, InpainterState};
 
 pub enum Purpose {
-    Detector,
+    Detector(DetectorSpec),
     Inpainter { output: OutputRange },
 }
 
@@ -21,7 +22,7 @@ impl Purpose {
     /// For messages to the operator.
     pub fn name(&self) -> &'static str {
         match self {
-            Purpose::Detector => "dust detector",
+            Purpose::Detector(_) => "dust detector",
             Purpose::Inpainter { .. } => "healing model",
         }
     }
@@ -59,11 +60,10 @@ pub static LAMA: ModelAsset = ModelAsset {
     old_name: Some("lama.onnx"),
 };
 
-/// film-dust v0.8.0. It can be downloaded, but nothing loads it yet: the app
-/// cannot map a scan into this model's input. See `activate`.
+/// film-dust v0.8.0.
 pub static FILM_DUST: ModelAsset = ModelAsset {
     id: "film-dust",
-    purpose: Purpose::Detector,
+    purpose: Purpose::Detector(fd_infer::FILM_DUST),
     size: 12_251_351,
     sha256: "cc800dc64b43312a8f31e89368c708805136e2b28443da5add10ab5d4a4581d2",
     urls: &[
@@ -114,7 +114,7 @@ pub enum AssetState {
         received: u64,
         total: u64,
     },
-    /// On disk and checked. An inpainter is loaded as well.
+    /// On disk, checked and loaded.
     Ready,
     /// The file had the wrong content and was set aside.
     Damaged {
@@ -326,6 +326,10 @@ pub fn load_installed<R: tauri::Runtime>(
     if let Some(reason) = state.problem() {
         eprintln!("[models] {}: {reason}", asset.id);
     }
+    if let Purpose::Detector(_) = asset.purpose {
+        let problem = state.problem().map(str::to_string);
+        app.state::<crate::DetectorLoadError>().set(problem);
+    }
     store.set_state(asset, state.clone());
     state
 }
@@ -339,10 +343,7 @@ fn activate<R: tauri::Runtime>(
 ) -> Result<(), String> {
     match asset.purpose {
         Purpose::Inpainter { output } => app.state::<InpainterState>().load(model, output),
-        // Load film-dust into `DetectorState` here once the engine can feed
-        // it: `Purpose::Detector` then carries its `fd_infer::DetectorSpec`,
-        // and the detector has to load from `model.bytes()`, not from a path.
-        Purpose::Detector => Ok(()),
+        Purpose::Detector(spec) => app.state::<DetectorState>().load(model, spec),
     }
 }
 
@@ -571,7 +572,57 @@ pub(crate) mod tests {
         store.dir.set(dir.to_path_buf()).unwrap();
         app.manage(store);
         app.manage(InpainterState::default());
+        app.manage(DetectorState::default());
+        app.manage(crate::DetectorLoadError::default());
         app
+    }
+
+    /// The stand-in for film-dust, fed the way film-dust is.
+    pub(crate) fn detector_asset(content: &[u8]) -> &'static ModelAsset {
+        Box::leak(Box::new(ModelAsset {
+            id: "test-detector",
+            purpose: Purpose::Detector(fd_infer::FILM_DUST),
+            size: content.len() as u64,
+            sha256: Box::leak(hex_encode(&Sha256::digest(content)).into_boxed_str()),
+            urls: &[],
+            licence: "",
+            licence_url: "",
+            attribution: "",
+            old_name: None,
+        }))
+    }
+
+    #[test]
+    fn an_installed_detector_is_loaded_from_the_checked_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app_with_models_in(dir.path());
+        let content = fixture("film-detector.onnx");
+        let asset = detector_asset(&content);
+        let path = dir.path().join(asset.file_name());
+        let detector = app.state::<DetectorState>();
+
+        std::fs::write(&path, b"damaged").unwrap();
+        let state = load_installed(app.handle(), asset);
+        assert!(matches!(state, AssetState::Damaged { .. }), "{state:?}");
+        assert_eq!(detector.hash(), None);
+        // A fault, not the normal state of having no detector.
+        let problem = crate::models(app.handle()).detector_problem().unwrap();
+        assert!(problem.contains("damaged"), "{problem}");
+
+        std::fs::write(&path, &content).unwrap();
+        assert_eq!(load_installed(app.handle(), asset), AssetState::Ready);
+        let hash: [u8; 32] = Sha256::digest(&content).into();
+        assert_eq!(detector.hash(), Some(hash));
+        assert_eq!(crate::models(app.handle()).detector_problem(), None);
+        // It is fed film transmission, which a grey model cannot take.
+        let grey = detector_asset(&fixture("tiny-detector.onnx"));
+        std::fs::write(
+            dir.path().join(grey.file_name()),
+            fixture("tiny-detector.onnx"),
+        )
+        .unwrap();
+        let state = load_installed(app.handle(), grey);
+        assert!(matches!(state, AssetState::Failed { .. }), "{state:?}");
     }
 
     #[test]
@@ -645,7 +696,6 @@ pub(crate) mod tests {
     fn the_status_covers_every_state_and_the_detectors_provider() {
         let dir = tempfile::tempdir().unwrap();
         let app = app_with_models_in(dir.path());
-        app.manage(DetectorState::default());
         let store = app.state::<ModelStore>();
         let status = || {
             let status = model_status(app.state(), app.state());
@@ -678,7 +728,7 @@ pub(crate) mod tests {
 
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../engine/fixtures");
         app.state::<DetectorState>()
-            .load(&fixtures.join("cpu-only-detector.onnx"))
+            .load_fixture(&fixtures.join("cpu-only-detector.onnx"))
             .unwrap();
         let detector = &status()["detector"];
         assert_eq!(detector["name"], "CPU");
