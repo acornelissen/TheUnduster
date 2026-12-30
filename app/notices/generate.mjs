@@ -123,6 +123,7 @@ ${terms("What ONNX Runtime contains", text("onnxruntime-ThirdPartyNotices.txt"))
 ${await scriptSection()}
 
 <h2>Rust</h2>
+<p>The source code of each crate is on crates.io, under the name and version given here.</p>
 ${terms("The Rust standard library (MIT or Apache-2.0)", text("rust-LICENSE-MIT.txt"))}
 ${terms("AWS-LC, in aws-lc-sys (several)", [
   readFileSync(join(awsLc, "LICENSE"), "utf8"),
