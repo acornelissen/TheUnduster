@@ -24,10 +24,10 @@ fd-tiles = { path = "../../engine/crates/fd-tiles" }
 fd-infer = { path = "../../engine/crates/fd-infer" }
 fd-heal = { path = "../../engine/crates/fd-heal" }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream"] }
-sha2 = "0.10"
+sha2 = "0.11"
 tokio = { version = "1", features = ["fs", "io-util", "time"] }
 futures-util = "0.3"
-zstd = "0.13"
+zstd = "0.14"
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }
