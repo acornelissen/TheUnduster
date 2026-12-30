@@ -547,6 +547,12 @@ mod tests {
                 times[times.len() * 95 / 100],
                 times.iter().sum::<f64>()
             );
+            // Last, because its copy of the frame would blur the memory above.
+            let mut tagged = (*image).clone();
+            tagged.icc = Some(moxcms::ColorProfile::new_adobe_rgb().encode().unwrap());
+            let t = Instant::now();
+            std::hint::black_box(fd_tiles::Pyramid::build(&tagged));
+            println!("  build with a profile {:8.1} ms", millis(t));
         }
     }
 }
