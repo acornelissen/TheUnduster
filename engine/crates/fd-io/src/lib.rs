@@ -17,6 +17,8 @@ pub enum IoError {
     Encode { path: String, reason: String },
     #[error("unsupported format: {0}")]
     Unsupported(String),
+    #[error("pixel data does not match the image size: {0}")]
+    InvalidBuffer(String),
 }
 
 fn ext_of(path: &Path) -> String {

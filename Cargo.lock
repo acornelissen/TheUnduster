@@ -810,11 +810,13 @@ dependencies = [
 name = "fd-io"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "image",
  "img-parts",
  "tempfile",
  "thiserror 2.0.18",
  "tiff",
+ "weezl",
 ]
 
 [[package]]

@@ -57,14 +57,7 @@ pub fn decode(path: &Path) -> Result<ImageBuf, IoError> {
             return Err(decode_err(path, format!("unsupported TIFF layout: {c:?}")));
         }
     };
-    Ok(ImageBuf {
-        width,
-        height,
-        channels,
-        data,
-        icc,
-        exif: None,
-    })
+    ImageBuf::new(width, height, channels, data, icc, None).map_err(|e| decode_err(path, e))
 }
 
 fn write_with_icc<C: colortype::ColorType>(

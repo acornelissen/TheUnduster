@@ -31,14 +31,7 @@ pub fn decode(path: &Path) -> Result<ImageBuf, IoError> {
             }
         }
     };
-    Ok(ImageBuf {
-        width,
-        height,
-        channels,
-        data,
-        icc,
-        exif,
-    })
+    ImageBuf::new(width, height, channels, data, icc, exif).map_err(|e| decode_err(path, e))
 }
 
 pub fn encode(path: &Path, img: &ImageBuf) -> Result<(), IoError> {

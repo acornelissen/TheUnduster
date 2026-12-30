@@ -11,3 +11,5 @@ img-parts = "0.3"
 
 [dev-dependencies]
 tempfile = "3"
+flate2 = "1"
+weezl = "0.1"
