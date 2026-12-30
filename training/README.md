@@ -25,6 +25,13 @@ exported .onnx files.
            --clean-dir data/clean --library-dir data/library \
            --steps 20000 --batch 8 --out data/ckpt/bw.pt
 
+   The output folder is created if missing. A checkpoint (weights, optimiser,
+   scheduler, step) is written atomically every 1000 steps
+   (`--checkpoint-every`) and at the end. After a crash or sleep, rerun the
+   same command with `--resume` to continue from the last checkpoint. `--seed`
+   seeds Python, NumPy and torch, so weight initialisation is repeatable.
+   Training stops with an error if the defect library is empty.
+
 3. Export to ONNX (fails loudly if torch/ORT disagree):
 
        uv run python -m unduster_training.export data/ckpt/colour.pt data/onnx/colour.onnx

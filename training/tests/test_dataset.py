@@ -52,3 +52,12 @@ def test_small_clean_image_raises(tmp_path):
     with pytest.raises(ValueError, match="tiny.png"):
         for i in range(len(ds)):
             ds[i]  # tiny.png will be picked within a few draws
+
+
+def test_empty_library_raises(tmp_path):
+    root = _setup(tmp_path)
+    (root / "empty").mkdir()
+    with pytest.raises(ValueError, match="no defects"):
+        SyntheticDefects(root, root / "empty", patch=256, length=8, seed=0)
+    with pytest.raises(ValueError, match="no defects"):
+        SyntheticDefects(root, root / "missing", patch=256, length=8, seed=0)

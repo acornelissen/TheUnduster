@@ -28,6 +28,9 @@ class SyntheticDefects(Dataset):
         if not self.files:
             raise ValueError(f"no clean images in {clean_dir}")
         self.defects = load_library(library_dir)
+        if not self.defects:
+            # synthesize() would silently produce defect-free targets and the run would "succeed"
+            raise ValueError(f"no defects in library {library_dir}; run harvest first")
         self.variant = variant
         self.patch = patch
         self.length = length
