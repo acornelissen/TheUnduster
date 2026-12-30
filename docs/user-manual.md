@@ -13,7 +13,7 @@ Click "Get models" in the toolbar, or "Models" in the status bar at any time. Th
 
 If you open a scan before you have the dust detector, TheUnduster offers the download below the picture. You can go on without it: paint over the marks yourself and heal them.
 
-The status bar always says what is doing the work: "healing: LaMa" is the healing model, "healing: classical only" the simpler fill. "detection: CoreML (fast)" means the dust detector runs on the graphics processor; "detection: processor only (slower)" works the same way and takes longer. The Models panel gives the reason.
+The status bar always says what is doing the work: "healing: LaMa" is the healing model, "healing: without the model" the simpler fill. "detection: CoreML (fast)" means the dust detector runs on the graphics processor; "detection: processor only (slower)" works the same way and takes longer. The Models panel gives the reason.
 
 ## Opening your scans
 

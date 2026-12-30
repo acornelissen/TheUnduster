@@ -71,6 +71,7 @@
     composeLeft,
     composeRight,
     describeScanFailures,
+    HEALING_HINT,
   } from "./lib/status";
   import { pushToast, dismissToast, pushLog, type Toast } from "./lib/toasts";
 
@@ -782,9 +783,11 @@
       // a quiet log line each, plus ONE toast per export batch when the
       // engine is the placeholder -- shipping stub-quality fills is worth a
       // toast, but not thirty of them.
-      const engineName = { lama: "LaMa", placeholder: "placeholder model", classical: "classical only" }[
-        e.engine
-      ];
+      const engineName = {
+        lama: "LaMa",
+        placeholder: "placeholder model",
+        "no-model": "without the model",
+      }[e.engine];
       logOnly("info", `Exported ${roll.frames[e.index].file_name} (healing: ${engineName})`);
       if (e.engine === "placeholder" && !placeholderExportWarned) {
         placeholderExportWarned = true;
@@ -1867,9 +1870,9 @@
     const r = roll;
     return r ? r.frames.some((f) => isJpeg(f.file_name)) : isJpeg(scanFileName ?? "");
   });
-  // The stub of a debug build fills marks with flat grey, which the Heal
-  // buttons have to say.
-  const healingStubbed = $derived.by(() => models?.healing === "placeholder");
+  // What would heal right now, for the Heal buttons to say when it is less
+  // than the real model.
+  const healingEngine = $derived.by(() => models?.healing ?? "lama");
   const statusRight = $derived.by(() => {
     const r = roll;
     if (!models) return "checking the models";
@@ -2095,9 +2098,7 @@
         </button>
         <button
           class="btn btn-primary"
-          title={healingStubbed
-            ? "Heal (h) · placeholder healing model: download the real one for quality results"
-            : "Heal (h)"}
+          title={`Heal (h)${HEALING_HINT[healingEngine]}`}
           onclick={requestHeal}
           disabled={loading !== null || isDetecting || isHealing || !info}
         >
@@ -2129,9 +2130,7 @@
         </button>
         <button
           class="btn btn-primary"
-          title={healingStubbed
-            ? "Heal approved · placeholder healing model: download the real one for quality results"
-            : "Heal approved"}
+          title={`Heal approved${HEALING_HINT[healingEngine]}`}
           onclick={healApproved}
           disabled={roll.frames.every((f) => !f.approved)}
         >

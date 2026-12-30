@@ -423,12 +423,12 @@ pub(crate) fn hex_encode(bytes: &[u8]) -> String {
 }
 
 /// What fills in a mark right now: "lama", the debug-only "placeholder", or
-/// "classical" for the plain fill that works without a model. Reads the hash
+/// "no-model" for the plain fill that works without a model. Reads the hash
 /// mirror, never the model, which a running heal holds for its whole run
 /// (TheUnduster-2jv).
 pub fn healing_engine(inpainter: &InpainterState) -> &'static str {
     match (inpainter.is_loaded(), inpainter.is_fixture()) {
-        (false, _) => "classical",
+        (false, _) => "no-model",
         (true, true) => "placeholder",
         (true, false) => "lama",
     }
@@ -741,7 +741,7 @@ pub(crate) mod tests {
     #[test]
     fn the_healing_engine_is_named_for_what_is_loaded() {
         let inpainter = InpainterState::default();
-        assert_eq!(healing_engine(&inpainter), "classical");
+        assert_eq!(healing_engine(&inpainter), "no-model");
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../engine/fixtures");
         let path = fixtures.join("tiny-inpaint.onnx");
         inpainter.load_fixture(&path).unwrap();

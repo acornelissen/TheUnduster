@@ -106,8 +106,8 @@ export interface JobId {
 }
 
 /** What fills in the marks: the healing model, the stub of a debug build, or
- * the plain fill that needs no model. */
-export type HealingEngine = "lama" | "placeholder" | "classical";
+ * without a model the film around them. */
+export type HealingEngine = "lama" | "placeholder" | "no-model";
 
 export type SingleExport =
   | {

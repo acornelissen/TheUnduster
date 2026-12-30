@@ -131,8 +131,9 @@ export interface RightZoneInput {
   /** Which engine a heal would run with right now. "lama" is the real
    * inpainting model; "placeholder" is the mean-fill dev fixture -- every
    * heal produces a flat grey fill on brushed areas instead of an actual
-   * inpaint; "classical" means no inpainting model is loaded at all, so
-   * only tiny defects get healed (classical fill). Persistent and
+   * inpaint; "no-model" means none is loaded, and every mark is filled from
+   * the film around it: right for dust and thin scratches, rough for a large
+   * mark over detail. Persistent and
    * impossible to miss on purpose (unlike `composeActivity`'s single
    * transient slot, which real activity like exporting or detecting would
    * otherwise push this out of), so it lives in the always-visible right
@@ -146,7 +147,16 @@ export interface RightZoneInput {
 const HEALING_ENGINE_LABEL: Record<HealingEngine, string> = {
   lama: "healing: LaMa",
   placeholder: "healing: placeholder model",
-  classical: "healing: classical only",
+  "no-model": "healing: without the model",
+};
+
+/** What the heal buttons add to their name when the result will be less than
+ * it could be. */
+export const HEALING_HINT: Record<HealingEngine, string> = {
+  lama: "",
+  placeholder: " · placeholder healing model: download the real one for quality results",
+  "no-model":
+    " · fills marks from the film around them; for large marks, download the healing model",
 };
 
 const DETECTOR_LABEL = {

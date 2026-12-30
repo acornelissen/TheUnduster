@@ -245,9 +245,9 @@ describe("composeRight", () => {
     );
   });
 
-  it("names classical-only healing when no inpainting model is loaded", () => {
-    expect(composeRight({ ...base, healingEngine: "classical" })).toBe(
-      "healing: classical only  detection: CoreML (fast)",
+  it("says when no healing model is loaded", () => {
+    expect(composeRight({ ...base, healingEngine: "no-model" })).toBe(
+      "healing: without the model  detection: CoreML (fast)",
     );
   });
 

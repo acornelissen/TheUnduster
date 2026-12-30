@@ -6,7 +6,7 @@ Snapshot for a fresh Claude Code session. Updated 2026-07-12 (cancellation + bac
 
 - Branch `main`, working tree clean apart from `.beads/interactions.jsonl` (a passive bd export, leave it). The 2026-07-11/12 sessions landed a large sweep — highlights:
   - **Job/export cancellation (1jc)**: queue-panel row cancel + cancel-all; cooperative abort via `ControlFlow` progress callbacks (per defect / per tile / between export stages); `job-cancelled` event; no partial files, nothing committed on abort.
-  - **Model download UX (np6, 36w)**: progress bar + MB counter, stall timeout, cancel button, per-pid temp + startup sweep. The dev fixture is now called the "placeholder model" everywhere, and the status bar always names the healing engine (LaMa / placeholder model / classical only).
+  - **Model download UX (np6, 36w)**: progress bar + MB counter, stall timeout, cancel button, per-pid temp + startup sweep. The dev fixture is now called the "placeholder model" everywhere, and the status bar always names the healing engine (LaMa / placeholder model / without the model).
   - **Export skip (jhk)**: export provenance recorded in the sidecar; "Export approved" skips unchanged frames, shift-click forces all. Per-frame engine receipts in the log (80i).
   - **Correctness**: activation-time stamps travel with registry pixels to every cache write (02y); classical_fill onion-peels to the core of large defects (cm2); one failed frame no longer re-drains the scan (sol).
   - **Perf/hygiene**: sidecar writes moved off the roll mutex with an ordered-write guard (vd5); last sync CCL off the Images lock (u98); capped component walk (csb); stale cache-temp sweeps (ckv).

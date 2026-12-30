@@ -303,7 +303,8 @@ struct LoadedInpainter {
 }
 
 /// Cheaply cloneable handle to the (optional) inpainting model, mirroring
-/// DetectorState. None means heal_frame falls back to classical fill only.
+/// DetectorState. With None every mark is filled from the film
+/// around it.
 #[derive(Clone)]
 pub struct InpainterState {
     env: Environment,

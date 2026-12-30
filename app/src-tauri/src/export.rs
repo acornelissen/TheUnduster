@@ -526,7 +526,7 @@ mod tests {
 
     #[test]
     fn end_to_end_with_a_real_heal() {
-        // heal with the classical tier, then export: the engine guarantee
+        // heal without a model, then export: the engine guarantee
         // and the export verification must agree.
         let dir = tempfile::tempdir().unwrap();
         let mut noisy = img(64, 64, 0);

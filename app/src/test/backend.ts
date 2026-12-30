@@ -58,7 +58,7 @@ export function modelReport(states: Record<string, object> = {}) {
     detector: missing("film-dust")
       ? null
       : { name: "CoreML", summary: "It runs on the graphics processor.", fallback_reason: null },
-    healing: missing("lama") ? "classical" : "lama",
+    healing: missing("lama") ? "no-model" : "lama",
   };
 }
 

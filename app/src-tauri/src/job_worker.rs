@@ -77,8 +77,8 @@ struct ExportProgress {
     index: usize,
     generation: u64,
     /// Which healing engine was loaded when this frame's export completed:
-    /// "lama", "placeholder" (the dev fixture), or "classical" (no
-    /// inpainting model). Read at export time, not heal time -- for the
+    /// "lama", "placeholder" (the dev fixture), or "no-model" (all marks
+    /// filled from the film around them). Read at export time, not heal time -- for the
     /// transient path they are the same job, and for the registry path the
     /// reviewed heal ran in this same session -- so this is the honest
     /// best-effort answer to "what healed the file that just shipped"
