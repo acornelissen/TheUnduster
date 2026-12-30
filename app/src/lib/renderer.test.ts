@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TextureStore, TileRenderer } from "./renderer";
+import type { TileRef } from "./viewport";
 
 describe("TextureStore", () => {
   it("evicts least-recently-used past the budget", () => {
@@ -84,12 +85,9 @@ describe("TileRenderer", () => {
   const tile = {
     path: "/1/0/0/0",
     probPath: null,
-    screenX: 0,
-    screenY: 0,
-    screenW: 512,
-    screenH: 512,
-    tileW: 2,
-    tileH: 2,
+    corners: [[0, 0], [2, 0], [0, 2], [2, 2]] as TileRef["corners"],
+    width: 2,
+    height: 2,
   };
   const count = (calls: string[], name: string) => calls.filter((c) => c === name).length;
 

@@ -4,11 +4,22 @@
   import { ipc, type Bbox, type ImageInfo, type Mark, type MarkFilter, type MarkList } from "./ipc";
   import { describeMark, describeRegion, MAX_LISTED, sameFilter } from "./marks";
   import { groupMarks, GROUP_RADIUS, RING_RADIUS } from "./rings";
-  import { fitZoom, visibleTiles, ringsFor, wheelZoomFactor, TILE } from "./viewport";
+  import {
+    boxOf,
+    fitZoom,
+    imageInView,
+    imageToScreen,
+    ringsFor,
+    screenToImage,
+    toImage,
+    visibleTiles,
+    wheelZoomFactor,
+    type Point,
+    type View,
+  } from "./viewport";
   import { TileRenderer, type StrokeSegment } from "./renderer";
   import { healedTilePath, originalTilePath, probTilePath, type TileRevs } from "./tilerevs";
   import {
-    screenToImage,
     stepRadius,
     pushStroke,
     chunkPoints,
@@ -61,6 +72,14 @@
   // The view's centre in image pixels; set with every frame, see below.
   let centerX = 0;
   let centerY = 0;
+  const view = (): View => ({
+    orientation: info.orientation,
+    zoom,
+    centerX,
+    centerY,
+    canvasW: canvas.width,
+    canvasH: canvas.height,
+  });
   let dragging = false;
   let needsFrame = true;
   let running = true;
@@ -87,7 +106,7 @@
   // On: a plain drag selects an area. Shift-drag does so at any time.
   let regionMode = $state(false);
   // Where the drag that is selecting an area began.
-  let regionStart: [number, number] | null = null;
+  let regionStart: Point | null = null;
   const inRegion = $derived(region ? shown.filter((m) => isInside(m.bbox, region!)) : []);
   const chosen = $derived(region ? inRegion : selected ? [selected] : []);
   /** What delete would remove now: the chosen marks, and any other that lies
@@ -210,7 +229,7 @@
     centerX = info.width / 2;
     centerY = info.height / 2;
     if (canvas && canvas.width > 0) {
-      zoom = fitZoom(info.levels[0], canvas.width, canvas.height);
+      zoom = fitZoom(info.levels[0], info.orientation, canvas.width, canvas.height);
     }
     requestFrame();
   });
@@ -293,7 +312,7 @@
     const [x0, y0, x1, y1] = shown[current].bbox;
     // Full size, or further out for a scratch that would not fit.
     const withMargin = { width: (x1 - x0) * 1.2, height: (y1 - y0) * 1.2 };
-    zoom = Math.min(1, fitZoom(withMargin, canvas.width, canvas.height));
+    zoom = Math.min(1, fitZoom(withMargin, info.orientation, canvas.width, canvas.height));
     centerX = (x0 + x1) / 2;
     centerY = (y0 + y1) / 2;
     clampCenter();
@@ -426,30 +445,26 @@
 
   /** The keyboard's way to select an area: the part of the image in view. */
   function selectView() {
-    const [halfW, halfH] = [canvas.width / 2 / zoom, canvas.height / 2 / zoom];
-    region = [centerX - halfW, centerY - halfH, centerX + halfW, centerY + halfH];
+    region = imageInView(view());
     current = -1;
     requestFrame();
   }
 
-  function pointInImage(e: PointerEvent): [number, number] {
-    const [x, y] = [e.offsetX * dpr, e.offsetY * dpr];
-    return screenToImage(x, y, zoom, centerX, centerY, canvas.width, canvas.height);
+  function pointInImage(e: PointerEvent): Point {
+    return screenToImage(view(), [e.offsetX * dpr, e.offsetY * dpr]);
   }
 
   /** Image-space stroke -> screen-space capsule segments for drawStrokes(). */
   function strokeSegments(list: StrokeData[]): StrokeSegment[] {
     const segs: StrokeSegment[] = [];
-    const toScreen = (p: [number, number]): [number, number] => [
-      (p[0] - centerX) * zoom + canvas.width / 2,
-      (p[1] - centerY) * zoom + canvas.height / 2,
-    ];
+    const now = view();
+    const toScreen = (p: Point) => imageToScreen(now, p);
     for (const s of list) {
       if (s.boxes) {
         // The renderer draws lines with round ends; as thick as the box is
         // narrow, one covers it but for the corners.
         for (let i = 0; i + 1 < s.points.length; i += 2) {
-          const [[x0, y0], [x1, y1]] = [s.points[i], s.points[i + 1]].map(toScreen);
+          const [x0, y0, x1, y1] = boxOf(toScreen(s.points[i]), toScreen(s.points[i + 1]));
           const r = Math.min(x1 - x0, y1 - y0) / 2;
           segs.push({ ax: x0 + r, ay: y0 + r, bx: x1 - r, by: y1 - r, r });
         }
@@ -471,25 +486,13 @@
   }
 
   function tilePaths(healed: boolean = showHealed) {
-    return visibleTiles(info.levels, zoom, centerX, centerY, canvas.width, canvas.height).map(
-      (t) => {
-        const l = info.levels[t.level];
-        const tileW = Math.min(l.width - t.tx * TILE, TILE);
-        const tileH = Math.min(l.height - t.ty * TILE, TILE);
-        return {
-          path: healed
-            ? healedTilePath(info.id, revs, t.level, t.tx, t.ty)
-            : originalTilePath(info.id, t.level, t.tx, t.ty),
-          probPath: probTilePath(info.id, revs, t.level, t.tx, t.ty),
-          screenX: t.screenX,
-          screenY: t.screenY,
-          screenW: t.screenW,
-          screenH: t.screenH,
-          tileW,
-          tileH,
-        };
-      },
-    );
+    return visibleTiles(info.levels, view()).map(({ level, tx, ty, ...place }) => ({
+      ...place,
+      path: healed
+        ? healedTilePath(info.id, revs, level, tx, ty)
+        : originalTilePath(info.id, level, tx, ty),
+      probPath: probTilePath(info.id, revs, level, tx, ty),
+    }));
   }
 
   function frame() {
@@ -526,8 +529,7 @@
         // below, so the operator can see the drawn circles are stale rather
         // than trusting them at full strength.
         const alpha = refreshPending ? 0.35 : 1.0;
-        const project = (boxes: Bbox[], minR: number) =>
-          ringsFor(boxes, zoom, centerX, centerY, canvas.width, canvas.height, minR);
+        const project = (boxes: Bbox[], minR: number) => ringsFor(boxes, view(), minR);
         const { single, groups } = plainRings;
         const rings = [
           ...project(single, RING_RADIUS),
@@ -550,17 +552,13 @@
         );
       }
       if (region) {
-        const toScreen = (x: number, y: number) => ({
-          x: (x - centerX) * zoom + canvas.width / 2,
-          y: (y - centerY) * zoom + canvas.height / 2,
-        });
-        const a = toScreen(region[0], region[1]);
-        const b = toScreen(region[2], region[3]);
+        const [ax, ay] = imageToScreen(view(), [region[0], region[1]]);
+        const [bx, by] = imageToScreen(view(), [region[2], region[3]]);
         const edges = [
-          [a.x, a.y, b.x, a.y],
-          [b.x, a.y, b.x, b.y],
-          [b.x, b.y, a.x, b.y],
-          [a.x, b.y, a.x, a.y],
+          [ax, ay, bx, ay],
+          [bx, ay, bx, by],
+          [bx, by, ax, by],
+          [ax, by, ax, ay],
         ].map(([ax, ay, bx, by]) => ({ ax, ay, bx, by, r: 1 }));
         // White on a dark line, to be seen on any picture.
         for (const [grow, color] of [
@@ -596,10 +594,9 @@
           renderer.drawStrokes(eraseSegs, [0.91, 0.9, 0.89, 0.35], canvas.width, canvas.height);
         }
         if (brushMode !== "off") {
-          const cx = (cursorX - centerX) * zoom + canvas.width / 2;
-          const cy = (cursorY - centerY) * zoom + canvas.height / 2;
+          const [x, y] = imageToScreen(view(), [cursorX, cursorY]);
           renderer.drawRings(
-            [{ x: cx, y: cy, r: brushRadius * zoom }],
+            [{ x, y, r: brushRadius * zoom }],
             [1.0, 1.0, 1.0, 0.9],
             canvas.width,
             canvas.height,
@@ -620,19 +617,18 @@
   }
 
   function zoomAt(factor: number, sx: number, sy: number) {
-    const next = clampZoom(zoom * factor);
     // keep the image point under (sx, sy) stationary
-    const ix = centerX + (sx - canvas.width / 2) / zoom;
-    const iy = centerY + (sy - canvas.height / 2) / zoom;
-    zoom = next;
-    centerX = ix - (sx - canvas.width / 2) / zoom;
-    centerY = iy - (sy - canvas.height / 2) / zoom;
+    const [wasX, wasY] = screenToImage(view(), [sx, sy]);
+    zoom = clampZoom(zoom * factor);
+    const [isX, isY] = screenToImage(view(), [sx, sy]);
+    centerX += wasX - isX;
+    centerY += wasY - isY;
     clampCenter();
     requestFrame();
   }
 
   function zoomFit() {
-    zoom = fitZoom(info.levels[0], canvas.width, canvas.height);
+    zoom = fitZoom(info.levels[0], info.orientation, canvas.width, canvas.height);
     centerX = info.width / 2;
     centerY = info.height / 2;
     clampCenter();
@@ -726,15 +722,7 @@
 
   function onPointerMove(e: PointerEvent) {
     if (brushMode !== "off") {
-      const [ix, iy] = screenToImage(
-        e.offsetX * dpr,
-        e.offsetY * dpr,
-        zoom,
-        centerX,
-        centerY,
-        canvas.width,
-        canvas.height,
-      );
+      const [ix, iy] = pointInImage(e);
       cursorX = ix;
       cursorY = iy;
       if (painting) {
@@ -749,9 +737,7 @@
       return;
     }
     if (regionStart) {
-      const [x, y] = pointInImage(e);
-      const [sx, sy] = regionStart;
-      region = [Math.min(sx, x), Math.min(sy, y), Math.max(sx, x), Math.max(sy, y)];
+      region = boxOf(regionStart, pointInImage(e));
       requestFrame();
       return;
     }
@@ -759,8 +745,14 @@
     // e.movementX/Y are CSS px but zoom relates image px to device px
     // (canvas.width is device px, see resize()), so convert to device px
     // here too or panning under-shoots by 1/dpr on HiDPI displays.
-    centerX -= (e.movementX * dpr) / zoom;
-    centerY -= (e.movementY * dpr) / zoom;
+    moveCenter(-e.movementX * dpr, -e.movementY * dpr);
+  }
+
+  /** Moves the view by a step on the canvas, in its px. */
+  function moveCenter(dx: number, dy: number) {
+    const [x, y] = toImage(info.orientation, [dx / zoom, dy / zoom]);
+    centerX += x;
+    centerY += y;
     clampCenter();
     requestFrame();
   }
@@ -794,14 +786,11 @@
   function move(dx: number, dy: number, fast: boolean) {
     if (brushMode !== "off") {
       const step = (fast ? 64 : 16) / zoom;
-      cursorX += dx * step;
-      cursorY += dy * step;
-    } else {
-      centerX += (dx * 64) / zoom;
-      centerY += (dy * 64) / zoom;
-      clampCenter();
-    }
-    requestFrame();
+      const [x, y] = toImage(info.orientation, [dx * step, dy * step]);
+      cursorX += x;
+      cursorY += y;
+      requestFrame();
+    } else moveCenter(dx * 64, dy * 64);
   }
 
   function resizeBrush(direction: 1 | -1) {
@@ -866,7 +855,7 @@
       throw e;
     }
     renderer.onTileLoaded = requestFrame;
-    zoom = fitZoom(info.levels[0], canvas.width, canvas.height);
+    zoom = fitZoom(info.levels[0], info.orientation, canvas.width, canvas.height);
     requestFrame();
     // The Viewer only exists in the DOM while `info` is set (App gates it
     // behind `{#if info}`), so mount time is exactly the null->set
@@ -917,15 +906,7 @@
         // pointerdown with no preceding pointermove over the canvas (the very
         // first click) would otherwise start the stroke at their stale (0,0)
         // init value instead of the actual click position.
-        const [ix, iy] = screenToImage(
-          e.offsetX * dpr,
-          e.offsetY * dpr,
-          zoom,
-          centerX,
-          centerY,
-          canvas.width,
-          canvas.height,
-        );
+        const [ix, iy] = pointInImage(e);
         cursorX = ix;
         cursorY = iy;
         painting = true;

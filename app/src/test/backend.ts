@@ -75,6 +75,7 @@ function defaults(): Record<string, Handler> {
       { width: 2000, height: 1500 },
     ],
     revs: { healed: 0, probs: 0 },
+    orientation: 1,
   });
   return {
     model_status: () => modelReport(),

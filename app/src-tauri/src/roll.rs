@@ -193,6 +193,8 @@ pub fn thumbs_dir(dir: &Path) -> PathBuf {
 /// already small) to at most 128px on its longest edge via repeated 2x2
 /// box-average downsampling, then writes it as an RGB PNG thumbnail. Alpha
 /// is dropped (tiles are always opaque -- see fd_tiles::pyramid::base_rgba).
+/// The caller has turned it upright; the file says so, which sets it apart
+/// from those of older versions (see `scan::thumbnail_is_upright`).
 pub fn write_thumbnail(
     rgba: &[u8],
     width: u32,
@@ -222,7 +224,11 @@ pub fn write_thumbnail(
         exif: None,
     };
     crate::cache::write_via_temp(out_path, |tmp, _| {
-        fd_io::encode(tmp, &img).map_err(|e| e.to_string())
+        let upright = fd_io::Metadata {
+            orientation: Some(1),
+            ..Default::default()
+        };
+        fd_io::encode_with(tmp, &img, &upright).map_err(|e| e.to_string())
     })
 }
 

@@ -45,18 +45,6 @@ export function stepRadius(radius: number, dir: 1 | -1): number {
   return Math.min(Math.max(next, MIN_RADIUS), MAX_RADIUS);
 }
 
-export function screenToImage(
-  sx: number,
-  sy: number,
-  zoom: number,
-  centerX: number,
-  centerY: number,
-  canvasW: number,
-  canvasH: number,
-): [number, number] {
-  return [centerX + (sx - canvasW / 2) / zoom, centerY + (sy - canvasH / 2) / zoom];
-}
-
 export function pushStroke(
   strokes: StrokeData[],
   redo: StrokeData[],

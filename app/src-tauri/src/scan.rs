@@ -1,6 +1,7 @@
 //! The background roll scan: thumbnails first, then detections.
 
 use std::ops::ControlFlow;
+use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 
@@ -184,6 +185,38 @@ fn is_replaced<R: tauri::Runtime>(app: &tauri::AppHandle<R>, generation: u64, ep
     roll.generation() != generation || roll.scan_epoch.load(Ordering::SeqCst) != epoch
 }
 
+/// Whether the thumbnail at `thumb` can stay for the scan at `path`. Older
+/// versions made thumbnails of the image as stored, which is only wrong for
+/// a scan that is not stored upright.
+fn thumbnail_is_upright(thumb: &Path, path: &Path) -> bool {
+    matches!(fd_io::probe_orientation(thumb), Ok(Some(1)))
+        || (thumb.exists() && images::stored_upright(path))
+}
+
+/// The RGBA image turned as its EXIF `orientation` says.
+fn upright(rgba: &[u8], width: u32, height: u32, orientation: u8) -> (Vec<u8>, u32, u32) {
+    let (w, h) = (width as usize, height as usize);
+    let (out_w, out_h) = if orientation >= 5 { (h, w) } else { (w, h) };
+    let mut out = Vec::with_capacity(rgba.len());
+    for y in 0..out_h {
+        for x in 0..out_w {
+            let (from_x, from_y) = match orientation {
+                2 => (w - 1 - x, y),
+                3 => (w - 1 - x, h - 1 - y),
+                4 => (x, h - 1 - y),
+                5 => (y, x),
+                6 => (y, h - 1 - x),
+                7 => (w - 1 - y, h - 1 - x),
+                8 => (w - 1 - y, x),
+                _ => (x, y),
+            };
+            let at = (from_y * w + from_x) * 4;
+            out.extend_from_slice(&rgba[at..at + 4]);
+        }
+    }
+    (out, out_w as u32, out_h as u32)
+}
+
 /// Two passes over the plan: thumbnails first (cheap, seconds each) so the
 /// filmstrip fills in immediately, then detections (slow, ~9s each) trickle
 /// in behind them.
@@ -210,32 +243,40 @@ async fn scan_once<R: tauri::Runtime>(app: &tauri::AppHandle<R>, plan: &roll::Sc
     // A frame that does not decode has no pixels to detect on either.
     let mut undecodable = std::collections::HashSet::new();
 
-    // Pass 1: thumbnails.
-    for frame in &plan.frames {
+    // Pass 1: thumbnails, for every frame of the roll. One that is counted
+    // already can still have a thumbnail of an older version.
+    let all_frames = roll_state.frames_meta_snapshot().map(|(_, frames)| frames);
+    for (index, (file_name, ..)) in all_frames.unwrap_or_default().iter().enumerate() {
         if replaced() {
             break;
         }
-        let (index, file_name) = (frame.index, &frame.file_name);
+        let planned = plan.frames.iter().find(|frame| frame.index == index);
+        let source_replaced = planned.is_some_and(|frame| frame.replaced);
         let path = plan.dir.join(file_name);
         // Thumbnails are keyed by file name, not index (see
         // `roll::thumb_path`), so indices that shift across sessions
         // never pair a frame with another image's stale thumbnail.
         let thumb_path = roll::thumb_path(&plan.dir, file_name);
-        if thumb_path.exists() && !frame.replaced {
-            continue;
-        }
-        #[cfg(debug_assertions)]
-        eprintln!("[queue] frame {index} thumbnail");
         let staged = tauri::async_runtime::spawn_blocking(move || {
+            if !source_replaced && thumbnail_is_upright(&thumb_path, &path) {
+                return Ok(None);
+            }
+            #[cfg(debug_assertions)]
+            eprintln!("[queue] frame {index} thumbnail");
             let prepared = images::Images::prepare(&path)?;
             let coarsest = prepared
                 .pyramid
                 .levels
                 .last()
                 .expect("pyramid always has at least one level");
-            let thumb =
-                roll::write_thumbnail(&coarsest.rgba, coarsest.width, coarsest.height, &thumb_path);
-            Ok::<_, String>(thumb)
+            let (rgba, width, height) = upright(
+                &coarsest.rgba,
+                coarsest.width,
+                coarsest.height,
+                images::shown_orientation(&prepared.meta),
+            );
+            let thumb = roll::write_thumbnail(&rgba, width, height, &thumb_path);
+            Ok::<_, String>(Some(thumb))
             // `prepared` (pyramid + decoded pixels) drops here; pass 2
             // decodes its own copy so at most one frame's pixels are
             // resident at a time across the whole scan.
@@ -248,12 +289,15 @@ async fn scan_once<R: tauri::Runtime>(app: &tauri::AppHandle<R>, plan: &roll::Sc
         }
 
         match staged {
-            Ok(Ok(())) => {
+            Ok(None) => {}
+            Ok(Some(Ok(()))) => {
                 let _ = app.emit("roll-thumb", RollThumb { index, generation });
             }
             // Decode succeeded but the thumbnail write failed: the frame
             // still has pixels, so it still detects in pass 2.
-            Ok(Err(e)) => report_error(index, format!("thumbnail: {e}")),
+            Ok(Some(Err(e))) => report_error(index, format!("thumbnail: {e}")),
+            // A frame outside the plan keeps the count it has.
+            Err(_) if planned.is_none() => {}
             Err(message) => {
                 let _ = roll_state.record_scan_result(generation, index, None, None, None);
                 report_error(index, message);
@@ -360,6 +404,30 @@ mod tests {
     use super::*;
     use crate::cache;
     use crate::detect::{self, Film};
+
+    #[test]
+    fn upright_puts_the_first_row_and_column_where_exif_says() {
+        // 3 x 2, numbered by row; the red channel is the number.
+        let stored: Vec<u8> = (0..6).flat_map(|i| [i, 0, 0, 255]).collect();
+        for (orientation, width, expected) in [
+            (1, 3, [0, 1, 2, 3, 4, 5]),
+            (2, 3, [2, 1, 0, 5, 4, 3]),
+            (3, 3, [5, 4, 3, 2, 1, 0]),
+            (4, 3, [3, 4, 5, 0, 1, 2]),
+            (5, 2, [0, 3, 1, 4, 2, 5]),
+            (6, 2, [3, 0, 4, 1, 5, 2]),
+            (7, 2, [5, 2, 4, 1, 3, 0]),
+            (8, 2, [2, 5, 1, 4, 0, 3]),
+        ] {
+            let (rgba, w, h) = upright(&stored, 3, 2, orientation);
+            let reds: Vec<u8> = rgba.chunks(4).map(|p| p[0]).collect();
+            assert_eq!(
+                (reds.as_slice(), w, h),
+                (&expected[..], width, 6 / width),
+                "{orientation}"
+            );
+        }
+    }
 
     fn fixture_detector() -> std::path::PathBuf {
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))

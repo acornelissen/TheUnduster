@@ -131,6 +131,9 @@ pub struct ImageInfo {
     /// The scan's colour profile could not be used, so its colours on screen
     /// may be wrong; see [`Pyramid::profile_ignored`].
     pub profile_ignored: bool,
+    /// How to turn the image to show it upright, 1 to 8 as in EXIF. All else
+    /// here, and every coordinate, is of the image as stored.
+    pub orientation: u8,
 }
 
 /// A frame's healed pixels: a deep copy of the original with defects filled,
@@ -213,6 +216,19 @@ pub struct Prepared {
 
 /// A scan's pixels and its metadata, from [`Images::decode_stage`].
 pub type Decoded = (Arc<fd_io::ImageBuf>, Arc<fd_io::Metadata>);
+
+/// How to turn a scan to show it upright, 1 to 8 as in EXIF. One that does
+/// not say is taken to be upright.
+pub(crate) fn shown_orientation(meta: &fd_io::Metadata) -> u8 {
+    meta.orientation
+        .filter(|o| (1..=8).contains(o))
+        .unwrap_or(1)
+}
+
+/// Whether the scan at `path` shows upright without turning it. Blocking.
+pub(crate) fn stored_upright(path: &Path) -> bool {
+    fd_io::read_metadata(path).map_or(true, |meta| shown_orientation(&meta) == 1)
+}
 
 /// Runs `read`, which opens `path` more than once, and refuses the result
 /// when the file was replaced meanwhile: its parts would be of two scans.
@@ -370,6 +386,7 @@ impl Images {
                 .collect(),
             revs: entry.revs,
             profile_ignored: entry.pyramid.profile_ignored,
+            orientation: shown_orientation(&entry.meta),
         })
     }
 

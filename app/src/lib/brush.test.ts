@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chunkPoints, pushStroke, redoStroke, screenToImage, stepRadius, undoStroke } from "./brush";
+import { chunkPoints, pushStroke, redoStroke, stepRadius, undoStroke } from "./brush";
 
 const dab = (x: number): { erase: boolean; radius: number; points: [number, number][] } => ({
   erase: false,
@@ -13,16 +13,6 @@ describe("stepRadius", () => {
     expect(stepRadius(10, -1)).toBeCloseTo(8);
     expect(stepRadius(2, -1)).toBe(2);
     expect(stepRadius(256, 1)).toBe(256);
-  });
-});
-
-describe("screenToImage", () => {
-  it("maps canvas center to view center", () => {
-    expect(screenToImage(400, 300, 0.5, 1000, 800, 800, 600)).toEqual([1000, 800]);
-  });
-  it("scales offsets by zoom", () => {
-    // 100 device px right of center at zoom 0.5 = 200 image px
-    expect(screenToImage(500, 300, 0.5, 1000, 800, 800, 600)).toEqual([1200, 800]);
   });
 });
 

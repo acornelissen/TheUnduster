@@ -11,7 +11,7 @@ import type { ExportFormat, ExportOutcome } from "./export";
 import type { Film } from "./film";
 import type { ModelReport } from "./model";
 import type { TileRevs } from "./tilerevs";
-import type { Level } from "./viewport";
+import type { Level, Orientation } from "./viewport";
 
 /** x0, y0, x1, y1 in image pixels. */
 export type Bbox = [number, number, number, number];
@@ -45,6 +45,8 @@ export interface ImageInfo {
   height: number;
   levels: Level[];
   revs: TileRevs;
+  /** Width, height and everything else here are of the stored image. */
+  orientation: Orientation;
 }
 
 export interface FrameInfo {

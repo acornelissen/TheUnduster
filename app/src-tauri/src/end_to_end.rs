@@ -45,6 +45,8 @@ fn grey_level(i: usize) -> u8 {
 struct Session {
     app: tauri::App<tauri::test::MockRuntime>,
     events: mpsc::Receiver<(&'static str, Value)>,
+    /// The frames that got a thumbnail.
+    thumbs: mpsc::Receiver<u64>,
     roll: tempfile::TempDir,
     out: tempfile::TempDir,
     /// The choice for JPEG scans.
@@ -101,9 +103,15 @@ impl Session {
                 let _ = tx.send((name, serde_json::from_str(e.payload()).unwrap()));
             });
         }
+        let (tx, thumbs) = mpsc::channel();
+        app.listen("roll-thumb", move |e| {
+            let event: Value = serde_json::from_str(e.payload()).unwrap();
+            let _ = tx.send(event["index"].as_u64().unwrap());
+        });
         Session {
             app,
             events,
+            thumbs,
             roll,
             out: tempfile::tempdir().unwrap(),
             format: Default::default(),
@@ -515,6 +523,60 @@ fn a_colour_profile_changes_the_screen_and_nothing_else() {
         assert!(plain.2.icc.is_none() && tagged.2.icc.is_some());
         assert!(plain.3 != tagged.3, "the profile never reached the screen");
     }
+}
+
+#[test]
+fn a_scan_on_its_side_is_shown_upright_and_exported_as_stored() {
+    let session = Session::with_detector();
+    let path = session.roll.path().join("raw0.tif");
+    let turned = fd_io::Metadata {
+        orientation: Some(6),
+        ..Default::default()
+    };
+    fd_io::encode_with(&path, &fd_io::decode(&path).unwrap(), &turned).unwrap();
+    session.open();
+    let rescan = || {
+        let (_, events) = session.scan();
+        (session.thumbs.try_iter().collect::<Vec<_>>(), events.len())
+    };
+    assert_eq!(rescan(), (vec![0, 1], 2));
+    let size_of = |name: &str| {
+        let thumb = fd_io::decode(&crate::roll::thumb_path(session.roll.path(), name)).unwrap();
+        (thumb.width as usize, thumb.height as usize)
+    };
+    assert_eq!(size_of("raw0.tif"), (H, W));
+    assert_eq!(size_of("raw1.png"), (W, H));
+
+    // Thumbnails as older versions left them, for frames counted long ago.
+    for name in ["raw0.tif", "raw1.png"] {
+        let old = fd_io::ImageBuf {
+            width: W as u32,
+            height: H as u32,
+            channels: 3,
+            data: PixelData::U8(vec![90; W * H * 3]),
+            icc: None,
+            exif: None,
+        };
+        fd_io::encode(&crate::roll::thumb_path(session.roll.path(), name), &old).unwrap();
+    }
+    session.open();
+    assert_eq!(rescan(), (vec![0], 0), "counts stay");
+    assert_eq!(size_of("raw0.tif"), (H, W));
+    session.open();
+    assert_eq!(rescan(), (vec![], 0), "only once");
+
+    let id = session.activate(0);
+    let info = {
+        let images = session.app.state::<Mutex<Images>>();
+        let images = images.lock().unwrap();
+        images.info(id).unwrap()
+    };
+    assert_eq!((info.orientation, info.width as usize), (6, W));
+    session.heal(0);
+    session.look_at_heal(id);
+    session.approve(0);
+    session.export();
+    session.check_export("raw0.tif", 0.5, &[]);
 }
 
 #[test]

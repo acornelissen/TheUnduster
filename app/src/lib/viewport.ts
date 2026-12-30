@@ -5,24 +5,100 @@ export interface Level {
   height: number;
 }
 
+export type Point = [number, number];
+
+/** How a scan has to be turned to be upright, numbered as in EXIF; 1 is not
+ * at all. Only the view turns: strokes, marks and exports all keep to the
+ * pixels as they are stored. */
+export type Orientation = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+
+/** What the canvas shows: which part of the image, how large, which way up. */
+export interface View {
+  orientation: Orientation;
+  /** Canvas px per image px. */
+  zoom: number;
+  /** The image point in the middle of the canvas. */
+  centerX: number;
+  centerY: number;
+  canvasW: number;
+  canvasH: number;
+}
+
+/** Per orientation, where one step right and one step down in the stored
+ * image lead on the upright one: [right x, right y, down x, down y]. */
+const TURNS: Record<Orientation, [number, number, number, number]> = {
+  1: [1, 0, 0, 1],
+  2: [-1, 0, 0, 1],
+  3: [-1, 0, 0, -1],
+  4: [1, 0, 0, -1],
+  5: [0, 1, 1, 0],
+  6: [0, 1, -1, 0],
+  7: [0, -1, -1, 0],
+  8: [0, -1, 1, 0],
+};
+
+/** A step in the stored image as a step on the upright one. */
+export function toDisplay(orientation: Orientation, [x, y]: Point): Point {
+  const [rightX, rightY, downX, downY] = TURNS[orientation];
+  return [x * rightX + y * downX, x * rightY + y * downY];
+}
+
+/** The way back. */
+export function toImage(orientation: Orientation, [x, y]: Point): Point {
+  const [rightX, rightY, downX, downY] = TURNS[orientation];
+  return [x * rightX + y * rightY, x * downX + y * downY];
+}
+
+/** Where an image point is on the canvas. */
+export function imageToScreen(view: View, [x, y]: Point): Point {
+  const [dx, dy] = toDisplay(view.orientation, [x - view.centerX, y - view.centerY]);
+  return [dx * view.zoom + view.canvasW / 2, dy * view.zoom + view.canvasH / 2];
+}
+
+/** The image point at a place on the canvas. */
+export function screenToImage(view: View, [x, y]: Point): Point {
+  const [dx, dy] = toImage(view.orientation, [x - view.canvasW / 2, y - view.canvasH / 2]);
+  return [view.centerX + dx / view.zoom, view.centerY + dy / view.zoom];
+}
+
+/** The box with two opposite corners in any order. Turning a box by quarters
+ * keeps its sides straight, but not which corner is the first. */
+export function boxOf([ax, ay]: Point, [bx, by]: Point): [number, number, number, number] {
+  return [Math.min(ax, bx), Math.min(ay, by), Math.max(ax, bx), Math.max(ay, by)];
+}
+
+/** The part of the image the canvas covers, which may stick out of it. */
+export function imageInView(view: View): [number, number, number, number] {
+  return boxOf(screenToImage(view, [0, 0]), screenToImage(view, [view.canvasW, view.canvasH]));
+}
+
 export interface TileRef {
   level: number;
   tx: number;
   ty: number;
-  screenX: number;
-  screenY: number;
-  screenW: number;
-  screenH: number;
+  /** In px of its level; less than TILE at the far edges. */
+  width: number;
+  height: number;
+  /** Where the corners of the stored tile are on the canvas: top left, top
+   * right, bottom left, bottom right. */
+  corners: [Point, Point, Point, Point];
 }
 
-/** zoom = screen px per level-0 image px. Level i covers 2^i image px per own px. */
+/** Level i covers 2^i image px per own px. */
 export function pickLevel(levels: Level[], zoom: number): number {
   const ideal = Math.floor(-Math.log2(Math.max(zoom, 1e-6)));
   return Math.min(Math.max(ideal, 0), levels.length - 1);
 }
 
-export function fitZoom(level0: Level, canvasW: number, canvasH: number): number {
-  return Math.min(canvasW / level0.width, canvasH / level0.height);
+/** The zoom at which a stretch of the image, given as stored, just fits. */
+export function fitZoom(
+  { width, height }: Level,
+  orientation: Orientation,
+  canvasW: number,
+  canvasH: number,
+): number {
+  const [w, h] = toDisplay(orientation, [width, height]).map(Math.abs);
+  return Math.min(canvasW / w, canvasH / h);
 }
 
 const WHEEL_ZOOM_CLAMP = 1.35;
@@ -45,43 +121,35 @@ export function wheelZoomFactor(deltaY: number, ctrlKey: boolean): number {
   return Math.min(Math.max(factor, 1 / WHEEL_ZOOM_CLAMP), WHEEL_ZOOM_CLAMP);
 }
 
-function tilesForLevel(
-  levels: Level[],
-  level: number,
-  zoom: number,
-  centerX: number,
-  centerY: number,
-  canvasW: number,
-  canvasH: number,
-  ring: number,
-): TileRef[] {
+function tilesForLevel(levels: Level[], level: number, view: View, ring: number): TileRef[] {
   const l = levels[level];
   const scale = 2 ** level; // level px -> level-0 px
-  const screenPerLevelPx = zoom * scale;
-  // viewport in level coordinates
-  const viewW = canvasW / screenPerLevelPx;
-  const viewH = canvasH / screenPerLevelPx;
-  const cx = centerX / scale;
-  const cy = centerY / scale;
-  const x0 = cx - viewW / 2;
-  const y0 = cy - viewH / 2;
+  const [x0, y0, x1, y1] = imageInView(view).map((v) => v / scale / TILE);
   const gridX = Math.ceil(l.width / TILE);
   const gridY = Math.ceil(l.height / TILE);
-  const tx0 = Math.max(Math.floor(x0 / TILE) - ring, 0);
-  const ty0 = Math.max(Math.floor(y0 / TILE) - ring, 0);
-  const tx1 = Math.min(Math.ceil((x0 + viewW) / TILE) + ring, gridX);
-  const ty1 = Math.min(Math.ceil((y0 + viewH) / TILE) + ring, gridY);
+  const tx0 = Math.max(Math.floor(x0) - ring, 0);
+  const ty0 = Math.max(Math.floor(y0) - ring, 0);
+  const tx1 = Math.min(Math.ceil(x1) + ring, gridX);
+  const ty1 = Math.min(Math.ceil(y1) + ring, gridY);
   const out: TileRef[] = [];
   for (let ty = ty0; ty < ty1; ty++) {
     for (let tx = tx0; tx < tx1; tx++) {
+      const [left, top] = [tx * TILE, ty * TILE];
+      const width = Math.min(l.width - left, TILE);
+      const height = Math.min(l.height - top, TILE);
+      const at = (x: number, y: number) => imageToScreen(view, [x * scale, y * scale]);
       out.push({
         level,
         tx,
         ty,
-        screenX: (tx * TILE - x0) * screenPerLevelPx,
-        screenY: (ty * TILE - y0) * screenPerLevelPx,
-        screenW: TILE * screenPerLevelPx,
-        screenH: TILE * screenPerLevelPx,
+        width,
+        height,
+        corners: [
+          at(left, top),
+          at(left + width, top),
+          at(left, top + height),
+          at(left + width, top + height),
+        ],
       });
     }
   }
@@ -94,29 +162,17 @@ export interface Ring {
   r: number;
 }
 
-/** Projects one native-resolution defect bbox to a screen-space ring, using
- * the same pan/zoom convention as Viewer's zoomAt/onPointerMove (screen
- * origin at canvas center, image point (centerX, centerY) maps there).
+/** Projects one native-resolution defect bbox to a screen-space ring.
  * Unfiltered -- the caller decides whether an offscreen ring is worth
- * drawing. Shared by ringsFor (below) and Viewer's active-ring highlight,
- * which needs this same projection for a single box that ringsFor's own
- * offscreen filter might otherwise have dropped. */
+ * drawing. */
 export function ringForBbox(
   [x0, y0, x1, y1]: [number, number, number, number],
-  zoom: number,
-  centerX: number,
-  centerY: number,
-  canvasW: number,
-  canvasH: number,
+  view: View,
   minR: number,
 ): Ring {
-  const bx = (x0 + x1) / 2;
-  const by = (y0 + y1) / 2;
-  const x = (bx - centerX) * zoom + canvasW / 2;
-  const y = (by - centerY) * zoom + canvasH / 2;
+  const [x, y] = imageToScreen(view, [(x0 + x1) / 2, (y0 + y1) / 2]);
   const extent = Math.max(x1 - x0, y1 - y0);
-  const r = Math.max((extent / 2) * zoom, minR);
-  return { x, y, r };
+  return { x, y, r: Math.max((extent / 2) * view.zoom, minR) };
 }
 
 function ringOnscreen(ring: Ring, canvasW: number, canvasH: number): boolean {
@@ -127,38 +183,18 @@ function ringOnscreen(ring: Ring, canvasW: number, canvasH: number): boolean {
  * Filters out rings whose bounding circle doesn't intersect the canvas. */
 export function ringsFor(
   bboxes: [number, number, number, number][],
-  zoom: number,
-  centerX: number,
-  centerY: number,
-  canvasW: number,
-  canvasH: number,
+  view: View,
   minR: number,
 ): Ring[] {
-  const out: Ring[] = [];
-  for (const bbox of bboxes) {
-    const ring = ringForBbox(bbox, zoom, centerX, centerY, canvasW, canvasH, minR);
-    if (ringOnscreen(ring, canvasW, canvasH)) out.push(ring);
-  }
-  return out;
+  return bboxes
+    .map((bbox) => ringForBbox(bbox, view, minR))
+    .filter((ring) => ringOnscreen(ring, view.canvasW, view.canvasH));
 }
 
 /** Tiles to draw, coarse underlay first, then the sharp level, with a
  * one-tile prefetch ring on the sharp level. */
-export function visibleTiles(
-  levels: Level[],
-  zoom: number,
-  centerX: number,
-  centerY: number,
-  canvasW: number,
-  canvasH: number,
-): TileRef[] {
-  const sharp = pickLevel(levels, zoom);
-  const out: TileRef[] = [];
-  if (sharp + 1 < levels.length) {
-    out.push(
-      ...tilesForLevel(levels, sharp + 1, zoom, centerX, centerY, canvasW, canvasH, 0),
-    );
-  }
-  out.push(...tilesForLevel(levels, sharp, zoom, centerX, centerY, canvasW, canvasH, 1));
-  return out;
+export function visibleTiles(levels: Level[], view: View): TileRef[] {
+  const sharp = pickLevel(levels, view.zoom);
+  const coarse = sharp + 1 < levels.length ? tilesForLevel(levels, sharp + 1, view, 0) : [];
+  return [...coarse, ...tilesForLevel(levels, sharp, view, 1)];
 }

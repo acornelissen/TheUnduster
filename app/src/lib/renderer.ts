@@ -1,4 +1,4 @@
-import { TILE } from "./viewport";
+import type { TileRef } from "./viewport";
 import { isOutdatedTile, type TileRevs } from "./tilerevs";
 
 const VERT = `#version 300 es
@@ -350,12 +350,9 @@ export class TileRenderer {
     tiles: {
       path: string;
       probPath: string | null;
-      screenX: number;
-      screenY: number;
-      screenW: number;
-      screenH: number;
-      tileW: number;
-      tileH: number;
+      corners: TileRef["corners"];
+      width: number;
+      height: number;
     }[],
     canvasW: number,
     canvasH: number,
@@ -387,27 +384,22 @@ export class TileRenderer {
     gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 16, 0);
     gl.vertexAttribPointer(uvLoc, 2, gl.FLOAT, false, 16, 8);
     for (const t of tiles) {
-      const tex = this.ensure(t.path, t.tileW, t.tileH);
+      const tex = this.ensure(t.path, t.width, t.height);
       if (!tex) continue;
-      // edge tiles are smaller than 512: scale the drawn quad by the real
-      // tile fraction so partial tiles are not stretched
-      const w = t.screenW * (t.tileW / TILE);
-      const h = t.screenH * (t.tileH / TILE);
-      const x0 = t.screenX;
-      const y0 = t.screenY;
+      const [topLeft, topRight, bottomLeft, bottomRight] = t.corners;
       const verts = new Float32Array([
-        x0, y0, 0, 0,
-        x0 + w, y0, 1, 0,
-        x0, y0 + h, 0, 1,
-        x0 + w, y0, 1, 0,
-        x0 + w, y0 + h, 1, 1,
-        x0, y0 + h, 0, 1,
+        ...topLeft, 0, 0,
+        ...topRight, 1, 0,
+        ...bottomLeft, 0, 1,
+        ...topRight, 1, 0,
+        ...bottomRight, 1, 1,
+        ...bottomLeft, 0, 1,
       ]);
       gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STREAM_DRAW);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, tex);
       const probTex = overlay.enabled && t.probPath
-        ? this.ensure(t.probPath, t.tileW, t.tileH, { single: true })
+        ? this.ensure(t.probPath, t.width, t.height, { single: true })
         : undefined;
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, probTex ?? this.zeroTex);

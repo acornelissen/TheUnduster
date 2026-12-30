@@ -75,6 +75,7 @@ describe("the focus", () => {
       height: 3000,
       levels: [{ width: 4000, height: 3000 }],
       revs: { healed: 0, probs: 0 },
+      orientation: 1,
     });
     await settled();
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Approve" }));
