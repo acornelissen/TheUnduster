@@ -199,9 +199,10 @@ async fn fetch(
         ));
     }
     let temp = TempFile::in_dir(dir, asset);
-    let mut file = tokio::fs::File::create_new(&temp.0)
-        .await
-        .map_err(disk_problem)?;
+    // Not tokio's version: a cancel would not stop it, and the file could then
+    // appear after `temp` was dropped and stay behind.
+    let file = std::fs::File::create_new(&temp.0).map_err(disk_problem)?;
+    let mut file = tokio::fs::File::from_std(file);
     let mut stream = response.bytes_stream();
     let mut hasher = Sha256::new();
     let mut received = 0;
