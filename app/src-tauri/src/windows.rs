@@ -2,13 +2,32 @@
 //! window to another site, nor open a new one.
 
 use tauri::webview::NewWindowResponse;
-use tauri::{Url, WebviewWindowBuilder};
+use tauri::{Manager, Theme, Url, WebviewUrl, WebviewWindowBuilder};
+
+const NOTICES: &str = "notices";
 
 /// Opens the main window as `tauri.conf.json` describes it. The configuration
 /// has `create: false`, because only a builder can refuse navigation.
 pub fn open_main(app: &tauri::AppHandle) -> tauri::Result<()> {
     let config = app.config().app.windows[0].clone();
     build(WebviewWindowBuilder::from_config(app, &config)?)
+}
+
+/// Shows the licences of what the app is made of. The page is plain text and
+/// its window has no capability, so it can call nothing.
+pub fn show_notices(app: &tauri::AppHandle) -> tauri::Result<()> {
+    if let Some(window) = app.get_webview_window(NOTICES) {
+        window.unminimize()?;
+        return window.set_focus();
+    }
+    let page = WebviewUrl::App("third-party-notices.html".into());
+    build(
+        WebviewWindowBuilder::new(app, NOTICES, page)
+            .title("Third-Party Notices")
+            .inner_size(760.0, 720.0)
+            .min_inner_size(400.0, 300.0)
+            .theme(Some(Theme::Dark)),
+    )
 }
 
 fn build(builder: WebviewWindowBuilder<tauri::Wry, tauri::AppHandle>) -> tauri::Result<()> {

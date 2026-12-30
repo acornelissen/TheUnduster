@@ -14,6 +14,7 @@ use tauri::menu::{
 use tauri::{AppHandle, Emitter, Manager, Wry};
 
 const SHOW_LOG: &str = "showLog";
+const SHOW_NOTICES: &str = "showNotices";
 
 /// The items that cannot always act, by what they need.
 #[derive(Default)]
@@ -119,6 +120,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .item(&always("help", "Keyboard Shortcuts", "")?)
         .separator()
         .item(&always(SHOW_LOG, "Show Log in Finder", "")?)
+        .item(&always(SHOW_NOTICES, "Third-Party Notices", "")?)
         .build()?;
 
     app.manage(needs);
@@ -146,6 +148,11 @@ fn item(
 pub fn on_event(app: &AppHandle, event: MenuEvent) {
     match event.id().as_ref() {
         SHOW_LOG => crate::logfile::show_in_finder(),
+        SHOW_NOTICES => {
+            if let Err(e) = crate::windows::show_notices(app) {
+                crate::logfile::line(&format!("the notices did not open: {e}"));
+            }
+        }
         id => {
             let _ = app.emit("menu", id);
         }

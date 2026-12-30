@@ -59,6 +59,10 @@ CI also runs `npm run build`, `npm audit --omit=dev` and `cargo deny check`
 (licences, advisories, sources; see `deny.toml`). CI does not measure
 performance or detector quality: there is no benchmark or frame-time job yet.
 
+After adding, removing or updating a Rust crate or npm package, run
+`mise exec -- npm run notices` in `app/` and commit the page it writes. The app
+shows it under Help > Third-Party Notices, and CI fails when it is out of date.
+
 Cargo, npm and uv are set to skip releases younger than seven days
 (`.cargo/config.toml`, `app/.npmrc`, `training/pyproject.toml`), so a bad
 release has time to be caught upstream. When a newer release fixes a security

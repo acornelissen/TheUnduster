@@ -87,6 +87,27 @@ jobs:
         run: mise exec -- npm audit --omit=dev --audit-level=moderate
         working-directory: app
 
+  notices:
+    name: Third-party notices
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
+        with:
+          working_directory: app
+      - name: Install
+        run: mise exec -- npm ci --ignore-scripts
+        working-directory: app
+      - name: Fetch crates
+        run: mise exec -- cargo fetch --locked
+        working-directory: app
+      - name: Compare with the dependencies
+        run: mise exec -- npm run notices -- --check
+        working-directory: app
+
   training:
     name: Training
     runs-on: ubuntu-26.04

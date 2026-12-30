@@ -8,6 +8,7 @@
     "build": "vite build",
     "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
     "test": "vitest run",
+    "notices": "node notices/generate.mjs",
     "tauri": "tauri",
     "icon": "tauri icon src-tauri/icons/icon.svg -o node_modules/.icon && cp node_modules/.icon/icon.icns node_modules/.icon/icon.png src-tauri/icons/"
   },

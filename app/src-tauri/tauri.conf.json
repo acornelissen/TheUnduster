@@ -61,7 +61,8 @@
       "icons/icon.png"
     ],
     "resources": {
-      "../../LICENSE": "LICENSE.txt"
+      "../../LICENSE": "LICENSE.txt",
+      "../public/third-party-notices.html": "third-party-notices.html"
     },
     "macOS": {
       "minimumSystemVersion": "13.4",
