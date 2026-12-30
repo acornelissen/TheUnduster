@@ -12,13 +12,36 @@
   "app": {
     "windows": [
       {
+        "create": false,
         "title": "TheUnduster",
         "width": 1400,
         "height": 900
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' tiles: data:; connect-src 'self' tiles: ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'"
+      "csp": {
+        "default-src": "'none'",
+        "script-src": "'self'",
+        "style-src": "'self'",
+        "img-src": "'self' tiles:",
+        "connect-src": "tiles: ipc:",
+        "object-src": "'none'",
+        "base-uri": "'none'",
+        "form-action": "'none'",
+        "frame-ancestors": "'none'"
+      },
+      "devCsp": {
+        "default-src": "'none'",
+        "script-src": "'self'",
+        "style-src": "'self' 'unsafe-inline'",
+        "img-src": "'self' tiles:",
+        "connect-src": "'self' ws://localhost:1420 tiles: ipc:",
+        "object-src": "'none'",
+        "base-uri": "'none'",
+        "form-action": "'none'",
+        "frame-ancestors": "'none'"
+      },
+      "freezePrototype": true
     }
   }
 }

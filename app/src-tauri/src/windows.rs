@@ -1,0 +1,67 @@
+//! The app's windows, none of which can leave the app: a page may not take its
+//! window to another site, nor open a new one.
+
+use tauri::webview::NewWindowResponse;
+use tauri::{Url, WebviewWindowBuilder};
+
+/// Opens the main window as `tauri.conf.json` describes it. The configuration
+/// has `create: false`, because only a builder can refuse navigation.
+pub fn open_main(app: &tauri::AppHandle) -> tauri::Result<()> {
+    let config = app.config().app.windows[0].clone();
+    build(WebviewWindowBuilder::from_config(app, &config)?)
+}
+
+fn build(builder: WebviewWindowBuilder<tauri::Wry, tauri::AppHandle>) -> tauri::Result<()> {
+    builder
+        .on_navigation(|url| is_own_page(url, tauri::is_dev()))
+        .on_new_window(|_, _| NewWindowResponse::Deny)
+        .build()?;
+    Ok(())
+}
+
+/// Whether `url` is a page of this app: the bundled frontend, or the dev
+/// server in a development build.
+fn is_own_page(url: &Url, dev: bool) -> bool {
+    match url.scheme() {
+        "tauri" => url.host_str() == Some("localhost"),
+        "http" => dev && url.host_str() == Some("localhost") && url.port() == Some(1420),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn allowed(url: &str, dev: bool) -> bool {
+        is_own_page(&url.parse().unwrap(), dev)
+    }
+
+    #[test]
+    fn a_window_stays_on_the_apps_own_pages() {
+        for dev in [false, true] {
+            assert!(allowed("tauri://localhost/", dev));
+            assert!(allowed("tauri://localhost/index.html", dev));
+            for other in [
+                "https://example.com/",
+                "http://localhost/",
+                "http://localhost:14200/",
+                "https://localhost:1420/",
+                "http://localhost.example.com:1420/",
+                "tauri://example.com/",
+                "file:///etc/passwd",
+                "tiles://localhost/thumb/0",
+                "data:text/html,x",
+                "about:blank",
+            ] {
+                assert!(!allowed(other, dev), "{other}, dev: {dev}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_dev_server_counts_only_in_a_development_build() {
+        assert!(allowed("http://localhost:1420/", true));
+        assert!(!allowed("http://localhost:1420/", false));
+    }
+}

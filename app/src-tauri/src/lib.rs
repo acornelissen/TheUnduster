@@ -19,6 +19,7 @@ mod protocol;
 mod roll;
 mod roll_commands;
 mod scan;
+mod windows;
 
 use std::sync::Mutex;
 
@@ -241,6 +242,7 @@ pub fn run() {
             protocol::serve(ctx.app_handle().clone(), path, |r| responder.respond(r));
         })
         .setup(|app| {
+            windows::open_main(app.handle())?;
             if let Ok(dir) = app.path().app_cache_dir() {
                 app.state::<detect::DetectorState>()
                     .set_coreml_cache_root(dir.join("coreml"));
