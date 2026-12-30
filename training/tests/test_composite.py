@@ -45,12 +45,16 @@ def test_only_visible_changes_are_labelled():
     # white clips to no change and must not be labelled
     clean = np.zeros((256, 256), np.float32)
     clean[:, 128:] = 1.0
-    rng = np.random.default_rng(3)
-    img, gt = synthesize(clean, _toy_defects(), rng, n_range=(40, 40), grain_strength=(0.0, 0.0))
-    base, _ = synthesize(clean, _toy_defects(), np.random.default_rng(3), n_range=(0, 0), grain_strength=(0.0, 0.0))
-    visible = np.abs(img - base) >= 2 / 255
-    assert gt.any()
-    assert not (gt & ~visible).any()
+    clipped = 0
+    # the random tone curve lifts black by a varying amount, so try several seeds
+    for seed in range(20):
+        no_grain = (0.0, 0.0)
+        img, gt = synthesize(clean, _toy_defects(), np.random.default_rng(seed), n_range=(40, 40), grain_strength=no_grain)
+        base, _ = synthesize(clean, _toy_defects(), np.random.default_rng(seed), n_range=(0, 0), grain_strength=no_grain)
+        visible = np.abs(img - base) >= 2 / 255
+        assert (gt == visible).all()
+        clipped += base.min() < 2 / 255 or base.max() > 1 - 2 / 255
+    assert clipped  # at least one seed really had film too dark or light to show a defect
 
 
 def test_faint_defect_labels_nothing():
