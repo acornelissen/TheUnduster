@@ -7,6 +7,16 @@
  * scans keep their format whatever this says. */
 export type ExportFormat = "tiff" | "png" | "keep_source";
 
+/** The operator's choice as it was stored. A TIFF without one: saving a JPEG
+ * again loses a little everywhere, not only where something was healed. */
+export function storedFormat(stored: string | null): ExportFormat {
+  return stored === "png" || stored === "keep_source" ? stored : "tiff";
+}
+
+export function isJpeg(fileName: string): boolean {
+  return /\.jpe?g$/i.test(fileName);
+}
+
 /** Mirrors `ExportEnqueueOutcome` in export_commands.rs. */
 export type ExportOutcome =
   | { outcome: "queued"; queued: number; skipped: number }
@@ -73,10 +83,13 @@ export async function enqueueExport(
   }
 }
 
-/** Default name for a single export. Not the scan's own name: the save dialog
- * usually opens in the scan's folder, where that name is always refused. */
-export function healedFileName(scanName: string): string {
+/** Default name for a single export, whose extension decides the kind of
+ * file. Not the scan's own name: the save dialog usually opens in the scan's
+ * folder, where that name is always refused. */
+export function healedFileName(scanName: string, format: ExportFormat): string {
   const dot = scanName.lastIndexOf(".");
   if (dot <= 0) return `${scanName}-healed`;
-  return `${scanName.slice(0, dot)}-healed${scanName.slice(dot)}`;
+  const lossless = { tiff: ".tif", png: ".png", keep_source: null }[format];
+  const extension = (isJpeg(scanName) && lossless) || scanName.slice(dot);
+  return `${scanName.slice(0, dot)}-healed${extension}`;
 }

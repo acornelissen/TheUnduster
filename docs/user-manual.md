@@ -115,7 +115,7 @@ Only one of these panels (or the keyboard shortcuts panel) is open at a time; op
 
 ## Exporting
 
-For a single scan, click "Export" once it's healed. You'll be asked where to save it; the file is saved in the same format you opened. TheUnduster never writes over the scan you opened, so pick another name or folder. If you've changed the sensitivity or the brush strokes since the last heal, it heals again with your current settings before saving.
+For a single scan, click "Export" once it's healed. You'll be asked where to save it; the file is saved in the same format you opened, except for a JPEG (see below). TheUnduster never writes over the scan you opened, so pick another name or folder. If you've changed the sensitivity or the brush strokes since the last heal, it heals again with your current settings before saving.
 
 For a roll, click "Export approved" to export every frame you've approved so far, to a folder you choose. If a frame you approved hasn't been healed yet, or you've changed its settings or strokes since, TheUnduster heals it first.
 
@@ -128,9 +128,32 @@ A heal you haven't looked at isn't exported straight away. Looking means having 
 
 A frame where nothing needed healing is exported without asking, unless it still has a "?" on its thumbnail.
 
-Exported files keep the names of your scans, so they can't go in the same folder. If you choose the roll's own folder, TheUnduster offers to create an "Unduster export" folder inside it instead. If the folder already has files with the same names that this roll didn't export, or that you've edited since, you're asked once before any of them is replaced.
+Exported files keep the names of your scans, so they can't go in the roll's own folder. If you choose the roll's own folder, TheUnduster offers to create an "Unduster export" folder inside it instead. If the folder already has files with the same names that this roll didn't export, or that you've edited since, you're asked once before any of them is replaced.
 
 If you approve more frames later, click "Export approved" again — it exports the frames that are new or changed since their last export and skips the rest. Hold Shift while clicking to export everything again.
+
+### JPEG scans
+
+Saving a JPEG compresses the whole picture again, so it loses a little everywhere, not only where dust was removed. That's why JPEG scans are exported as TIFF files unless you choose otherwise. When there are JPEG scans, "JPEG scans as" next to the export button gives you the choice:
+
+- **TIFF (no further loss)** keeps every pixel outside the repairs exactly as it was. The file is much larger.
+- **PNG (no further loss)** does the same in a compressed file.
+- **JPEG (compressed again)** keeps the format and the small size.
+
+Your choice is remembered. After a change, "Export approved" exports your JPEG scans again, because the files from before are in the other format. TIFF and PNG scans always keep their format.
+
+If the roll holds both `scan.jpg` and `scan.tif`, exporting the first as TIFF would give two files with one name. TheUnduster then exports nothing and says which frames are meant; choose another format, or export one of them on its own.
+
+### What an export carries over
+
+Along with the picture, an export keeps the scan's colour profile, orientation, resolution, description, scanner or camera make and model, software, date, author, copyright, and XMP data. TheUnduster never turns the pixels themselves.
+
+Not everything fits every format. These are left out:
+
+- From a TIFF scan: the detailed camera data (EXIF), the GPS position, Photoshop's own data, further pages, and an infrared or alpha channel.
+- From a JPEG or PNG scan saved as TIFF: the EXIF details beyond the list above, such as exposure, lens, and GPS position. Saved as PNG or JPEG, they're kept.
+- From a JPEG scan: captions and keywords stored as IPTC only. Most programs store them as XMP too, which is kept.
+- Always: the small preview picture inside the EXIF data, because it shows the scan before healing.
 
 ## Keyboard shortcuts
 

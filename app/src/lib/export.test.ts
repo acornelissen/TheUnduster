@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { enqueueExport, healedFileName, type ExportOutcome, type Question } from "./export";
+import { enqueueExport, healedFileName, isJpeg, storedFormat, type ExportOutcome, type Question } from "./export";
 
 const queued: ExportOutcome = { outcome: "queued", queued: 2, skipped: 1 };
 const holdsScans: ExportOutcome = {
@@ -76,8 +76,30 @@ describe("enqueueExport with files in the way", () => {
 
 describe("healedFileName", () => {
   it("never returns the scan's own name, and keeps the extension", () => {
-    expect(healedFileName("a.tif")).toBe("a-healed.tif");
-    expect(healedFileName("roll.01.TIFF")).toBe("roll.01-healed.TIFF");
-    expect(healedFileName("noext")).toBe("noext-healed");
+    for (const format of ["tiff", "png", "keep_source"] as const) {
+      expect(healedFileName("a.tif", format)).toBe("a-healed.tif");
+      expect(healedFileName("roll.01.TIFF", format)).toBe("roll.01-healed.TIFF");
+      expect(healedFileName("noext", format)).toBe("noext-healed");
+    }
+  });
+
+  it("has the extension of what a JPEG scan is saved as", () => {
+    expect(healedFileName("a.jpg", "tiff")).toBe("a-healed.tif");
+    expect(healedFileName("roll.01.JPEG", "png")).toBe("roll.01-healed.png");
+    expect(healedFileName("a.JPG", "keep_source")).toBe("a-healed.JPG");
+  });
+});
+
+describe("the format for JPEG scans", () => {
+  it("is lossless unless something else was stored", () => {
+    expect(storedFormat(null)).toBe("tiff");
+    expect(storedFormat("nonsense")).toBe("tiff");
+    expect(storedFormat("png")).toBe("png");
+    expect(storedFormat("keep_source")).toBe("keep_source");
+  });
+
+  it("concerns names the Rust side takes for JPEG", () => {
+    expect(["a.jpg", "a.JPEG", "a.b.Jpg"].every(isJpeg)).toBe(true);
+    expect(["a.tif", "jpg", "a.jpg.png", "a.jpe"].some(isJpeg)).toBe(false);
   });
 });

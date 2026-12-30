@@ -10,6 +10,7 @@
   import Toasts from "./lib/Toasts.svelte";
   import LogPanel from "./lib/LogPanel.svelte";
   import QueuePanel from "./lib/QueuePanel.svelte";
+  import JpegFormat from "./lib/JpegFormat.svelte";
   import ReviewPanel from "./lib/ReviewPanel.svelte";
   import FilmPanel from "./lib/FilmPanel.svelte";
   import FilmHint from "./lib/FilmHint.svelte";
@@ -26,7 +27,13 @@
   } from "./lib/jobstate";
   import { formatCount, MIN_AREAS, minAreaLabel, minAreaStop } from "./lib/marks";
   import { isHealStale, type HealCapture } from "./lib/heal";
-  import { enqueueExport, healedFileName } from "./lib/export";
+  import {
+    enqueueExport,
+    healedFileName,
+    isJpeg,
+    storedFormat,
+    type ExportFormat,
+  } from "./lib/export";
   import { describeHeld, type HeldFrames } from "./lib/review";
   import { FILMS, foundAlmostNothing, rememberFilm, type Film } from "./lib/film";
   import { routeDrop, type PathKind } from "./lib/drop";
@@ -102,6 +109,9 @@
   const KEYS_ON_IMAGE_ONLY = "keys-on-image-only";
   let keysOnImageOnly = $state(localStorage.getItem(KEYS_ON_IMAGE_ONLY) === "true");
   $effect(() => localStorage.setItem(KEYS_ON_IMAGE_ONLY, String(keysOnImageOnly)));
+  const JPEG_EXPORT_FORMAT = "jpeg-export-format";
+  let jpegFormat = $state(storedFormat(localStorage.getItem(JPEG_EXPORT_FORMAT)));
+  $effect(() => localStorage.setItem(JPEG_EXPORT_FORMAT, jpegFormat));
 
   // The last queue_snapshot response, raw (unfiltered). Refreshed when the
   // queue panel opens and on every job event while it stays open; filtered
@@ -318,7 +328,6 @@
   let scanDone = $state(false);
   let exportingSingle = $state(false);
   let scanFileName: string | null = $state(null);
-  let scanFileExt: string | null = $state(null);
 
   // Per-frame brush stroke undo/redo stacks, keyed by roll index
   // (`roll:{index}`) or by the single-image's id (`single:{id}`). Roll
@@ -627,8 +636,15 @@
   // What the running export heals its frame from; that heal only takes the
   // place of the one on screen when the export holds it back.
   let exportInputs: HealCapture | null = null;
+  interface ExportTarget {
+    destDir: string;
+    /** Files there the operator agreed to replace. */
+    replace: string[];
+    /** What JPEG scans are written as. */
+    format: ExportFormat;
+  }
   // Where the last export went, for exporting the held frames there too.
-  let exportTarget: { destDir: string; replace: string[] } | null = null;
+  let exportTarget: ExportTarget | null = null;
   // The frame to show healed as soon as its heal is there.
   let reviewing: number | null = null;
 
@@ -1021,11 +1037,6 @@
     // and a later single-frame export must keep defaulting to the last
     // successfully opened file's name and format, not the failed pick's.
     scanFileName = path.split(/[\\/]/).pop() ?? null;
-    // A name without a dot has no extension: leave null (filters omitted)
-    // rather than treating the whole name as one.
-    scanFileExt = scanFileName?.includes(".")
-      ? (scanFileName.split(".").pop()?.toLowerCase() ?? null)
-      : null;
     detected = false;
     liveDefectCount = null;
     scanFilm = null;
@@ -1133,30 +1144,26 @@
     const generation = rollGeneration;
     const dir = await open({ directory: true });
     if (typeof dir !== "string") return;
-    await exportTo(dir, [], force, generation);
+    await exportTo({ destDir: dir, replace: [], format: jpegFormat }, force, generation);
   }
 
-  async function exportTo(
-    dir: string,
-    agreed: string[],
-    force: boolean,
-    generation: number | null,
-  ) {
+  async function exportTo(target: ExportTarget, force: boolean, generation: number | null) {
+    const { format } = target;
     await decisionsSent();
     try {
       const summary = await enqueueExport(
-        dir,
+        target.destDir,
         (destDir, replace) => {
           // The dialogs leave time for a roll swap (a dropped folder, the
           // menu); the answers given were about the roll that is gone.
           if (generation !== rollGeneration) return Promise.reject("roll changed; nothing exported");
-          return ipc.enqueueExports(destDir, force, replace, "keep_source");
+          return ipc.enqueueExports(destDir, force, replace, format);
         },
         ({ title, message, okLabel }) => confirm(message, { title, okLabel, kind: "warning" }),
-        agreed,
+        target.replace,
       );
       if (summary === null || generation !== rollGeneration) return;
-      exportTarget = summary;
+      exportTarget = { destDir: summary.destDir, replace: summary.replace, format };
       if (summary.skipped > 0) {
         const noun = summary.skipped === 1 ? "frame" : "frames";
         const tail = summary.queued === 0 ? "; nothing to export" : "";
@@ -1193,7 +1200,7 @@
 
   async function exportHeld() {
     if (!exportTarget) return;
-    const { destDir, replace } = exportTarget;
+    const target = exportTarget;
     const generation = rollGeneration;
     const unseen = Object.keys(held).map(Number).filter((index) => !held[index]);
     await decisionsSent();
@@ -1205,7 +1212,7 @@
       return;
     }
     held = {};
-    await exportTo(destDir, replace, false, generation);
+    await exportTo(target, false, generation);
   }
 
   async function healApproved() {
@@ -1232,17 +1239,15 @@
     // parallel dialog/export pair.
     exportingSingle = true;
     try {
-      const saveOptions: {
-        defaultPath?: string;
-        filters?: { name: string; extensions: string[] }[];
-      } = {
-        defaultPath: scanFileName === null ? undefined : healedFileName(scanFileName),
-      };
-      // Lock export format to the source format when known
-      if (scanFileExt) {
-        saveOptions.filters = [{ name: "Same format", extensions: [scanFileExt] }];
-      }
-      const dest = await save(saveOptions);
+      const defaultPath = scanFileName ? healedFileName(scanFileName, jpegFormat) : undefined;
+      // The kind of file is settled by now: no other extension in the dialog.
+      const extension = defaultPath?.match(/\.([^.]+)$/)?.[1].toLowerCase();
+      const dest = await save({
+        defaultPath,
+        filters: extension
+          ? [{ name: extension.toUpperCase(), extensions: [extension] }]
+          : undefined,
+      });
       if (!dest) return;
       const filter = markFilter();
       const strokes = currentStrokes();
@@ -1803,6 +1808,10 @@
       totalCount: r ? r.frames.length : 0,
     });
   });
+  const hasJpegs = $derived.by(() => {
+    const r = roll;
+    return r ? r.frames.some((f) => isJpeg(f.file_name)) : isJpeg(scanFileName ?? "");
+  });
   // The stub of a debug build fills marks with flat grey, which the Heal
   // buttons have to say.
   const healingStubbed = $derived.by(() => models?.healing === "placeholder");
@@ -2040,6 +2049,7 @@
           <button class="btn" title="Export" onclick={exportSingle} disabled={revs.healed === 0 || exportingSingle}>
             <Icon name="export" /> {exportingSingle ? "Exporting..." : "Export"}
           </button>
+          {#if hasJpegs}<JpegFormat bind:format={jpegFormat} />{/if}
         {/if}
       </div>
     {/if}
@@ -2077,6 +2087,7 @@
         >
           <Icon name="export" /> Export approved
         </button>
+        {#if hasJpegs}<JpegFormat bind:format={jpegFormat} />{/if}
       </div>
     {/if}
 
