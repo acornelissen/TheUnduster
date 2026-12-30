@@ -26,7 +26,7 @@ use sha2::{Digest, Sha256};
 pub const DETECT_ALGO_VERSION: u32 = 1;
 /// Healing: dilation, stroke rasterising, grouping, fill, grain, inpainting
 /// windows.
-pub const HEAL_ALGO_VERSION: u32 = 1;
+pub const HEAL_ALGO_VERSION: u32 = 2;
 /// Display pyramid: tone mapping to 8 bits, downsampling.
 pub const PYRAMID_ALGO_VERSION: u32 = 1;
 
