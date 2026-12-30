@@ -406,7 +406,7 @@ impl Images {
         ))
     }
 
-    // Served by the tiles:// protocol for the /healed/{id}/{level}/{tx}/{ty} layer.
+    /// Served by the tiles:// protocol for the /healed/{id}/{rev}/{level}/{tx}/{ty} layer.
     /// None unless `rev` is the heal that is resident now.
     pub fn healed_tile(&self, id: u64, rev: u64, level: u8, tx: u32, ty: u32) -> Option<Tile> {
         let entry = self.entries.get(&id)?;
