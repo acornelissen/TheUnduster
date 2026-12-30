@@ -177,21 +177,50 @@ function compile(gl: WebGL2RenderingContext, type: number, src: string): WebGLSh
 
 export class TileRenderer {
   private gl: WebGL2RenderingContext;
-  private program: WebGLProgram;
-  private buf: WebGLBuffer;
-  private ringProgram: WebGLProgram;
-  private ringBuf: WebGLBuffer;
-  private capsuleProgram: WebGLProgram;
-  private capsuleBuf: WebGLBuffer;
+  // Set by createResources(), again after every lost context.
+  private program!: WebGLProgram;
+  private buf!: WebGLBuffer;
+  private ringProgram!: WebGLProgram;
+  private ringBuf!: WebGLBuffer;
+  private capsuleProgram!: WebGLProgram;
+  private capsuleBuf!: WebGLBuffer;
   private textures = new TextureStore<WebGLTexture>(256 * 1024 * 1024);
   private pending = new Set<string>();
-  private zeroTex: WebGLTexture;
+  private zeroTex!: WebGLTexture;
+  private listeners = new AbortController();
+  /** Called when a redraw would show more than the last one did. */
   onTileLoaded: () => void = () => {};
 
   constructor(canvas: HTMLCanvasElement) {
     const gl = canvas.getContext("webgl2");
     if (!gl) throw new Error("WebGL2 unavailable");
     this.gl = gl;
+    this.textures.onEvict = (t) => gl.deleteTexture(t);
+    this.createResources();
+
+    // The system takes the context away when the GPU resets or too many are
+    // open, and with it every texture, buffer and program.
+    const { signal } = this.listeners;
+    canvas.addEventListener(
+      "webglcontextlost",
+      (e) => {
+        e.preventDefault(); // or it is never given back
+        this.textures.clear();
+      },
+      { signal },
+    );
+    canvas.addEventListener(
+      "webglcontextrestored",
+      () => {
+        this.createResources();
+        this.onTileLoaded();
+      },
+      { signal },
+    );
+  }
+
+  private createResources(): void {
+    const gl = this.gl;
     const p = gl.createProgram()!;
     gl.attachShader(p, compile(gl, gl.VERTEX_SHADER, VERT));
     gl.attachShader(p, compile(gl, gl.FRAGMENT_SHADER, FRAG));
@@ -201,7 +230,6 @@ export class TileRenderer {
     }
     this.program = p;
     this.buf = gl.createBuffer()!;
-    this.textures.onEvict = (t) => gl.deleteTexture(t);
 
     // Static 1x1 zero texture so the "probs" sampler is always bound, even
     // when overlay is off or no prob tile has loaded yet (404 pre-detection).
@@ -276,6 +304,7 @@ export class TileRenderer {
             return;
           }
           const gl = this.gl;
+          if (gl.isContextLost()) return; // fetched again once it is back
           const tex = gl.createTexture()!;
           gl.bindTexture(gl.TEXTURE_2D, tex);
           gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
@@ -334,6 +363,7 @@ export class TileRenderer {
     clip?: { x0: number; x1: number },
   ): void {
     const gl = this.gl;
+    if (gl.isContextLost()) return;
     gl.viewport(0, 0, canvasW, canvasH);
     if (clip) {
       gl.enable(gl.SCISSOR_TEST);
@@ -400,8 +430,8 @@ export class TileRenderer {
     canvasW: number,
     canvasH: number,
   ): void {
-    if (rings.length === 0) return;
     const gl = this.gl;
+    if (rings.length === 0 || gl.isContextLost()) return;
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.useProgram(this.ringProgram);
@@ -433,8 +463,8 @@ export class TileRenderer {
     width: number,
     height: number,
   ): void {
-    if (segments.length === 0) return;
     const gl = this.gl;
+    if (segments.length === 0 || gl.isContextLost()) return;
     // 6 vertices per segment, stride 7 floats: pos.xy, seg.xyzw, radius.
     const verts = new Float32Array(segments.length * 6 * 7);
     let i = 0;
@@ -489,6 +519,7 @@ export class TileRenderer {
    * then a webview crash on the next remount. */
   dispose(): void {
     const gl = this.gl;
+    this.listeners.abort(); // this loss is meant to last
     this.textures.clear();
     gl.deleteTexture(this.zeroTex);
     gl.deleteBuffer(this.buf);

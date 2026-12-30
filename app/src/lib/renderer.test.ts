@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { TextureStore } from "./renderer";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { TextureStore, TileRenderer } from "./renderer";
 
 describe("TextureStore", () => {
   it("evicts least-recently-used past the budget", () => {
@@ -43,5 +43,112 @@ describe("TextureStore.clear", () => {
     expect(store.get("a")).toBeUndefined();
     store.put("c", 3, 1000); // usage reset, so no spurious eviction
     expect(store.get("c")).toBe(3);
+  });
+});
+
+describe("TileRenderer", () => {
+  /** A canvas whose WebGL context accepts every call and can be lost. */
+  function fakeCanvas() {
+    let lost = false;
+    let made = 0;
+    const calls: string[] = [];
+    const gl = new Proxy(
+      {},
+      {
+        get: (_, name: string) => (): unknown => {
+          calls.push(name);
+          if (name === "isContextLost") return lost;
+          if (name === "getExtension") return { loseContext: () => canvas.lose() };
+          return name.startsWith("get") || name.startsWith("create") ? ++made : undefined;
+        },
+      },
+    );
+    const canvas = Object.assign(new EventTarget(), {
+      getContext: () => gl,
+      calls,
+      lose() {
+        lost = true;
+        const event = new Event("webglcontextlost", { cancelable: true });
+        canvas.dispatchEvent(event);
+        return event.defaultPrevented;
+      },
+      restore() {
+        lost = false;
+        calls.length = 0;
+        canvas.dispatchEvent(new Event("webglcontextrestored"));
+      },
+    });
+    return canvas;
+  }
+
+  const tile = {
+    path: "/1/0/0/0",
+    probPath: null,
+    screenX: 0,
+    screenY: 0,
+    screenW: 512,
+    screenH: 512,
+    tileW: 2,
+    tileH: 2,
+  };
+  const count = (calls: string[], name: string) => calls.filter((c) => c === name).length;
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  function setup() {
+    const fetched = vi.fn(async () => new Response(new Uint8Array(2 * 2 * 4)));
+    vi.stubGlobal("fetch", fetched);
+    const canvas = fakeCanvas();
+    const renderer = new TileRenderer(canvas as unknown as HTMLCanvasElement);
+    const draw = () => renderer.draw([tile], 100, 100, { enabled: false, threshold: 0.5 });
+    /** Draws until the tile has arrived. */
+    const load = async () => {
+      const loaded = new Promise<void>((resolve) => (renderer.onTileLoaded = resolve));
+      draw();
+      await loaded;
+      await Promise.resolve();
+    };
+    return { canvas, renderer, fetched, draw, load };
+  }
+
+  it("rebuilds everything after a lost context and loads its tiles again", async () => {
+    const { canvas, renderer, fetched, draw, load } = setup();
+    await load();
+    canvas.calls.length = 0;
+    draw();
+    expect(count(canvas.calls, "drawArrays")).toBe(1);
+
+    expect(canvas.lose()).toBe(true); // without preventDefault it stays lost
+    canvas.calls.length = 0;
+    draw();
+    expect(count(canvas.calls, "drawArrays")).toBe(0);
+
+    const redraw = vi.fn();
+    renderer.onTileLoaded = redraw;
+    canvas.restore();
+    expect(count(canvas.calls, "linkProgram")).toBe(3);
+    expect(redraw).toHaveBeenCalled();
+    await load();
+    expect(fetched).toHaveBeenCalledTimes(2);
+    canvas.calls.length = 0;
+    draw();
+    expect(count(canvas.calls, "drawArrays")).toBe(1);
+  });
+
+  it("does not keep a tile that arrives while the context is lost", async () => {
+    const { canvas, fetched, draw, load } = setup();
+    draw();
+    canvas.lose();
+    await new Promise((resolve) => setTimeout(resolve));
+    canvas.restore();
+    await load();
+    expect(fetched).toHaveBeenCalledTimes(2);
+  });
+
+  it("lets go of the context for good when disposed", () => {
+    const { canvas, renderer } = setup();
+    renderer.dispose(); // loses the context, on purpose
+    canvas.restore();
+    expect(count(canvas.calls, "linkProgram")).toBe(0);
   });
 });
