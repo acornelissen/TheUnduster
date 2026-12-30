@@ -8,6 +8,8 @@ use tauri::{Emitter, Manager, State};
 use crate::images::{build_prob_pyramid_u8, ImageInfo, Images, Prepared};
 use crate::{cache, detect, emit_tiles_revised, jobs, roll, stamp_or_skip, Progress};
 
+const GB: usize = 1024 * 1024 * 1024;
+
 /// Retained-pixel budget for activated roll frames. Frames stay decoded
 /// until this is exceeded, then the least-recently-viewed release first
 /// (never the current frame or its immediate neighbors). Big-memory
@@ -15,15 +17,61 @@ use crate::{cache, detect, emit_tiles_revised, jobs, roll, stamp_or_skip, Progre
 /// re-decoding old frames rather than swapping or crashing. Override with
 /// UNDUSTER_PIXEL_BUDGET_GB for unusual setups.
 fn pixel_budget_bytes() -> usize {
-    const DEFAULT_GB: usize = 6;
     std::env::var("UNDUSTER_PIXEL_BUDGET_GB")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
         .filter(|&gb| gb > 0)
-        .unwrap_or(DEFAULT_GB)
-        * 1024
-        * 1024
-        * 1024
+        .and_then(|gb| gb.checked_mul(GB))
+        .unwrap_or_else(|| budget_for(physical_memory()))
+}
+
+/// A quarter of the machine's memory: the rest is for the models, the system
+/// and the image editor next to this app. At least one healed 100-megapixel
+/// frame, and no more than a roll has use for.
+fn budget_for(memory: Option<usize>) -> usize {
+    memory.map_or(4 * GB, |bytes| (bytes / 4).clamp(2 * GB, 12 * GB))
+}
+
+/// Installed memory in bytes; None where it cannot be asked.
+#[cfg(target_os = "macos")]
+fn physical_memory() -> Option<usize> {
+    let mut bytes: u64 = 0;
+    let mut len = std::mem::size_of::<u64>();
+    // SAFETY: hw.memsize is a u64, and `len` says that is all there is room
+    // for.
+    let status = unsafe {
+        libc::sysctlbyname(
+            c"hw.memsize".as_ptr(),
+            (&raw mut bytes).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (status == 0).then_some(bytes as usize)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn physical_memory() -> Option<usize> {
+    None
+}
+
+/// Evicts frames if the registry has outgrown its budget. Call after anything
+/// that adds pixels: an activation or prefetch, but also a heal, which more
+/// than doubles its frame, or a detection.
+pub(crate) fn make_room<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    let roll = app.state::<roll::RollState>();
+    // Best effort: without a roll, or before its first frame is on screen,
+    // there is nothing to evict.
+    if let Ok(Some(current)) = roll.current_index() {
+        let _ = evict_over_budget(
+            &app.state(),
+            &roll,
+            &app.state(),
+            current,
+            pixel_budget_bytes(),
+        );
+    }
 }
 
 /// Closes least-recently-viewed activated frames until retained pixel bytes
@@ -34,40 +82,37 @@ fn pixel_budget_bytes() -> usize {
 /// current+/-1, but it is similarly bounded -- one worker, one pin -- so it
 /// degrades the same way as the window overhang rather than opening an
 /// unbounded exemption.
-pub(crate) fn evict_over_budget(
-    images: &State<'_, Mutex<Images>>,
-    roll: &State<'_, roll::RollState>,
-    queue: &State<'_, jobs::JobQueue>,
+fn evict_over_budget(
+    images: &Mutex<Images>,
+    roll: &roll::RollState,
+    queue: &jobs::JobQueue,
     current: usize,
+    budget: usize,
 ) -> Result<(), String> {
-    let candidates = roll.eviction_candidates(current)?; // LRU first
-                                                         // The frame an active background job is operating on must not be pulled
-                                                         // out from under it, wherever it sits in the LRU order.
+    // Held throughout, and by activation while it marks a frame as current:
+    // a frame going on screen cannot be picked from an outdated list. The
+    // roll's lock is only ever taken inside this one, never around it.
+    let mut images = images.lock().map_err(|e| e.to_string())?;
+    // The frame an active background job is operating on must not be pulled
+    // out from under it, wherever it sits in the LRU order.
     let pinned = queue.pinned()?;
-    let mut sized: Vec<(usize, u64, usize)> = Vec::new();
-    let mut total: usize = 0;
-    {
-        let images = images.lock().map_err(|e| e.to_string())?;
-        // Total includes protected frames: the budget bounds overall
-        // retained memory, not just the evictable share.
-        for id in images.known_ids() {
-            total += images.retained_bytes(id).unwrap_or(0);
-        }
-        for (idx, id) in candidates {
-            sized.push((idx, id, images.retained_bytes(id).unwrap_or(0)));
-        }
-    }
-    let budget = pixel_budget_bytes();
-    for (idx, id, bytes) in sized {
+    // Total includes protected frames: the budget bounds overall retained
+    // memory, not just the evictable share.
+    let mut total: usize = images
+        .known_ids()
+        .into_iter()
+        .filter_map(|id| images.retained_bytes(id))
+        .sum();
+    // Least recently viewed first.
+    for (idx, id) in roll.eviction_candidates(current)? {
         if total <= budget {
             break;
         }
         if Some(id) == pinned {
             continue;
         }
-        let mut images = images.lock().map_err(|e| e.to_string())?;
+        let bytes = images.retained_bytes(id).unwrap_or(0);
         images.close(id);
-        drop(images);
         roll.clear_image_id(idx)?;
         total = total.saturating_sub(bytes);
         #[cfg(debug_assertions)]
@@ -226,8 +271,8 @@ pub(crate) async fn decode_and_insert(
 /// `activate_frame`'s fresh-decode path: `decode_and_insert` plus the
 /// activation-only supersede step. Neither the reuse path (already resident)
 /// nor activation's other UI-contract steps -- the "decoding" progress emit,
-/// the probs-cache restore, `roll.touch`, `evict_over_budget`, and the
-/// terminal "ready" emit -- live here; `activate_frame` keeps them.
+/// the probs-cache restore, `make_room`, and the terminal "ready" emit --
+/// live here; `activate_frame` keeps them.
 ///
 /// `generation` is the roll generation this activation was scheduled
 /// against (the frontend's `rollGeneration` at invoke time); it travels with
@@ -260,19 +305,21 @@ async fn decode_and_register(
     // whichever lands later replaces the frame's id, and the superseded
     // image must be closed or it is orphaned in the registry (about a
     // gigabyte of leaked pixels per rapid re-click on a 168MP scan).
+    // Locked until the frame counts as current; see `evict_over_budget`.
+    let mut images = images.lock().map_err(|e| e.to_string())?;
     match roll.set_image_id(generation, index, info.id)? {
-        roll::SetImageId::Written(Some(superseded)) => {
-            let mut images = images.lock().map_err(|e| e.to_string())?;
-            images.close(superseded);
+        roll::SetImageId::Written(superseded) => {
+            roll.touch(index)?;
+            if let Some(superseded) = superseded {
+                images.close(superseded);
+            }
+            Ok(Some(info))
         }
-        roll::SetImageId::Written(None) => {}
         roll::SetImageId::GenerationLost => {
-            let mut images = images.lock().map_err(|e| e.to_string())?;
             images.close(info.id);
-            return Ok(None);
+            Ok(None)
         }
     }
-    Ok(Some(info))
 }
 
 /// Returns `Ok(None)` when the freshly-decoded image lost its registration
@@ -292,7 +339,16 @@ pub(crate) async fn activate_frame<R: tauri::Runtime>(
     eprintln!("[activate] frame {index} requested");
     // Reuse path: already activated and the registry still has it.
     if let Some(id) = roll.image_id(index)? {
-        let known = images.lock().map_err(|e| e.to_string())?.info(id);
+        let known = {
+            // Locked until the frame counts as current; see
+            // `evict_over_budget`.
+            let images = images.lock().map_err(|e| e.to_string())?;
+            let known = images.info(id);
+            if known.is_some() {
+                roll.touch(index)?;
+            }
+            known
+        };
         if let Some(info) = known {
             // Reuse path never emits "decoding"/"building-pyramid", but the
             // frontend's loading state is only cleared on "ready" -- without
@@ -301,7 +357,6 @@ pub(crate) async fn activate_frame<R: tauri::Runtime>(
             let _ = app.emit("app-progress", Progress { id, stage: "ready" });
             #[cfg(debug_assertions)]
             eprintln!("[activate] frame {index} reused id {id}");
-            roll.touch(index)?; // recency drives byte-budget eviction
             return Ok(Some(info));
         }
     }
@@ -335,8 +390,7 @@ pub(crate) async fn activate_frame<R: tauri::Runtime>(
     else {
         // Benign generation loss: the roll this activation was scheduled
         // against is gone and the decoded image is already closed. Skip the
-        // post-registration steps too -- touch/evict would act on the NEW
-        // roll's frame at this index, and the "ready" emit would clear a
+        // post-registration steps too -- the "ready" emit would clear a
         // loader that belongs to whatever the swap put on screen. The
         // frontend clears its own loading state on the null result.
         #[cfg(debug_assertions)]
@@ -382,9 +436,7 @@ pub(crate) async fn activate_frame<R: tauri::Runtime>(
         });
     }
 
-    roll.touch(index)?;
-    let queue = app.state::<jobs::JobQueue>();
-    evict_over_budget(&images, &roll, &queue, index)?;
+    make_room(&app);
 
     let _ = app.emit(
         "app-progress",
@@ -396,4 +448,104 @@ pub(crate) async fn activate_frame<R: tauri::Runtime>(
     #[cfg(debug_assertions)]
     eprintln!("[activate] frame {index} decoded as id {}", info.id);
     Ok(Some(info))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_budget_follows_the_machine_between_a_floor_and_a_cap() {
+        assert_eq!(budget_for(Some(4 * GB)), 2 * GB);
+        assert_eq!(budget_for(Some(8 * GB)), 2 * GB);
+        assert_eq!(budget_for(Some(24 * GB)), 6 * GB);
+        assert_eq!(budget_for(Some(128 * GB)), 12 * GB);
+        assert_eq!(budget_for(None), 4 * GB);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_machine_says_how_much_memory_it_has() {
+        assert!(physical_memory().unwrap() >= 4 * GB);
+    }
+
+    /// Six activated frames, viewed in order, so the last is on screen.
+    fn six_frames(dir: &std::path::Path) -> (Mutex<Images>, roll::RollState, Vec<u64>) {
+        let image = fd_io::ImageBuf {
+            width: 40,
+            height: 30,
+            channels: 1,
+            data: fd_io::PixelData::U8(vec![90; 40 * 30]),
+            icc: None,
+            exif: None,
+        };
+        for i in 0..6 {
+            fd_io::encode(&dir.join(format!("f{i}.png")), &image).unwrap();
+        }
+        let roll = roll::RollState::default();
+        roll.open(dir).unwrap();
+        let mut images = Images::default();
+        let ids = (0..6)
+            .map(|i| {
+                let info = images.open(&roll.frame_path(i).unwrap()).unwrap();
+                roll.set_image_id(roll.generation(), i, info.id).unwrap();
+                roll.touch(i).unwrap();
+                info.id
+            })
+            .collect();
+        (Mutex::new(images), roll, ids)
+    }
+
+    fn resident(images: &Mutex<Images>, roll: &roll::RollState, ids: &[u64]) -> Vec<bool> {
+        let images = images.lock().unwrap();
+        let has = |(i, &id): (usize, &u64)| {
+            let here = images.info(id).is_some();
+            // The roll never points at a frame that is gone.
+            assert_eq!(roll.image_id(i).unwrap(), here.then_some(id));
+            here
+        };
+        ids.iter().enumerate().map(has).collect()
+    }
+
+    #[test]
+    fn eviction_stops_at_the_budget_and_spares_the_screen_and_the_worker() {
+        let dir = tempfile::tempdir().unwrap();
+        let (images, roll, ids) = six_frames(dir.path());
+        let queue = jobs::JobQueue::default();
+        queue.pin(Some(ids[1])).unwrap();
+        let frame = images.lock().unwrap().retained_bytes(ids[0]).unwrap();
+        let evict = |budget| evict_over_budget(&images, &roll, &queue, 5, budget).unwrap();
+
+        evict(6 * frame);
+        assert_eq!(resident(&images, &roll, &ids), [true; 6]);
+        evict(4 * frame);
+        assert_eq!(
+            resident(&images, &roll, &ids),
+            [false, true, false, true, true, true]
+        );
+        evict(0);
+        assert_eq!(
+            resident(&images, &roll, &ids),
+            [false, true, false, false, true, true]
+        );
+    }
+
+    #[test]
+    fn a_heal_that_lands_counts_against_the_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let (images, roll, ids) = six_frames(dir.path());
+        let budget = 6 * images.lock().unwrap().retained_bytes(ids[0]).unwrap();
+        {
+            let mut images = images.lock().unwrap();
+            let healed = images.image(ids[5]).unwrap();
+            let pyramid = fd_tiles::Pyramid::build(&healed);
+            let mask = Arc::new(vec![false; 40 * 30]);
+            assert!(images.set_healed(ids[5], healed, pyramid, mask, None));
+        }
+        evict_over_budget(&images, &roll, &jobs::JobQueue::default(), 5, budget).unwrap();
+        assert_eq!(
+            resident(&images, &roll, &ids),
+            [false, false, true, true, true, true]
+        );
+    }
 }

@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 use tauri::{Emitter, Manager, State};
 
-use crate::activation::{decode_and_insert, evict_over_budget};
+use crate::activation::{decode_and_insert, make_room};
 use crate::export_commands::hex;
 use crate::heal_pipeline::{
     detect_probs, ensure_healed, CachePaths, HealInputs, Origin, SourceFrame, Step,
@@ -541,27 +541,17 @@ async fn run_job<R: tauri::Runtime>(
                 return Ok(());
             }
             queue.pin(Some(info.id))?;
-            // Unpins on every exit past this point, including an early `?`
-            // from `current_index()` below. The pin slot holds an image id,
-            // so it cannot be taken before decode+insert produces one; a
-            // concurrent activate_frame's evict_over_budget could in
-            // principle evict this frame in the gap between the if-absent
-            // set above and this pin. That is a wasted decode (the next
-            // visit re-decodes), never a display problem: eviction only ever
-            // closes ids reached through eviction_candidates, which excludes
-            // the current frame's keep-window, and the displayed image's id
-            // is by definition inside it.
+            // Unpins on every exit past this point. The pin slot holds an
+            // image id, so it cannot be taken before decode+insert produces
+            // one; a concurrent make_room could in principle evict this
+            // frame in the gap between the if-absent set above and this pin.
+            // That is a wasted decode (the next visit re-decodes), never a
+            // display problem: eviction only ever closes ids reached through
+            // eviction_candidates, which excludes the current frame's
+            // keep-window, and the displayed image's id is by definition
+            // inside it.
             let _pin_guard = PinGuard(app.clone());
-            // Protect the frame actually on screen, not this prefetch job's
-            // own index -- `current_index` is the roll's most-recently-touched
-            // frame (set by activate_frame's `roll.touch`), which is exactly
-            // what evict_over_budget must treat as `current` so its
-            // keep-window (current-1..=current+1) shields the displayed frame
-            // and not some other window centered on the neighbor being
-            // warmed here.
-            if let Some(current) = roll_state.current_index()? {
-                evict_over_budget(&images_state, &roll_state, &queue, current)?;
-            }
+            make_room(app);
             Ok(())
         }
     }

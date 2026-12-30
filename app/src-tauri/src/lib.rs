@@ -37,9 +37,10 @@ struct TilesRevised {
     revs: images::TileRevs,
 }
 
-/// Tells the webview which tile revisions to ask for from now on. Call after
-/// every write of healed pixels or probabilities to the registry, without
-/// holding its lock. Order does not matter: the frontend keeps the highest.
+/// Tells the webview which tile revisions to ask for from now on, and makes
+/// room for what was added. Call after every write of healed pixels or
+/// probabilities to the registry, without holding its lock. Order does not
+/// matter: the frontend keeps the highest.
 fn emit_tiles_revised<R: tauri::Runtime>(app: &tauri::AppHandle<R>, id: u64) {
     let revs = app
         .state::<Mutex<Images>>()
@@ -49,6 +50,7 @@ fn emit_tiles_revised<R: tauri::Runtime>(app: &tauri::AppHandle<R>, id: u64) {
     if let Some(revs) = revs {
         let _ = app.emit("tiles-revised", TilesRevised { id, revs });
     }
+    activation::make_room(app);
 }
 
 /// Webview-side errors are invisible in the dev terminal; the frontend
