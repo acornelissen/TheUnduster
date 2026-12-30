@@ -15,10 +15,10 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 # infrared) when it is tiled or uses a predictor (image-tiff issue 425), and
 # both fail on some valid LZW tiles at the right edge of an image.
 tiff = "0.9.1"
-img-parts = "0.3"
+img-parts = "0.4"
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
 tempfile = "3"
 flate2 = "1"
-weezl = "0.1"
+weezl = "0.2"
