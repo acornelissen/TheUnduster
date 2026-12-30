@@ -1,3 +1,4 @@
+import { RING_COLORS } from "./rings";
 import type { Ring, TileRef } from "./viewport";
 import { isOutdatedTile, type TileRevs } from "./tilerevs";
 
@@ -61,16 +62,17 @@ out vec4 color;
 uniform vec2 arm;
 uniform float radius;
 uniform vec4 uColor;
+uniform vec3 edge;
 void main() {
   float t = clamp(dot(vPix, arm) / max(dot(arm, arm), 1e-6), -1.0, 1.0);
   float d = length(vPix - t * arm);
-  // Soft 2px annulus at the ring radius: smoothstep in from both sides so
-  // the edge anti-aliases instead of stair-stepping.
-  float outer = 1.0 - smoothstep(radius - 1.0, radius + 1.0, d);
-  float inner = smoothstep(radius - 3.0, radius - 1.0, d);
-  float alpha = outer * inner * 0.9;
+  // 2px of the ring's colour just inside its radius, then 1.5px of the edge
+  // colour on either side. The smoothsteps are for anti-aliasing.
+  float off = abs(d - (radius - 1.0));
+  float line = 1.0 - smoothstep(0.5, 1.5, off);
+  float alpha = 1.0 - smoothstep(2.0, 3.0, off);
   if (alpha <= 0.0) discard;
-  color = vec4(uColor.rgb, uColor.a * alpha);
+  color = vec4(mix(edge, uColor.rgb, line), uColor.a * alpha);
 }`;
 
 const CAPSULE_VERT = `#version 300 es
@@ -414,9 +416,8 @@ export class TileRenderer {
   }
 
   /** Draws ring markers over the already-rendered frame. Call after draw().
-   * `rings` are in screen px (see viewport.ts#ringsFor). Uses additive-free
-   * alpha blending so overlapping rings don't double-darken past the base
-   * 0.9 alpha set in the fragment shader. Blending is disabled again before
+   * `rings` are in screen px (see viewport.ts#ringsFor). Each gets a dark
+   * edge, to be seen on any picture. Blending is disabled again before
    * returning so the next tile pass (which does not itself touch blend
    * state) renders opaquely as before. */
   drawRings(
@@ -432,6 +433,7 @@ export class TileRenderer {
     gl.useProgram(this.ringProgram);
     gl.uniform2f(gl.getUniformLocation(this.ringProgram, "viewport"), canvasW, canvasH);
     gl.uniform4fv(gl.getUniformLocation(this.ringProgram, "uColor"), color);
+    gl.uniform3f(gl.getUniformLocation(this.ringProgram, "edge"), ...RING_COLORS.edge);
     const centerLoc = gl.getUniformLocation(this.ringProgram, "center");
     const armLoc = gl.getUniformLocation(this.ringProgram, "arm");
     const radiusLoc = gl.getUniformLocation(this.ringProgram, "radius");

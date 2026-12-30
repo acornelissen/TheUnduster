@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { RING_COLORS } from "./lib/rings";
 import { readFile } from "./test/files";
 
 type Rgb = [number, number, number];
@@ -70,6 +71,21 @@ describe("text is at least 4.5:1", () => {
 
   it("on the loading screen over an image", () => {
     expect(contrast(color("--text-2"), color("--scrim", WHITE))).toBeGreaterThanOrEqual(4.5);
+  });
+});
+
+describe("a ring on the image", () => {
+  const bytes = (rgb: Rgb) => rgb.map((c) => Math.round(c * 255)) as Rgb;
+  const { edge, ...lines } = RING_COLORS;
+
+  // The edge is on both sides of the line, so the picture does not matter.
+  it.each(Object.entries(lines))("%s is at least 3:1 on its edge", (_, line) => {
+    expect(contrast(bytes(line), bytes(edge))).toBeGreaterThanOrEqual(3);
+  });
+
+  it("has the colours of app.css", () => {
+    expect(bytes(RING_COLORS.detected)).toEqual(color("--detect"));
+    expect(bytes(edge)).toEqual(color("--bg-0"));
   });
 });
 

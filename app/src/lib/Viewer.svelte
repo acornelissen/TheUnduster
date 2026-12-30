@@ -3,7 +3,7 @@
   import Icon from "./Icon.svelte";
   import { ipc, type Bbox, type ImageInfo, type Mark, type MarkFilter, type MarkList, type MarkPlace } from "./ipc";
   import { describeMark, describeRegion, MAX_LISTED, sameFilter } from "./marks";
-  import { groupMarks, GROUP_RADIUS, RING_RADIUS } from "./rings";
+  import { groupMarks, GROUP_RADIUS, RING_COLORS, RING_RADIUS } from "./rings";
   import {
     boxOf,
     fitZoom,
@@ -584,17 +584,19 @@
           ...project(groups, RING_RADIUS),
           ...project(groups, GROUP_RADIUS),
         ];
-        // --detect red; app.css token is the CSS-side mirror.
-        renderer.drawRings(rings, [1.0, 0.05, 0.05, alpha], canvas.width, canvas.height);
+        renderer.drawRings(
+          rings,
+          [...RING_COLORS.detected, alpha],
+          canvas.width,
+          canvas.height,
+        );
         // What delete would remove is amber, so the operator can see it
-        // before pressing: mirrors --accent (app.css) and the paint-stroke
-        // amber used for brush strokes below. A few px larger than the plain
-        // ring, so that the highlight is visible even where it sits right
-        // beside a red one.
+        // before pressing. A few px larger than the plain ring, so that the
+        // highlight is visible even where it sits right beside a red one.
         const amber = project(removable, RING_RADIUS);
         renderer.drawRings(
           amber.map((ring) => ({ ...ring, r: ring.r + 4 })),
-          [1.0, 0.72, 0.24, alpha],
+          [...RING_COLORS.chosen, alpha],
           canvas.width,
           canvas.height,
         );

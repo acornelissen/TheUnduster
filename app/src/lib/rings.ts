@@ -10,6 +10,19 @@ export const GROUP_RADIUS = 18;
 /** Closest that two groups get, in canvas px. */
 const SPACING = 4 * RING_RADIUS;
 
+type Rgb = [number, number, number];
+
+/** Of the lines around marks, 0 to 1 as WebGL wants them; contrast.test.ts
+ * checks them. */
+export const RING_COLORS: Record<"detected" | "chosen" | "edge", Rgb> = {
+  detected: [1, 0.05, 0.05], // --detect
+  /** What delete would remove; the amber of a painted stroke. */
+  chosen: [1, 0.72, 0.24],
+  /** Along both sides of every ring. A scan can have any colour, and red on
+   * mid grey is hard to see; red on this is not. */
+  edge: [0.08, 0.08, 0.08], // --bg-0
+};
+
 export interface MarkGroups {
   /** Marks with a ring of their own. */
   single: MarkPlace[];
