@@ -1,0 +1,117 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  # The mise.toml files are in this checkout, so they are trusted.
+  MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+
+jobs:
+  rust:
+    name: Rust (macOS arm64)
+    # Pinned label: the app ships on Apple silicon, and CoreML only exists here.
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
+        with:
+          working_directory: engine
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # tauri's generate_context! checks that frontendDist exists at compile
+      # time but does not read it, so an empty folder is enough here. The
+      # frontend job builds the real one.
+      - name: Create empty frontend dist
+        run: mkdir -p app/dist
+      - name: Format
+        run: mise exec -C engine -- cargo fmt --all --check
+      - name: Clippy
+        run: mise exec -C engine -- cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test
+        run: mise exec -C engine -- cargo test --workspace --locked
+      # The parity test returns early when CoreML cannot load, which looks like
+      # a pass. Run it again with output shown and raise a warning if it skipped.
+      - name: CoreML parity (report skips)
+        run: |
+          mise exec -C engine -- cargo test --locked -p fd-infer --test parity coreml_matches_the_cpu_ep -- --nocapture 2>&1 | tee parity.log
+          if grep -q "skipping parity check" parity.log; then
+            echo "::warning title=CoreML parity skipped::CoreML EP unavailable on this runner; CPU parity only"
+          fi
+          rm parity.log
+
+  frontend:
+    name: Frontend
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
+        with:
+          working_directory: app
+          # Node only: the app's mise.toml also lists Rust, which this job does not use.
+          install_args: node
+      - name: Install
+        run: mise exec -- npm ci --ignore-scripts
+        working-directory: app
+      - name: Type check
+        run: mise exec -- npm run check
+        working-directory: app
+      - name: Test
+        run: mise exec -- npm run test
+        working-directory: app
+      - name: Build
+        run: mise exec -- npm run build
+        working-directory: app
+      - name: Audit production dependencies
+        run: mise exec -- npm audit --omit=dev --audit-level=moderate
+        working-directory: app
+
+  training:
+    name: Training
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
+        with:
+          working_directory: training
+      - name: Sync
+        run: mise exec -- uv sync --locked
+        working-directory: training
+      - name: Test
+        run: mise exec -- uv run pytest
+        working-directory: training
+
+  deny:
+    name: cargo-deny
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check
