@@ -2,23 +2,41 @@
 //! window to another site, nor open a new one.
 
 use tauri::webview::NewWindowResponse;
-use tauri::{Manager, Theme, Url, WebviewUrl, WebviewWindowBuilder};
+use tauri::{Manager, Theme, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
+const MAIN: &str = "main";
 const NOTICES: &str = "notices";
 
 /// Opens the main window as `tauri.conf.json` describes it. The configuration
 /// has `create: false`, because only a builder can refuse navigation.
 pub fn open_main(app: &tauri::AppHandle) -> tauri::Result<()> {
     let config = app.config().app.windows[0].clone();
-    build(WebviewWindowBuilder::from_config(app, &config)?)
+    let window = build(WebviewWindowBuilder::from_config(app, &config)?)?;
+    // The app ends with its last window. Were the notices still open, they
+    // would keep running an app that can do nothing any more.
+    let app = app.clone();
+    window.on_window_event(move |event| {
+        if matches!(event, WindowEvent::Destroyed) {
+            app.exit(0);
+        }
+    });
+    Ok(())
+}
+
+/// Puts the main window in front, for a menu item that does something there:
+/// behind the notices or in the Dock, nobody would see what changed.
+pub fn show_main(app: &tauri::AppHandle) -> tauri::Result<()> {
+    match app.get_webview_window(MAIN) {
+        Some(window) if !window.is_focused()? => bring_forward(&window),
+        _ => Ok(()),
+    }
 }
 
 /// Shows the licences of what the app is made of. The page is plain text and
 /// its window has no capability, so it can call nothing.
 pub fn show_notices(app: &tauri::AppHandle) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window(NOTICES) {
-        window.unminimize()?;
-        return window.set_focus();
+        return bring_forward(&window);
     }
     let page = WebviewUrl::App("third-party-notices.html".into());
     build(
@@ -27,15 +45,22 @@ pub fn show_notices(app: &tauri::AppHandle) -> tauri::Result<()> {
             .inner_size(760.0, 720.0)
             .min_inner_size(400.0, 300.0)
             .theme(Some(Theme::Dark)),
-    )
+    )?;
+    Ok(())
 }
 
-fn build(builder: WebviewWindowBuilder<tauri::Wry, tauri::AppHandle>) -> tauri::Result<()> {
+fn bring_forward(window: &WebviewWindow) -> tauri::Result<()> {
+    window.unminimize()?;
+    window.set_focus()
+}
+
+fn build(
+    builder: WebviewWindowBuilder<tauri::Wry, tauri::AppHandle>,
+) -> tauri::Result<WebviewWindow> {
     builder
         .on_navigation(|url| is_own_page(url, tauri::is_dev()))
         .on_new_window(|_, _| NewWindowResponse::Deny)
-        .build()?;
-    Ok(())
+        .build()
 }
 
 /// Whether `url` is a page of this app: the bundled frontend, or the dev

@@ -154,6 +154,7 @@ pub fn on_event(app: &AppHandle, event: MenuEvent) {
             }
         }
         id => {
+            let _ = crate::windows::show_main(app);
             let _ = app.emit("menu", id);
         }
     }
