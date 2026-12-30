@@ -41,7 +41,7 @@
   {#each toasts as toast (toast.id)}
     <div
       class={["toast", toast.level === "error" ? "toast-error" : "toast-info"]}
-      role={toast.level === "error" ? "alert" : "status"}
+      role={toast.level === "error" ? "alert" : undefined}
     >
       <span class="toast-message"
         >{toast.message}{#if toast.count > 1}<span class="toast-count"> x{toast.count}</span

@@ -122,7 +122,8 @@
     background: var(--bg-2);
     border: 1px solid var(--border);
     border-radius: var(--radius-1);
-    padding: 2px var(--space-2);
+    min-height: 24px;
+    padding: 0 var(--space-2);
     cursor: pointer;
   }
   .queue-cancel-all:hover {
@@ -169,8 +170,8 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 22px;
-    height: 22px;
+    width: 24px;
+    height: 24px;
     color: var(--text-2);
     background: transparent;
     border: 1px solid transparent;

@@ -1,11 +1,12 @@
 <script lang="ts">
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { confirm, open, save } from "@tauri-apps/plugin-dialog";
   import Viewer from "./lib/Viewer.svelte";
   import Icon from "./lib/Icon.svelte";
   import Filmstrip from "./lib/Filmstrip.svelte";
   import StatusBar from "./lib/StatusBar.svelte";
+  import Announcer from "./lib/Announcer.svelte";
   import Toasts from "./lib/Toasts.svelte";
   import LogPanel from "./lib/LogPanel.svelte";
   import QueuePanel from "./lib/QueuePanel.svelte";
@@ -19,10 +20,10 @@
     runningKindAt,
     type JobStates,
   } from "./lib/jobstate";
-  import { MIN_AREAS, minAreaLabel, minAreaStop } from "./lib/marks";
+  import { formatCount, MIN_AREAS, minAreaLabel, minAreaStop } from "./lib/marks";
   import { isHealStale, type HealCapture } from "./lib/heal";
   import { enqueueExport, healedFileName } from "./lib/export";
-  import type { HeldFrames } from "./lib/review";
+  import { describeHeld, type HeldFrames } from "./lib/review";
   import { routeDrop, type PathKind } from "./lib/drop";
   import {
     ipc,
@@ -43,6 +44,7 @@
     modelStatusOf,
     type ModelState,
   } from "./lib/model";
+  import { keepFocus } from "./lib/focus";
   import { ThresholdSaver } from "./lib/threshold";
   import { latestRevs, type TileRevs } from "./lib/tilerevs";
   import {
@@ -131,6 +133,28 @@
   function pushInfo(message: string) {
     toastList = pushToast(toastList, "info", message, nextToastId++);
     logOnly("info", message);
+    announce(message);
+  }
+
+  // For screen readers. Errors are not here: their toasts are alerts.
+  let announcements: { id: number; text: string }[] = $state.raw([]);
+  let nextAnnouncementId = 0;
+
+  function announce(text: string) {
+    announcements = pushLog(announcements, { id: nextAnnouncementId++, text }, 5);
+  }
+
+  /** Says a text whenever it changes; with `perFrame`, also when it is the
+   * same on the next frame. */
+  function announceChanges(text: () => string | null | undefined, perFrame = false) {
+    let last = "";
+    $effect(() => {
+      const now = text();
+      const key = perFrame ? `${displayedIndex} ${now}` : `${now}`;
+      if (key === last) return;
+      last = key;
+      if (now) untrack(() => announce(now));
+    });
   }
 
   function dismissToastById(id: number) {
@@ -1563,21 +1587,21 @@
   // snapshots `roll` into a local const first: TS's narrowing of the
   // `$state`-declared `roll` does not survive into the `.filter` closures
   // below without it.
+  // Live count at the current slider threshold once probabilities exist
+  // (`detected` flips via a real detect or the activation probe); otherwise
+  // fall back to the roll's persisted count, or null (not yet detected)
+  // outside a roll.
+  const defectCount = $derived.by(() => {
+    if (detected && liveDefectCount !== null) return liveDefectCount;
+    const r = roll;
+    return r ? r.frames[currentIndex].defect_count : null;
+  });
   const statusLeft = $derived.by(() => {
     const r = roll;
     return composeLeft({
       fileName: r ? r.frames[currentIndex].file_name : scanFileName,
       position: r ? { index: currentIndex, total: r.frames.length } : null,
-      // Live count at the current slider threshold once probabilities exist
-      // (`detected` flips via a real detect or the activation probe);
-      // otherwise fall back to the roll's persisted count, or
-      // null (not yet detected) outside a roll.
-      defectCount:
-        detected && liveDefectCount !== null
-          ? liveDefectCount
-          : r
-            ? r.frames[currentIndex].defect_count
-            : null,
+      defectCount,
       ...markFilter(),
       healed: revs.healed > 0,
       // Roll-only (single-image mode has no heal-cache probe -- `revs.healed`
@@ -1629,6 +1653,34 @@
       healingEngine,
     });
   });
+
+  announceChanges(() => {
+    if (!frameOnScreen) return null;
+    if (!roll) return scanFileName;
+    const { file_name, approved } = roll.frames[displayedIndex];
+    const place = `${file_name}, ${displayedIndex + 1} of ${roll.frames.length}`;
+    return approved ? `${place}, approved` : place;
+  });
+  announceChanges(() => {
+    if (!frameOnScreen || defectCount === null) return null;
+    return `${formatCount(defectCount)} ${defectCount === 1 ? "defect" : "defects"}`;
+  }, true);
+  // The kind of work without its progress, which would never stop talking.
+  announceChanges(() => statusActivity?.split(" ")[0]);
+  announceChanges(() => {
+    if (!frameOnScreen || revs.healed === 0) return null;
+    return healStale ? "The heal is out of date" : "Healed";
+  }, true);
+  announceChanges(() => viewer?.selectionStatus());
+  announceChanges(() => viewer?.viewStatus());
+  announceChanges(() => (Object.keys(held).length > 0 ? describeHeld(held) : null));
+
+  $effect(() =>
+    keepFocus(() => [
+      document.querySelector<HTMLElement>("[role=application]"),
+      document.querySelector<HTMLElement>(".toolbar button:enabled"),
+    ]),
+  );
 
   // Queue panel rows: running jobs from jobStates (live event-driven truth
   // for "started"), queued jobs from the last queue_snapshot (the backend
@@ -1836,15 +1888,17 @@
     <!-- Roll group: visible when roll exists -->
     {#if roll}
       <div class="toolbar-group">
-        {#if roll.frames[currentIndex].approved}
-          <button class="btn" title="Unapprove (shift-a)" onclick={unapproveCurrent} disabled={!frameOnScreen}>
-            <Icon name="unapprove" /> Unapprove
-          </button>
-        {:else}
-          <button class="btn" title="Approve (a)" onclick={approveCurrent} disabled={!frameOnScreen}>
-            <Icon name="approve" /> Approve
-          </button>
-        {/if}
+        {const approved = $derived(roll.frames[currentIndex].approved)}
+        <!-- One button, not one for each state: it keeps the focus. -->
+        <button
+          class="btn"
+          title={approved ? "Unapprove (shift-a)" : "Approve (a)"}
+          onclick={approved ? unapproveCurrent : approveCurrent}
+          disabled={!frameOnScreen}
+        >
+          <Icon name={approved ? "unapprove" : "approve"} />
+          {approved ? "Unapprove" : "Approve"}
+        </button>
         <button
           class="btn btn-primary"
           title={healingStubbed
@@ -1904,10 +1958,7 @@
       <div class="toolbar-group">
         {#if model.download}
           {const { received, total, cancelling } = $derived(model.download)}
-          <!-- aria-live so screen readers hear progress without focus; the
-               text only changes every 250ms (backend throttle), so "polite"
-               stays quiet enough. -->
-          <div class="model-download" aria-live="polite">
+          <div class="model-download">
             {#if total !== null && total > 0}
               <div
                 class="model-progress-track"
@@ -2035,20 +2086,20 @@
       onSelect={selectFrame}
     />
   {/if}
-  {#if info}
-    <StatusBar
-      left={statusLeft}
-      activity={statusActivity}
-      right={statusRight}
-      {logOpen}
-      onToggleLog={toggleLog}
-      {queueOpen}
-      onToggleQueue={toggleQueue}
-      {shortcutsOpen}
-      onToggleShortcuts={toggleShortcuts}
-    />
-  {/if}
+  <StatusBar
+    left={statusLeft}
+    activity={statusActivity}
+    right={statusRight}
+    {logOpen}
+    onToggleLog={toggleLog}
+    {queueOpen}
+    onToggleQueue={toggleQueue}
+    {shortcutsOpen}
+    onToggleShortcuts={toggleShortcuts}
+  />
 </div>
+
+<Announcer lines={announcements} />
 
 <Toasts toasts={toastList} onDismiss={dismissToastById} />
 <!-- Both panels render from load and toggle via `hidden` (see each

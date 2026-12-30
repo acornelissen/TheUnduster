@@ -87,6 +87,9 @@ function fillBrowserGaps() {
   );
   Element.prototype.scrollIntoView = () => {};
   Element.prototype.setPointerCapture = () => {};
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true;
+  };
   vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(1000);
   vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(750);
 }

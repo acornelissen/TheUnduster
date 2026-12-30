@@ -6,28 +6,34 @@
     onClose,
   }: { keysOnImageOnly: boolean; onClose: () => void } = $props();
 
-  let body: HTMLDivElement | undefined = $state();
+  let dialog: HTMLDialogElement;
+  let body: HTMLDivElement;
 
-  // Focus moves into the dialog on open (aria-modal without moving focus is
-  // a WCAG dialog failure) and back to whatever had it when the panel
-  // closes. The component only exists while the panel is open, so mount is
-  // open and effect cleanup is close.
+  // A modal dialog keeps the focus inside and everything else out of reach.
+  // The component only exists while the panel is open, so mount is open and
+  // effect cleanup is close.
   $effect(() => {
     const previous = document.activeElement;
-    body?.focus();
+    dialog.showModal();
+    body.focus(); // not the close button: the list is what it is about
     return () => {
       if (previous instanceof HTMLElement) previous.focus();
     };
   });
 </script>
 
-<!-- Borderless button, not a div+role="presentation": a real <button> gets
-     click/keyboard activation and focus semantics for free and svelte-check
-     raises no a11y warning for it, unlike a non-interactive element with a
-     synthetic click handler. -->
-<button class="backdrop" aria-label="Close shortcuts" onclick={onClose}></button>
-
-<div class="shortcuts-panel" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">
+<!-- svelte-ignore a11y_click_events_have_key_events,
+     a11y_no_noninteractive_element_interactions -- a click outside closes it,
+     as escape and the close button do. -->
+<dialog
+  bind:this={dialog}
+  class="shortcuts-panel"
+  aria-label="Keyboard shortcuts"
+  onclose={onClose}
+  onclick={(e) => {
+    if (e.target === dialog) onClose(); // the backdrop
+  }}
+>
   <div class="shortcuts-header">
     <h2>Keyboard shortcuts</h2>
     <button class="close-btn" aria-label="Close" onclick={onClose}>&#215;</button>
@@ -56,31 +62,20 @@
       input.
     </label>
   </div>
-</div>
+</dialog>
 
 <style>
-  .backdrop {
-    position: fixed;
-    inset: 0;
-    z-index: 190;
+  .shortcuts-panel::backdrop {
     background: rgba(20, 20, 20, 0.6);
-    border: none;
-    padding: 0;
-    margin: 0;
-    cursor: default;
-    -webkit-app-region: no-drag;
   }
   .shortcuts-panel {
-    position: fixed;
-    top: 50%;
-    left: 50%;
-    transform: translate(-50%, -50%);
-    z-index: 191;
     display: flex;
     flex-direction: column;
     width: 90vw;
     max-width: 560px;
     max-height: 70vh;
+    padding: 0; /* a click on the padding would count as outside */
+    color: var(--text-1);
     background: var(--bg-1);
     border: 1px solid var(--border);
     border-radius: var(--radius-2);

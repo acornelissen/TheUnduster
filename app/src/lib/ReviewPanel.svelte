@@ -25,7 +25,7 @@
 <!-- In the layout, not over it: the frames have to stay visible to be
      reviewed. -->
 <section class="review" aria-label="Heals to look at">
-  <p role="status">{describeHeld(held)}</p>
+  <p>{describeHeld(held)}</p>
   <ul>
     {#each indices as index (index)}
       <li>

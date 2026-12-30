@@ -1,0 +1,48 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { keepFocus } from "./focus";
+
+const $ = (id: string) => document.getElementById(id)!;
+const observed = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+let stop: () => void;
+beforeEach(() => {
+  document.body.innerHTML = `
+    <button id="fallback"></button>
+    <button id="opener" aria-controls="panel"></button>
+    <div id="panel" tabindex="0"><button id="row"></button><button id="other"></button></div>
+    <button id="alone"></button>`;
+  stop = keepFocus(() => [$("fallback")]);
+});
+afterEach(() => stop());
+
+describe("keepFocus", () => {
+  it("stays near a control that was removed", async () => {
+    $("row").focus();
+    $("row").remove();
+    await observed();
+    expect(document.activeElement).toBe($("panel"));
+  });
+
+  it("goes back to the button that opens a panel when that closes", async () => {
+    $("row").focus();
+    $("panel").hidden = true;
+    await observed();
+    expect(document.activeElement).toBe($("opener"));
+  });
+
+  it("falls back when there is nothing near", async () => {
+    $("alone").focus();
+    ($("alone") as HTMLButtonElement).disabled = true;
+    await observed();
+    expect(document.activeElement).toBe($("fallback"));
+  });
+
+  it("does not take the focus from where it went", async () => {
+    $("alone").focus();
+    $("other").focus();
+    $("alone").remove();
+    await observed();
+    expect(document.activeElement).toBe($("other"));
+  });
+});

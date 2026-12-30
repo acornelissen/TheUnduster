@@ -18,11 +18,12 @@
      other focusable descendant; WKWebView won't let keyboard users scroll
      it without an explicit tabindex, which is the standard accessible
      pattern for scrollable regions (ARIA APG, MDN). -->
+<!-- Not live, unlike other logs: App announces the same messages. -->
 <!-- Rendered from load and toggled with `hidden` rather than {#if}-mounted:
      the status bar's Log button points aria-controls at this id, and a
      reference to an element that does not exist yet is invalid ARIA -- the
      log region must exist before it is first opened. -->
-<div class="log-panel" {id} role="log" aria-label="Activity log" tabindex="0" hidden={!open}>
+<div class="log-panel" {id} role="log" aria-live="off" aria-label="Activity log" tabindex="0" hidden={!open}>
   {#if reversed.length === 0}
     <p class="log-empty">no activity yet</p>
   {:else}

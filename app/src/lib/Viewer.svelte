@@ -148,6 +148,13 @@
     return selected ? describeMark(current, shown.length, selected) : null;
   }
 
+  /** Which version of a healed frame is on screen, in words. */
+  export function viewStatus(): string | null {
+    if (!healedAvailable) return null;
+    if (wipeActive) return "Comparing before and after";
+    return showHealed ? "After healing" : "Before healing";
+  }
+
   /** Shows the healed frame, as space does. */
   export function showHeal() {
     if (!healedAvailable) return;
