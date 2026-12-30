@@ -6,7 +6,8 @@ use tiff::decoder::{Decoder, DecodingResult};
 use tiff::encoder::{colortype, TiffEncoder};
 use tiff::ColorType;
 
-use crate::limits::{check_size, MAX_DECODED_BYTES};
+use crate::limits::MAX_DECODED_BYTES;
+use crate::tiff_layout::Layout;
 use crate::{decode_err, encode_err, ImageBuf, IoError, PixelData};
 
 fn drop_alpha<T: Copy>(data: &[T]) -> Vec<T> {
@@ -20,10 +21,9 @@ fn drop_alpha<T: Copy>(data: &[T]) -> Vec<T> {
 pub fn decode(path: &Path) -> Result<ImageBuf, IoError> {
     let file = File::open(path).map_err(|e| decode_err(path, e))?;
     let mut d = Decoder::new(BufReader::new(file)).map_err(|e| decode_err(path, e))?;
-    let (width, height) = d.dimensions().map_err(|e| decode_err(path, e))?;
+    let layout = Layout::read(&mut d).map_err(|e| decode_err(path, e))?;
+    layout.check().map_err(|e| decode_err(path, e))?;
     let color = d.colortype().map_err(|e| decode_err(path, e))?;
-    // Pixels only; the decoder limits below bound the bytes.
-    check_size(width, height, 1).map_err(|e| decode_err(path, e))?;
     // The tiff crate may hand the ICC tag back as bytes or as a list of
     // unsigned values depending on how it was written; accept both.
     let icc = d
@@ -59,7 +59,8 @@ pub fn decode(path: &Path) -> Result<ImageBuf, IoError> {
             return Err(decode_err(path, format!("unsupported TIFF layout: {c:?}")));
         }
     };
-    ImageBuf::new(width, height, channels, data, icc, None).map_err(|e| decode_err(path, e))
+    ImageBuf::new(layout.width, layout.height, channels, data, icc, None)
+        .map_err(|e| decode_err(path, e))
 }
 
 fn write_with_icc<C: colortype::ColorType>(

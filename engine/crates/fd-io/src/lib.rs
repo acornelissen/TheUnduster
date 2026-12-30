@@ -5,6 +5,7 @@ mod limits;
 mod metadata;
 mod png_jpeg;
 mod tiff_io;
+mod tiff_layout;
 
 pub use buf::{ImageBuf, PixelData};
 
