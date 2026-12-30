@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { keepFocus } from "./focus";
+import { keepFocus, watchKeyboard } from "./focus";
 
 const $ = (id: string) => document.getElementById(id)!;
 const observed = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -15,6 +15,27 @@ beforeEach(() => {
   stop = keepFocus(() => [$("fallback")]);
 });
 afterEach(() => stop());
+
+describe("watchKeyboard", () => {
+  const inUse = () => "keyboard" in document.documentElement.dataset;
+  const key = (init: KeyboardEventInit) =>
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, ...init }));
+
+  it("says so from the first key until the next click", () => {
+    const stopWatching = watchKeyboard();
+    expect(inUse()).toBe(false);
+    key({ key: "Shift" }); // held for a click
+    key({ key: "z", metaKey: true });
+    expect(inUse()).toBe(false);
+    key({ key: "Tab", shiftKey: true });
+    expect(inUse()).toBe(true);
+    document.body.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    expect(inUse()).toBe(false);
+    key({ key: "Tab" });
+    stopWatching();
+    expect(inUse()).toBe(false);
+  });
+});
 
 describe("keepFocus", () => {
   it("stays near a control that was removed", async () => {

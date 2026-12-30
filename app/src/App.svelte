@@ -55,7 +55,7 @@
     type ModelAsset,
     type ModelReport,
   } from "./lib/model";
-  import { keepFocus } from "./lib/focus";
+  import { keepFocus, watchKeyboard } from "./lib/focus";
   import { ThresholdSaver } from "./lib/threshold";
   import { latestRevs, type TileRevs } from "./lib/tilerevs";
   import {
@@ -1906,6 +1906,8 @@
   announceChanges(() => (filmHint ? "Almost nothing was found; the film type may be wrong" : null));
   announceChanges(() => (Object.keys(held).length > 0 ? describeHeld(held) : null));
   announceChanges(() => (heldScan ? HELD_SCAN : null));
+
+  $effect(watchKeyboard);
 
   $effect(() =>
     keepFocus(() => [

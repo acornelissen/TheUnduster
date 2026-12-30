@@ -23,7 +23,7 @@
   --ok: #8fbf7f; /* muted green */
   --err: #e08379; /* muted red */
   --info: #8fb8e8;
-  --focus: #ffc46b; /* focus ring, 3px, offset 1px */
+  --focus: #ffc46b; /* focus ring, 3px, offset 1px; see also .focus-area */
   --detect: #ff0d0d; /* defect ring/tint red (operator preference): 4.7:1 on --bg-0, 2.8:1 on --surround -- non-text markers over image content; renderer.ts uColor/tile shader is the GL-side mirror */
 
   --space-1: 4px;
@@ -118,6 +118,17 @@ body {
   background: var(--accent-soft);
   color: var(--accent);
   box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+/* A large area that takes the focus, to scroll it or to work in it. The ring
+   of a button would shout there, so it gets a thin frame on its inside, and
+   only while the keyboard is in use (see watchKeyboard in focus.ts). */
+.focus-area:focus {
+  outline: none;
+}
+:root[data-keyboard] .focus-area:focus {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
 }
 
 /* Toolbar */

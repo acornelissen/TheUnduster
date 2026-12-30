@@ -43,7 +43,7 @@
        and it has no focusable descendant, so keyboard users in WKWebView
        need an explicit tabindex on it to scroll. It also serves as the
        dialog's initial focus target (see the $effect above). -->
-  <div class="shortcuts-body" bind:this={body} tabindex="0">
+  <div class="shortcuts-body focus-area" bind:this={body} tabindex="0">
     {#each panelSections() as { section, lines } (section)}
       <section>
         <h3>{section}</h3>
@@ -124,10 +124,6 @@
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
     gap: var(--space-4);
-  }
-  .shortcuts-body:focus-visible {
-    outline: 3px solid var(--focus);
-    outline-offset: -3px;
   }
   section h3 {
     margin: 0 0 var(--space-2) 0;

@@ -1,3 +1,27 @@
+/** Sets `data-keyboard` on the page while the operator uses the keyboard, for
+ * the frame around a large area that has the focus (`.focus-area` in app.css).
+ * `:focus-visible` will not do there: it also matches when the app gives the
+ * image the focus, and a frame around the picture would then be there from
+ * the start. Watches until the returned function is called. */
+export function watchKeyboard(): () => void {
+  const { dataset } = document.documentElement;
+  function onKey(e: KeyboardEvent) {
+    // Shift and cmd are held for a click too, and cmd-z is no way to move.
+    if (["Shift", "Meta", "Control", "Alt"].includes(e.key) || e.metaKey || e.ctrlKey) return;
+    dataset.keyboard = "";
+  }
+  function onPointer() {
+    delete dataset.keyboard;
+  }
+  document.addEventListener("keydown", onKey, true);
+  document.addEventListener("pointerdown", onPointer, true);
+  return () => {
+    document.removeEventListener("keydown", onKey, true);
+    document.removeEventListener("pointerdown", onPointer, true);
+    onPointer();
+  };
+}
+
 /** Puts the focus somewhere sensible when the control that had it goes away.
  * The browser drops it on the page then, and a keyboard user has to start
  * over from the top. */

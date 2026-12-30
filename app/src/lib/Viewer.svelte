@@ -894,6 +894,7 @@
     class={{
       brushing: brushMode !== "off" && !showHealed,
       selecting: regionMode,
+      "focus-area": true,
     }}
     onwheel={onWheel}
     onpointerdown={(e) => {
@@ -938,6 +939,7 @@
     }}
     onpointermove={onPointerMove}
   ></canvas>
+  <div class="focus-line"></div>
   {#if wipeActive}
     <div
       class="divider"
@@ -1128,8 +1130,15 @@
     margin: 0;
   }
 
-  canvas:focus-visible {
-    outline: 3px solid var(--focus);
-    outline-offset: -3px;
+  /* Inside the frame of .focus-area, which a light picture would swallow. */
+  .focus-line {
+    display: none;
+    position: absolute;
+    inset: 2px;
+    border: 1px solid var(--bg-0);
+    pointer-events: none;
+  }
+  :global(:root[data-keyboard]) canvas:focus + .focus-line {
+    display: block;
   }
 </style>
