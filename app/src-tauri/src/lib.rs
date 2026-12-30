@@ -226,10 +226,9 @@ pub fn run() {
             model_download::download_model,
             model_download::cancel_model_download
         ])
-        .register_uri_scheme_protocol("tiles", |ctx, request| {
-            let images = ctx.app_handle().state::<Mutex<Images>>();
-            let roll = ctx.app_handle().state::<roll::RollState>();
-            protocol::tile_response(&images, &roll.roll, request.uri().path())
+        .register_asynchronous_uri_scheme_protocol("tiles", |ctx, request, responder| {
+            let path = request.uri().path().to_string();
+            protocol::serve(ctx.app_handle().clone(), path, |r| responder.respond(r));
         })
         .setup(|app| {
             if let Ok(dir) = app.path().app_cache_dir() {

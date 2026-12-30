@@ -1,6 +1,8 @@
 use std::sync::Mutex;
 
-use crate::images::Images;
+use tauri::Manager;
+
+use crate::images::{prob_tile, Images};
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Layer {
@@ -134,45 +136,70 @@ pub fn tile_response(
                 }
             }
         }
-        Layer::Rgba | Layer::Probs { .. } | Layer::Healed { .. } => {
-            let Ok(images) = images.lock() else {
+        // Only the lookup holds the registry lock: a copy of up to 1 MB per
+        // tile would make every other user of the registry wait.
+        Layer::Rgba | Layer::Healed { .. } => {
+            let Ok(pyramid) = images.lock().map(|images| match layer {
+                Layer::Healed { rev } => images.healed_pyramid(id, rev),
+                _ => images.pyramid(id),
+            }) else {
                 return respond(500, Vec::new(), 0, 0);
             };
-            match layer {
-                Layer::Rgba => match images.tile(id, level, tx, ty) {
-                    Some(tile) => respond(200, tile.rgba, tile.width, tile.height),
-                    None => {
-                        #[cfg(debug_assertions)]
-                        eprintln!(
-                            "[tiles] 404 rgba {path}: known image ids {:?}",
-                            images.known_ids()
-                        );
-                        respond(404, Vec::new(), 0, 0)
-                    }
-                },
-                Layer::Probs { rev } => match images.prob_tile(id, rev, level, tx, ty) {
-                    Some((w, h, bytes)) => respond(200, bytes, w, h),
-                    None => {
-                        // Expected when a re-detect just landed; still logged in dev so
-                        // blank-canvas sessions can tell harmless probs 404s from real
-                        // rgba ones.
-                        #[cfg(debug_assertions)]
-                        eprintln!("[tiles] 404 probs {path} (not the current detection)");
-                        respond(404, Vec::new(), 0, 0)
-                    }
-                },
-                Layer::Healed { rev } => match images.healed_tile(id, rev, level, tx, ty) {
-                    Some(tile) => respond(200, tile.rgba, tile.width, tile.height),
-                    None => {
-                        #[cfg(debug_assertions)]
-                        eprintln!("[tiles] 404 healed {path} (not the current heal)");
-                        respond(404, Vec::new(), 0, 0)
-                    }
-                },
-                Layer::Thumb => unreachable!(),
+            match pyramid.and_then(|p| p.tile(level, tx, ty)) {
+                Some(tile) => respond(200, tile.rgba, tile.width, tile.height),
+                None => {
+                    #[cfg(debug_assertions)]
+                    eprintln!("[tiles] 404 {path}: closed, replaced or out of range");
+                    respond(404, Vec::new(), 0, 0)
+                }
+            }
+        }
+        Layer::Probs { rev } => {
+            let Ok(pyramid) = images.lock().map(|images| images.prob_pyramid(id, rev)) else {
+                return respond(500, Vec::new(), 0, 0);
+            };
+            match pyramid.and_then(|p| prob_tile(&p, level, tx, ty)) {
+                Some((w, h, bytes)) => respond(200, bytes, w, h),
+                None => {
+                    // Expected when a re-detect just landed; still logged in dev so
+                    // blank-canvas sessions can tell harmless probs 404s from real
+                    // rgba ones.
+                    #[cfg(debug_assertions)]
+                    eprintln!("[tiles] 404 probs {path} (not the current detection)");
+                    respond(404, Vec::new(), 0, 0)
+                }
             }
         }
     }
+}
+
+/// Answers a tiles:// request from a worker thread. The webview calls the
+/// scheme handler on the main thread, where a tile copy, a thumbnail read or
+/// a wait for the registry lock would all stall the window.
+///
+/// Every request gets an answer: one left open would keep its tile marked as
+/// loading in the viewer for good.
+pub fn serve<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    path: String,
+    respond: impl FnOnce(tauri::http::Response<Vec<u8>>) + Send + 'static,
+) {
+    tauri::async_runtime::spawn_blocking(move || {
+        respond(answer(|| {
+            let images = app.state::<Mutex<Images>>();
+            let roll = app.state::<crate::roll::RollState>();
+            tile_response(&images, &roll.roll, &path)
+        }));
+    });
+}
+
+/// `work`'s response, or a bare 500 if it panics.
+fn answer(work: impl FnOnce() -> tauri::http::Response<Vec<u8>>) -> tauri::http::Response<Vec<u8>> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| {
+        let mut failed = tauri::http::Response::new(Vec::new());
+        *failed.status_mut() = tauri::http::StatusCode::INTERNAL_SERVER_ERROR;
+        failed
+    })
 }
 
 #[cfg(test)]
@@ -223,6 +250,113 @@ mod tests {
         let roll = Mutex::new(None);
         assert_eq!(tile_response(&images, &roll, "/1/0/0/0").status(), 404);
         assert_eq!(tile_response(&images, &roll, "/nope").status(), 400);
+    }
+
+    /// A registry holding one 1100x600 grey image, id 1: three levels, the
+    /// first with a 3x2 grid.
+    fn one_image() -> Images {
+        let image = std::sync::Arc::new(fd_io::ImageBuf {
+            width: 1100,
+            height: 600,
+            channels: 1,
+            data: fd_io::PixelData::U8(vec![7; 1100 * 600]),
+            icc: None,
+            exif: None,
+        });
+        let mut images = Images::default();
+        let info = images.insert(crate::images::Prepared {
+            pyramid: Images::pyramid_stage(&image),
+            image,
+            stamp: None,
+            source: "scan.png".into(),
+        });
+        assert_eq!(info.id, 1);
+        assert!(images.set_probs(1, vec![9; 1100 * 600]));
+        images
+    }
+
+    #[test]
+    fn tiles_outside_the_image_are_clean_errors() {
+        let images = Mutex::new(one_image());
+        let roll = Mutex::new(None);
+        let status = |path: &str| tile_response(&images, &roll, path).status().as_u16();
+        let edge = tile_response(&images, &roll, "/1/0/2/1");
+        assert_eq!(edge.status(), 200);
+        assert_eq!(edge.body().len(), (1100 - 1024) * (600 - 512) * 4);
+        assert_eq!(edge.headers()["x-tile-width"], "76");
+        assert_eq!(edge.headers()["x-tile-height"], "88");
+        assert_eq!(status("/probs/1/1/0/2/1"), 200);
+        for path in [
+            "/1/0/3/0",
+            "/1/0/0/2",
+            "/1/3/0/0",
+            "/1/255/0/0",
+            "/1/0/4294967295/4294967295",
+            "/2/0/0/0",
+            "/probs/1/1/0/3/0",
+            "/probs/1/1/255/0/0",
+            "/probs/1/1/0/4294967295/4294967295",
+            "/probs/1/2/0/0/0",
+            "/healed/1/0/0/0/0",
+            "/healed/1/1/0/0/0",
+        ] {
+            assert_eq!(status(path), 404, "{path}");
+        }
+        for path in [
+            "/1/256/0/0",
+            "/1/0/4294967296/0",
+            "/1/0/-1/0",
+            "/1/0/0/0/",
+            "/1/0/0/%30",
+            "/18446744073709551616/0/0/0",
+            "/probs/1/x/0/0/0",
+            "//",
+        ] {
+            assert_eq!(status(path), 400, "{path}");
+        }
+    }
+
+    #[test]
+    fn requests_are_answered_off_the_calling_thread() {
+        // The webview calls the handler on the main thread. Holding the
+        // registry lock here stands in for a main thread that is busy: the
+        // call must return at once, and the answer come from elsewhere.
+        let app = tauri::test::mock_app();
+        app.manage(Mutex::new(one_image()));
+        app.manage(crate::roll::RollState::default());
+        let (tx, rx) = std::sync::mpsc::channel();
+        {
+            let state = app.state::<Mutex<Images>>();
+            let _busy = state.lock().unwrap();
+            for path in ["/1/2/0/0", "/thumb/0", "/nope"] {
+                let tx = tx.clone();
+                serve(app.handle().clone(), path.to_string(), move |response| {
+                    tx.send((
+                        path,
+                        response.status().as_u16(),
+                        std::thread::current().id(),
+                    ))
+                    .unwrap();
+                });
+            }
+        }
+        let mut answers: Vec<_> = (0..3)
+            .map(|_| rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap())
+            .map(|(path, status, thread)| {
+                assert_ne!(thread, std::thread::current().id());
+                (path, status)
+            })
+            .collect();
+        answers.sort();
+        assert_eq!(
+            answers,
+            [("/1/2/0/0", 200), ("/nope", 400), ("/thumb/0", 404)]
+        );
+    }
+
+    #[test]
+    fn a_panic_still_gets_an_answer() {
+        assert_eq!(answer(|| panic!("on purpose")).status(), 500);
     }
 
     #[test]

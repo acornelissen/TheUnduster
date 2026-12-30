@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use fd_tiles::{Pyramid, Tile, TILE_SIZE};
+use fd_tiles::{Pyramid, TILE_SIZE};
 use serde::Serialize;
 
 /// Upper bound on defect bboxes returned to the UI; see [`Images::components`].
@@ -10,28 +10,27 @@ pub const MAX_COMPONENTS: usize = 2000;
 
 pub use fd_tiles::{build_prob_pyramid_u8, quantize_prob, threshold_mask_u8, ProbPyramid};
 
-/// Extract a single-channel tile from a level's data, mirroring
-/// `Pyramid::tile`'s grid/edge-size logic.
-fn level_tile(
-    width: u32,
-    height: u32,
-    data: &[u8],
+/// Single-channel probability tile, edge-sized like RGBA tiles; mirrors
+/// `Pyramid::tile`'s grid logic.
+pub fn prob_tile(
+    pyramid: &ProbPyramid,
+    level: u8,
     tx: u32,
     ty: u32,
 ) -> Option<(u32, u32, Vec<u8>)> {
-    let (gx, gy) = (width.div_ceil(TILE_SIZE), height.div_ceil(TILE_SIZE));
+    let l = pyramid.levels.get(level as usize)?;
+    let (gx, gy) = (l.width.div_ceil(TILE_SIZE), l.height.div_ceil(TILE_SIZE));
     if tx >= gx || ty >= gy {
         return None;
     }
     let x0 = tx * TILE_SIZE;
     let y0 = ty * TILE_SIZE;
-    let w = (width - x0).min(TILE_SIZE);
-    let h = (height - y0).min(TILE_SIZE);
-    let mut out = vec![0u8; (w * h) as usize];
-    for row in 0..h {
-        let src = ((y0 + row) * width + x0) as usize;
-        let dst = (row * w) as usize;
-        out[dst..dst + w as usize].copy_from_slice(&data[src..src + w as usize]);
+    let w = (l.width - x0).min(TILE_SIZE);
+    let h = (l.height - y0).min(TILE_SIZE);
+    let mut out = Vec::with_capacity((w * h) as usize);
+    for y in y0..y0 + h {
+        let start = y as usize * l.width as usize + x0 as usize;
+        out.extend_from_slice(&l.data[start..start + w as usize]);
     }
     Some((w, h, out))
 }
@@ -65,7 +64,7 @@ pub struct ImageInfo {
 /// export time for the outside-mask verification).
 pub struct HealedData {
     pub(crate) image: Arc<fd_io::ImageBuf>,
-    pub(crate) pyramid: Pyramid,
+    pub(crate) pyramid: Arc<Pyramid>,
     pub(crate) mask: Arc<Vec<bool>>,
     /// Digest of the inputs these pixels were healed from (see
     /// `cache::heal_provenance`). Threshold, strokes and models can all
@@ -80,7 +79,9 @@ pub type HealedParts = (Arc<fd_io::ImageBuf>, Arc<fd_io::ImageBuf>, Arc<Vec<bool
 
 struct Entry {
     image: Arc<fd_io::ImageBuf>,
-    pyramid: Pyramid,
+    /// `Arc`, like every layer tiles are cut from: a tile request clones it
+    /// under the registry lock and copies pixels after letting go.
+    pyramid: Arc<Pyramid>,
     /// Native-res u8-quantized probabilities (see [`quantize_prob`] for the
     /// one quantization rule) plus their max-pooled display pyramid. None
     /// until `detect` has run for this image. u8, not f32: a detected 168MP
@@ -91,7 +92,7 @@ struct Entry {
     /// (see the `components` and `set_frame_threshold` commands) -- cloning the
     /// Arc is O(1) and shares the same backing buffer, so the lock is held
     /// only long enough to bump a refcount, not to copy 168MB.
-    probs: Option<(Arc<Vec<u8>>, ProbPyramid)>,
+    probs: Option<(Arc<Vec<u8>>, Arc<ProbPyramid>)>,
     /// File hash of the detector that made `probs`. Another one can be
     /// loaded while they stay resident; see [`Images::probs_from`].
     probs_detector: [u8; 32],
@@ -122,7 +123,7 @@ struct Entry {
 /// Heavy half of open: decoded image plus its built pyramid, no registry access yet.
 pub struct Prepared {
     pub(crate) image: Arc<fd_io::ImageBuf>,
-    pub(crate) pyramid: Pyramid,
+    pub(crate) pyramid: Arc<Pyramid>,
     /// Stamp taken BEFORE the decode -- see [`Entry`]'s field doc.
     pub(crate) stamp: Option<crate::cache::SourceStamp>,
     pub(crate) source: PathBuf,
@@ -194,8 +195,8 @@ impl Images {
     }
 
     /// Second heavy half of open: pyramid build. Blocking.
-    pub fn pyramid_stage(image: &Arc<fd_io::ImageBuf>) -> Pyramid {
-        Pyramid::build(image)
+    pub fn pyramid_stage(image: &Arc<fd_io::ImageBuf>) -> Arc<Pyramid> {
+        Arc::new(Pyramid::build(image))
     }
 
     /// Heavy half of open: decode + pyramid, no registry access. Blocking.
@@ -272,7 +273,7 @@ impl Images {
         Ok(self.insert(prepared))
     }
 
-    /// Ids currently in the registry; dev-build tile-404 diagnostics only.
+    /// Ids currently in the registry.
     pub fn known_ids(&self) -> Vec<u64> {
         let mut ids: Vec<u64> = self.entries.keys().copied().collect();
         ids.sort_unstable();
@@ -331,8 +332,8 @@ impl Images {
     /// Tiles are cut straight from the resident pyramid on every request. A
     /// tile cache here would only hold second copies of those bytes, and
     /// copies are what went stale after a re-heal.
-    pub fn tile(&self, id: u64, level: u8, tx: u32, ty: u32) -> Option<Tile> {
-        self.entries.get(&id)?.pyramid.tile(level, tx, ty)
+    pub fn pyramid(&self, id: u64) -> Option<Arc<Pyramid>> {
+        self.entries.get(&id).map(|e| e.pyramid.clone())
     }
 
     /// Stores a healed copy. Returns false when the id is unknown, the
@@ -362,7 +363,7 @@ impl Images {
         }
         entry.healed = Some(HealedData {
             image,
-            pyramid,
+            pyramid: Arc::new(pyramid),
             mask,
             provenance,
         });
@@ -414,12 +415,12 @@ impl Images {
 
     /// Served by the tiles:// protocol for the /healed/{id}/{rev}/{level}/{tx}/{ty} layer.
     /// None unless `rev` is the heal that is resident now.
-    pub fn healed_tile(&self, id: u64, rev: u64, level: u8, tx: u32, ty: u32) -> Option<Tile> {
+    pub fn healed_pyramid(&self, id: u64, rev: u64) -> Option<Arc<Pyramid>> {
         let entry = self.entries.get(&id)?;
         if rev != entry.revs.healed {
             return None;
         }
-        entry.healed.as_ref()?.pyramid.tile(level, tx, ty)
+        Some(entry.healed.as_ref()?.pyramid.clone())
     }
 
     /// Store native-res u8-quantized probabilities from detection (fresh
@@ -474,7 +475,7 @@ impl Images {
                 return false;
             }
         }
-        entry.probs = Some((Arc::new(probs), pyramid));
+        entry.probs = Some((Arc::new(probs), Arc::new(pyramid)));
         entry.probs_detector = detector;
         // Fresh probabilities invalidate any memoized component walk -- it
         // was computed against the probs this call just replaced.
@@ -483,23 +484,13 @@ impl Images {
         true
     }
 
-    /// Single-channel probability tile, edge-sized like RGBA tiles. None
-    /// unless `rev` is the detection that is resident now.
-    pub fn prob_tile(
-        &self,
-        id: u64,
-        rev: u64,
-        level: u8,
-        tx: u32,
-        ty: u32,
-    ) -> Option<(u32, u32, Vec<u8>)> {
+    /// None unless `rev` is the detection that is resident now.
+    pub fn prob_pyramid(&self, id: u64, rev: u64) -> Option<Arc<ProbPyramid>> {
         let entry = self.entries.get(&id)?;
         if rev != entry.revs.probs {
             return None;
         }
-        let (_, pyramid) = entry.probs.as_ref()?;
-        let l = pyramid.levels.get(level as usize)?;
-        level_tile(l.width, l.height, &l.data, tx, ty)
+        Some(entry.probs.as_ref()?.1.clone())
     }
 
     /// Connected-component bounding boxes from the native-res thresholded
@@ -593,6 +584,29 @@ impl Images {
 mod tests {
     use super::*;
     use fd_io::{encode, ImageBuf, PixelData};
+    use fd_tiles::Tile;
+
+    /// Lookup and cut in one step, as the tile protocol does them.
+    impl Images {
+        fn tile(&self, id: u64, level: u8, tx: u32, ty: u32) -> Option<Tile> {
+            self.pyramid(id)?.tile(level, tx, ty)
+        }
+
+        fn healed_tile(&self, id: u64, rev: u64, level: u8, tx: u32, ty: u32) -> Option<Tile> {
+            self.healed_pyramid(id, rev)?.tile(level, tx, ty)
+        }
+
+        fn prob_tile(
+            &self,
+            id: u64,
+            rev: u64,
+            level: u8,
+            tx: u32,
+            ty: u32,
+        ) -> Option<(u32, u32, Vec<u8>)> {
+            prob_tile(&*self.prob_pyramid(id, rev)?, level, tx, ty)
+        }
+    }
 
     fn temp_png(dir: &tempfile::TempDir, w: u32, h: u32) -> std::path::PathBuf {
         let path = dir.path().join("t.png");

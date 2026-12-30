@@ -1,7 +1,7 @@
 //! Bringing a roll frame's pixels into the registry, and evicting others to
 //! stay within the pixel budget.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use tauri::{Emitter, Manager, State};
 
@@ -177,7 +177,7 @@ pub(crate) async fn decode_and_insert(
                     // `stamp` is the if-let's shadowed &SourceStamp here;
                     // deref-copy it back into the Option shape the caller's
                     // registry insert takes.
-                    return Ok((image, pyramid, None, Some(*stamp)));
+                    return Ok((image, Arc::new(pyramid), None, Some(*stamp)));
                 }
             }
 
@@ -197,14 +197,8 @@ pub(crate) async fn decode_and_insert(
     // Fire-and-forget write + prune: only on a fresh build (a cache hit has
     // nothing new to persist) with a usable stamp+cache_path pair. Never
     // awaited -- activation must return at decode+insert speed, not
-    // decode+insert+encode+fsync speed. Clones the pyramid (~336MB memcpy,
-    // tens of ms) for the background task rather than the alternatives:
-    // writing before insert would hold the zstd encode on the activation
-    // path (slower, not faster); encoding to bytes here on the blocking
-    // stage just relocates the same expensive work instead of backgrounding
-    // it. This mirrors the probs-cache fire-and-forget restore in
-    // `activate_frame` (`spawn` wrapping `spawn_blocking`), just a write
-    // instead of a read.
+    // decode+insert+encode+fsync speed. The write shares the registry's
+    // pyramid, so it costs no second copy of the pixels.
     if let Some((cache_path, stamp)) = fresh_write {
         let pyramid_for_write = pyramid.clone();
         tauri::async_runtime::spawn_blocking(move || {
