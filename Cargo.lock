@@ -855,6 +855,7 @@ name = "fd-infer"
 version = "0.1.0"
 dependencies = [
  "fd-io",
+ "fd-tiles",
  "ndarray",
  "ort",
  "serde_json",

@@ -1,7 +1,7 @@
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 
-use fd_infer::{Detector, Ep};
+use fd_infer::{Detector, DetectorSpec, Dust, Ep, InputMapping, OutputKind};
 use fd_io::{ImageBuf, PixelData};
 use ort::test_util::test_env;
 
@@ -77,23 +77,26 @@ fn probabilities_match_python_reference() {
 #[cfg(target_os = "macos")]
 #[test]
 fn coreml_matches_the_cpu_ep() {
-    for model in ["tiny-detector.onnx", "demo-detector.onnx"] {
-        assert_coreml_matches_cpu(&fixtures().join(model));
-    }
+    let grey = load_parity_input().0;
+    let default = DetectorSpec::default();
+    assert_coreml_matches_cpu("tiny-detector.onnx", default, &grey);
+    assert_coreml_matches_cpu("demo-detector.onnx", default, &grey);
+    assert_coreml_matches_cpu("film-detector.onnx", FILM_SPEC, &film_scan());
 }
 
 #[cfg(target_os = "macos")]
-fn assert_coreml_matches_cpu(model: &std::path::Path) {
-    let (img, w, h, _tol) = load_parity_input();
+fn assert_coreml_matches_cpu(name: &str, spec: DetectorSpec, img: &ImageBuf) {
+    let model = fixtures().join(name);
+    let load = |ep| Detector::load_with_spec(test_env(), &model, ep, None, spec);
 
-    let mut cpu = Detector::load(test_env(), model, Ep::Cpu, None).unwrap();
-    let cpu_probs = cpu.probabilities(&img).unwrap();
+    let mut cpu = load(Ep::Cpu).unwrap();
+    let cpu_probs = cpu.probabilities(img).unwrap();
 
     // A virtual machine may have no usable CoreML, and then there is nothing to
     // compare: skip. CI looks for the "max prob diff" line below to tell a skip
     // from a pass. CoreML that starts but declines these models is not that
     // case, it is a regression, so it fails.
-    let mut ml = match Detector::load(test_env(), model, Ep::CoreML, None) {
+    let mut ml = match load(Ep::CoreML) {
         Ok(ml) => ml,
         Err(reason) => {
             let reason = reason.to_string();
@@ -102,17 +105,14 @@ fn assert_coreml_matches_cpu(model: &std::path::Path) {
             return;
         }
     };
-    let ml_probs = ml.probabilities(&img).unwrap();
-    assert_eq!(ml_probs.len(), (w * h) as usize);
+    let ml_probs = ml.probabilities(img).unwrap();
+    assert_eq!(ml_probs.len(), cpu_probs.len());
 
     let mut max_diff = 0f32;
     for (a, b) in cpu_probs.iter().zip(ml_probs.iter()) {
         max_diff = max_diff.max((a - b).abs());
     }
-    eprintln!(
-        "CoreML-vs-CPU max prob diff: {max_diff} ({})",
-        model.file_name().unwrap().to_string_lossy()
-    );
+    eprintln!("CoreML-vs-CPU max prob diff: {max_diff} ({name})");
 
     // Thresholded parity is the operational contract: the mask, not the raw
     // probability, is what tiling/healing consume.
@@ -328,4 +328,72 @@ fn output_that_is_not_a_number_fails_the_detect() {
         panic!("a result with NaN in it passed for a clean scan");
     };
     assert!(err.to_string().contains("not a number"), "{err}");
+}
+
+const FILM_SPEC: DetectorSpec = DetectorSpec {
+    input: InputMapping::FilmTransmission { floor: 0.03 },
+    output: OutputKind::Probability,
+};
+
+fn film_detector() -> Detector {
+    let path = fixtures().join("film-detector.onnx");
+    Detector::load_with_spec(test_env(), &path, Ep::Cpu, None, FILM_SPEC).unwrap()
+}
+
+/// An inverted colour negative with dust on it, from make_engine_fixtures.py.
+fn film_scan() -> ImageBuf {
+    let samples = std::fs::read(fixtures().join("film-parity-input.bin")).unwrap();
+    ImageBuf::new(530, 300, 3, PixelData::U8(samples), None, None).unwrap()
+}
+
+fn go_on(_done: usize, _total: usize) -> ControlFlow<()> {
+    ControlFlow::Continue(())
+}
+
+/// The whole path of a film detector against the Python reference: three
+/// channels, the input mapping, a model with its own sigmoid.
+#[test]
+fn film_detection_matches_the_python_reference() {
+    let map = film_detector()
+        .detect(&film_scan(), Dust::Light, &mut go_on)
+        .unwrap();
+    let expected = std::fs::read(fixtures().join("film-parity-expected.bin")).unwrap();
+    assert_eq!(map.len(), expected.len());
+    let max_diff = map.iter().zip(&expected).map(|(a, b)| a.abs_diff(*b)).max();
+    assert!(
+        max_diff <= Some(1),
+        "off by {max_diff:?} of 255 from the Python reference"
+    );
+    assert!(map.iter().filter(|&&q| q > 128).count() > 500);
+}
+
+/// The same dust on a slide is dark. Told the wrong way round, the model finds
+/// none of it, which is why the caller has to say.
+#[test]
+fn dust_is_found_only_when_it_stands_out_as_stated() {
+    let scan = film_scan();
+    let PixelData::U8(samples) = &scan.data else {
+        unreachable!()
+    };
+    let dark = samples.iter().map(|&v| 255 - v).collect();
+    let slide = ImageBuf::new(530, 300, 3, PixelData::U8(dark), None, None).unwrap();
+
+    let mut det = film_detector();
+    let light = det.detect(&scan, Dust::Light, &mut go_on).unwrap();
+    let dark = det.detect(&slide, Dust::Dark, &mut go_on).unwrap();
+    assert!(light.iter().zip(&dark).all(|(a, b)| a.abs_diff(*b) <= 1));
+
+    let wrong = det.detect(&scan, Dust::Dark, &mut go_on).unwrap();
+    assert!(light
+        .iter()
+        .zip(&wrong)
+        .all(|(&a, &b)| a <= 128 || b <= 128));
+}
+
+/// Film transmission is per colour, so a grey model cannot take it.
+#[test]
+fn a_film_spec_needs_a_colour_model() {
+    let path = fixtures().join("tiny-detector.onnx");
+    let loaded = Detector::load_with_spec(test_env(), &path, Ep::Cpu, None, FILM_SPEC);
+    assert!(matches!(loaded, Err(fd_infer::InferError::Channels(1))));
 }

@@ -11,10 +11,11 @@ import numpy as np
 import onnx
 import torch
 
-from unduster_training.detectors import OnnxDetector
+from unduster_training.detectors import FilmDustDetector, OnnxDetector, quantize
 
 OUT = Path(__file__).resolve().parents[2] / "engine" / "fixtures"
 WIDTH, HEIGHT = 600, 540  # both > 512: forces 2x2 tile grid with overlaps
+FILM_WIDTH, FILM_HEIGHT = 530, 300  # two tiles across, padded below
 
 
 class TinyDetector(torch.nn.Module):
@@ -133,6 +134,59 @@ def make_cpu_only_fixture(path: Path) -> None:
     onnx.save(model, str(path))
 
 
+def make_film_detector(path: Path) -> None:
+    """A stand-in with film-dust's contract: film transmission in, probability out.
+
+    It answers where the middle of a 9x9 window is darker than the rest, and
+    weighs the channels differently so that swapped ones show.
+    """
+    window = np.full((9, 9), 1 / 81, np.float32)
+    window[3:6, 3:6] -= 1 / 9
+    weights = 150 * np.array([0.5, 0.3, 0.2], np.float32)[None, :, None, None] * window
+    dims = ["n", 3, "h", "w"]
+    h = onnx.helper
+    graph = h.make_graph(
+        [
+            h.make_node("Conv", ["rgb", "weights", "bias"], ["darker"], pads=[4, 4, 4, 4]),
+            h.make_node("Sigmoid", ["darker"], ["confidence"]),
+        ],
+        "film_detector",
+        [h.make_tensor_value_info("rgb", onnx.TensorProto.FLOAT, dims)],
+        [h.make_tensor_value_info("confidence", onnx.TensorProto.FLOAT, ["n", 1, "h", "w"])],
+        initializer=[
+            onnx.numpy_helper.from_array(weights, "weights"),
+            onnx.numpy_helper.from_array(np.array([-4.8], np.float32), "bias"),
+        ],
+    )
+    model = h.make_model(graph, ir_version=10, opset_imports=[h.make_opsetid("", 17)])
+    onnx.checker.check_model(model)
+    onnx.save(model, str(path))
+
+
+def make_film_parity() -> None:
+    """A piece of an inverted colour negative: grain, bright dust, and patches
+    the detector takes for dust although they hardly stand out of the grain."""
+    rng = np.random.default_rng(5)
+    h, w = FILM_HEIGHT, FILM_WIDTH
+    img = np.array([130.0, 115.0, 100.0]) + np.linspace(-15, 15, w)[None, :, None]
+    grain = rng.normal(0, 5, (h, w, 1)) + rng.normal(0, 1, (h, w, 3))
+    lift = np.zeros((h, w, 1))
+    for y in range(40, h - 20, 60):
+        for i, x in enumerate(range(30, w - 20, 45)):
+            if i % 2:
+                lift[y : y + 5, x : x + 5] = 80
+            else:
+                lift[y : y + 5, x : x + 5] = 13
+                grain[y : y + 5, x : x + 5] = 0
+    for t in range(60):  # a diagonal hair, one pixel wide
+        lift[215 + t // 2, 300 + t] = 90
+    img = np.clip(np.round(img + grain + lift), 0, 255).astype(np.uint8)
+    (OUT / "film-parity-input.bin").write_bytes(img.tobytes())
+    det = FilmDustDetector(OUT / "film-detector.onnx", dust="light")
+    probs = det.probabilities(img.astype(np.float32) / 255)
+    (OUT / "film-parity-expected.bin").write_bytes(quantize(probs).tobytes())
+
+
 def make_bad_detectors(folder: Path) -> None:
     """Models fd-infer must refuse with a message: one per way to be wrong."""
     folder.mkdir(exist_ok=True)
@@ -205,6 +259,8 @@ def main() -> None:
     make_cpu_only_fixture(OUT / "cpu-only-detector.onnx")
     make_bad_detectors(OUT / "bad-detectors")
     make_parity()
+    make_film_detector(OUT / "film-detector.onnx")
+    make_film_parity()
     for f in sorted(OUT.rglob("*.*")):
         print(f"{f.name}: {f.stat().st_size} bytes")
 

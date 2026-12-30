@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 fd-io = { path = "../fd-io" }
+fd-tiles = { path = "../fd-tiles" }
 thiserror.workspace = true
 # Exact: release candidates break API between versions, and fd-infer and fd-heal
 # must agree because they share one Environment.

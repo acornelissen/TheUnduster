@@ -3,6 +3,8 @@
 - classical_detect: median-residual thresholding, the Photoshop-era floor.
 - OnnxDetector: tiled inference for our exported models or any external ONNX
   segmentation model (the published-weights baseline path).
+- FilmDustDetector: the same for film-dust, which wants linear film
+  transmission with dark dust and already returns probabilities.
 - implied_mask: recover a competitor's effective mask from before/after pairs.
 
 The tiling here (512px tiles that overlap by 64px or more and fade into each
@@ -59,6 +61,11 @@ def blend_weights(starts: list[int]) -> np.ndarray:
     return np.stack([w / sums[start : start + TILE] for start, w in zip(starts, weights)])
 
 
+def quantize(probs: np.ndarray) -> np.ndarray:
+    """Probabilities as the app stores them. Mirrors fd_tiles::quantize_prob."""
+    return np.floor(np.clip(probs, 0, 1) * 255 + 0.5).astype(np.uint8)
+
+
 class OnnxDetector:
     def __init__(self, path: str | Path, threshold: float = 0.5):
         self.sess = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
@@ -81,6 +88,9 @@ class OnnxDetector:
             img = np.repeat(img[..., None], 3, axis=2)
         return img.transpose(2, 0, 1)  # 3xHxW
 
+    def _to_probability(self, out: np.ndarray) -> np.ndarray:
+        return 1.0 / (1.0 + np.exp(-out))
+
     def probabilities(self, img: np.ndarray) -> np.ndarray:
         x = self._prep(img).astype(np.float32)
         _, h, w = x.shape
@@ -91,11 +101,36 @@ class OnnxDetector:
         for y0, wy in zip(ys, y_weights):
             for x0, wx in zip(xs, x_weights):
                 at = np.s_[y0 : y0 + TILE, x0 : x0 + TILE]
-                logits = self.sess.run(None, {self.input_name: x[(slice(None), *at)][None]})[0][0, 0]
-                if not np.isfinite(logits).all():
+                out = self.sess.run(None, {self.input_name: x[(slice(None), *at)][None]})[0][0, 0]
+                if not np.isfinite(out).all():
                     raise ValueError("the model gave a result that is not a number")
-                acc[at] += wy[:, None] * wx / (1.0 + np.exp(-logits))
+                acc[at] += wy[:, None] * wx * self._to_probability(out)
         return acc[:h, :w]
 
     def __call__(self, img: np.ndarray) -> np.ndarray:
         return self.probabilities(img) > self.threshold
+
+
+class FilmDustDetector(OnnxDetector):
+    """film-dust and models with its contract. Mirrors fd-infer's
+    InputMapping::FilmTransmission with OutputKind::Probability."""
+
+    def __init__(self, path: str | Path, dust: str, threshold: float = 0.5, floor: float = 0.03):
+        """dust: "light" on an inverted negative, "dark" on a slide or raw negative."""
+        if dust not in ("light", "dark"):
+            raise ValueError(f"dust is 'light' or 'dark', not {dust!r}")
+        super().__init__(path, threshold)
+        if self.in_ch != 3:
+            raise ValueError(f"model {path} has {self.in_ch} input channel, not 3")
+        self.dust = dust
+        self.floor = floor
+
+    def _prep(self, img: np.ndarray) -> np.ndarray:
+        v = super()._prep(img).astype(np.float64)
+        if self.dust == "light":
+            v = 1.0 - v
+        linear = np.where(v <= 0.04045, v / 12.92, ((v + 0.055) / 1.055) ** 2.4)
+        return self.floor + (1.0 - self.floor) * linear
+
+    def _to_probability(self, out: np.ndarray) -> np.ndarray:
+        return out

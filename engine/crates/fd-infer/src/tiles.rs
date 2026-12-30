@@ -50,18 +50,9 @@ pub(crate) fn blend_weights(starts: &[usize]) -> Vec<Vec<f32>> {
     weights
 }
 
-/// What the model should see for every value a sample can have.
-pub(crate) fn sample_table(img: &ImageBuf) -> Vec<f32> {
-    let max = match img.data {
-        PixelData::U8(_) => u8::MAX as u32,
-        PixelData::U16(_) => u16::MAX as u32,
-    };
-    (0..=max).map(|v| v as f32 / max as f32).collect()
-}
-
 /// Fills `tile` from the scan's own samples at column `x0`, row `y0`, adapting
-/// the channel count to the model. Past the scan's edge its last column and
-/// row repeat.
+/// the channel count to the model. `table` holds the model's input for every
+/// value a sample can have. Past the scan's edge its last column and row repeat.
 ///
 /// Reading the native samples tile by tile is what keeps memory flat: a float
 /// copy of a 168 MP RGB scan is 2 GB.
@@ -111,6 +102,7 @@ fn cut<T: Copy + Into<usize>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Dust, InputMapping};
 
     #[test]
     fn tiles_cover_the_axis_and_overlap_by_at_least_64() {
@@ -180,7 +172,7 @@ mod tests {
             for data in [PixelData::U8(bytes), PixelData::U16(words)] {
                 let img = image(w as u32, h as u32, channels as u8, data);
                 let floats = img.to_f32();
-                let table = sample_table(&img);
+                let table = InputMapping::Byte255.table(&img, Dust::Light);
                 let mut grey = Array4::zeros((1, 1, TILE, TILE));
                 let mut rgb = Array4::zeros((1, 3, TILE, TILE));
                 cut_tile(&img, &table, 5, 3, &mut grey);

@@ -13,8 +13,10 @@ use ort::session::Session;
 use ort::value::{TensorElementType, ValueType};
 
 mod session;
+mod spec;
 mod tiles;
 pub use session::{environment, session_builder, Environment};
+pub use spec::{DetectorSpec, Dust, InputMapping, OutputKind};
 
 pub const TILE: usize = 512;
 pub const OVERLAP: usize = 64;
@@ -45,6 +47,7 @@ pub struct Detector {
     session: Session,
     input_name: String,
     in_ch: usize,
+    spec: DetectorSpec,
 }
 
 /// Checks that the model is a detector this crate can run and returns its
@@ -122,6 +125,16 @@ fn coreml_provider() -> ep::CoreML {
 }
 
 impl Detector {
+    /// `load_with_spec` for a detector from this repo's training pipeline.
+    pub fn load(
+        env: &Environment,
+        path: &Path,
+        ep: Ep,
+        coreml_cache: Option<&Path>,
+    ) -> Result<Detector, InferError> {
+        Detector::load_with_spec(env, path, ep, coreml_cache, DetectorSpec::default())
+    }
+
     /// Loads the model onto `ep`, or fails: asking for CoreML never returns a
     /// detector that quietly runs on the CPU. Falling back is the caller's
     /// decision, and the error says why it is needed.
@@ -130,11 +143,12 @@ impl Detector {
     /// without it the model is compiled again on every load. The directory
     /// must belong to this exact model file, because ONNX Runtime does not
     /// notice when a cached model has changed weights.
-    pub fn load(
+    pub fn load_with_spec(
         env: &Environment,
         path: &Path,
         ep: Ep,
         coreml_cache: Option<&Path>,
+        spec: DetectorSpec,
     ) -> Result<Detector, InferError> {
         let mk_err = |reason: String| InferError::Load {
             path: path.display().to_string(),
@@ -150,6 +164,11 @@ impl Detector {
             .commit_from_file(path)
             .map_err(|e| mk_err(e.to_string()))?;
         let in_ch = check_signature(&probe)?;
+        if spec.input != InputMapping::Byte255 && in_ch != 3 {
+            // Film transmission is per colour. How to reduce it to one channel
+            // would be a guess.
+            return Err(InferError::Channels(in_ch as i64));
+        }
         let input = &probe.inputs()[0];
         let input_name = input.name().to_string();
 
@@ -198,6 +217,7 @@ impl Detector {
             session,
             input_name,
             in_ch,
+            spec,
         };
         // A model that leaves its output size open shows what it really
         // returns only when it runs.
@@ -205,7 +225,7 @@ impl Detector {
         Ok(detector)
     }
 
-    /// The model's TILE x TILE answer to one tile, row by row.
+    /// The TILE x TILE probabilities for one tile, row by row.
     fn run_tile(&mut self, tile: &Array4<f32>) -> Result<Vec<f32>, InferError> {
         let run_err = |e: ort::Error| InferError::Run(e.to_string());
         let tensor = ort::value::TensorRef::from_array_view(tile.view()).map_err(run_err)?;
@@ -226,26 +246,48 @@ impl Detector {
                 "the model gave a result that is not a number".into(),
             ));
         }
-        Ok(values.to_vec())
+        Ok(match self.spec.output {
+            OutputKind::Logits => values.iter().map(|v| 1.0 / (1.0 + (-v).exp())).collect(),
+            OutputKind::Probability => values.to_vec(),
+        })
+    }
+
+    /// The defect map of a scan: one probability per pixel, quantized by
+    /// `fd_tiles::quantize_prob`. `dust` matters only to a detector that is fed
+    /// film transmission.
+    ///
+    /// `progress` gets `(done, total)` after every tile. A 168 MP frame has
+    /// about 870 tiles and takes several seconds even on CoreML. Returning
+    /// `Break` stops there with `InferError::Cancelled`, like
+    /// `fd_heal::heal_with_progress`.
+    pub fn detect(
+        &mut self,
+        img: &ImageBuf,
+        dust: Dust,
+        progress: &mut dyn FnMut(usize, usize) -> ControlFlow<()>,
+    ) -> Result<Vec<u8>, InferError> {
+        let mut out = Vec::with_capacity(img.width as usize * img.height as usize);
+        self.stream_rows(img, dust, progress, &mut |row| {
+            out.extend(row.iter().map(|&p| fd_tiles::quantize_prob(p)))
+        })?;
+        Ok(out)
     }
 
     pub fn probabilities(&mut self, img: &ImageBuf) -> Result<Vec<f32>, InferError> {
         self.probabilities_with_progress(img, &mut |_, _| ControlFlow::Continue(()))
     }
 
-    /// `probabilities` with a progress callback `(done, total)`, called once
-    /// per completed tile. A 168 MP frame has about 870 tiles and takes several
-    /// seconds even on CoreML.
-    ///
-    /// Returning `Break` stops after the current tile with
-    /// `InferError::Cancelled`, like `fd_heal::heal_with_progress`.
+    /// `detect` before quantizing, for a detector that does not need to know how
+    /// the dust stands out.
     pub fn probabilities_with_progress(
         &mut self,
         img: &ImageBuf,
         progress: &mut dyn FnMut(usize, usize) -> ControlFlow<()>,
     ) -> Result<Vec<f32>, InferError> {
         let mut out = Vec::with_capacity(img.width as usize * img.height as usize);
-        self.stream_rows(img, progress, &mut |row| out.extend_from_slice(row))?;
+        self.stream_rows(img, Dust::Light, progress, &mut |row| {
+            out.extend_from_slice(row)
+        })?;
         Ok(out)
     }
 
@@ -254,13 +296,14 @@ impl Detector {
     fn stream_rows(
         &mut self,
         img: &ImageBuf,
+        dust: Dust,
         progress: &mut dyn FnMut(usize, usize) -> ControlFlow<()>,
         emit: &mut dyn FnMut(&[f32]),
     ) -> Result<(), InferError> {
         let (w, h) = (img.width as usize, img.height as usize);
         let (xs, ys) = (tiles::tile_starts(w), tiles::tile_starts(h));
         let (x_weights, y_weights) = (tiles::blend_weights(&xs), tiles::blend_weights(&ys));
-        let table = tiles::sample_table(img);
+        let table = self.spec.input.table(img, dust);
         let mut tile = Array4::<f32>::zeros((1, self.in_ch, TILE, TILE));
         let total = xs.len() * ys.len();
         let mut done = 0usize;
@@ -270,14 +313,14 @@ impl Detector {
         for (i, &y0) in ys.iter().enumerate() {
             for (&x0, x_weight) in xs.iter().zip(&x_weights) {
                 tiles::cut_tile(img, &table, x0, y0, &mut tile);
-                let logits = self.run_tile(&tile)?;
-                for ((row, logits), wy) in band
+                let probs = self.run_tile(&tile)?;
+                for ((row, probs), wy) in band
                     .chunks_exact_mut(w)
-                    .zip(logits.chunks_exact(TILE))
+                    .zip(probs.chunks_exact(TILE))
                     .zip(&y_weights[i])
                 {
-                    for ((sum, &l), wx) in row[x0..].iter_mut().zip(logits).zip(x_weight) {
-                        *sum += wy * wx / (1.0 + (-l).exp());
+                    for ((sum, p), wx) in row[x0..].iter_mut().zip(probs).zip(x_weight) {
+                        *sum += wy * wx * p;
                     }
                 }
                 done += 1;
@@ -351,18 +394,17 @@ mod tests {
             let (w, h) = (w as usize, h as usize);
             let (xs, ys) = (tiles::tile_starts(w), tiles::tile_starts(h));
             let (wx, wy) = (tiles::blend_weights(&xs), tiles::blend_weights(&ys));
-            let table = tiles::sample_table(&img);
+            let table = InputMapping::Byte255.table(&img, Dust::Light);
             let mut tile = Array4::zeros((1, 1, TILE, TILE));
             let mut whole = vec![0f32; w * h];
             for (j, &y0) in ys.iter().enumerate() {
                 for (i, &x0) in xs.iter().enumerate() {
                     tiles::cut_tile(&img, &table, x0, y0, &mut tile);
-                    let logits = det.run_tile(&tile).unwrap();
+                    let probs = det.run_tile(&tile).unwrap();
                     for y in y0..(y0 + TILE).min(h) {
                         for x in x0..(x0 + TILE).min(w) {
                             let (ty, tx) = (y - y0, x - x0);
-                            let l = logits[ty * TILE + tx];
-                            whole[y * w + x] += wy[j][ty] * wx[i][tx] / (1.0 + (-l).exp());
+                            whole[y * w + x] += wy[j][ty] * wx[i][tx] * probs[ty * TILE + tx];
                         }
                     }
                 }

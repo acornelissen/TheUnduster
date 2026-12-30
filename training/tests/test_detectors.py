@@ -7,10 +7,12 @@ import torch
 from unduster_training.detectors import (
     OVERLAP,
     TILE,
+    FilmDustDetector,
     OnnxDetector,
     blend_weights,
     classical_detect,
     implied_mask,
+    quantize,
     tile_starts,
 )
 from unduster_training.export import export_onnx
@@ -18,6 +20,8 @@ from unduster_training.model import UNet
 from unduster_training.train import save_checkpoint
 
 from conftest import make_blank_scan
+
+FIXTURES = Path(__file__).resolve().parents[2] / "engine" / "fixtures"
 
 
 def test_classical_finds_painted_defects():
@@ -93,10 +97,25 @@ def test_tiles_cover_the_axis_and_fade_into_each_other(n):
 
 
 def test_output_that_is_not_a_number_is_an_error():
-    fixtures = Path(__file__).resolve().parents[2] / "engine" / "fixtures" / "bad-detectors"
-    det = OnnxDetector(fixtures / "nan-in-shadows.onnx")
+    det = OnnxDetector(FIXTURES / "bad-detectors" / "nan-in-shadows.onnx")
     img = np.full((600, 540), 0.8, np.float32)
     det(img)
     img[-1, -1] = 0
     with pytest.raises(ValueError, match="not a number"):
         det(img)
+
+
+def test_film_dust_detector_matches_the_committed_fixture():
+    """Rust is tested against this file, so it must be what this code gives."""
+    samples = np.fromfile(FIXTURES / "film-parity-input.bin", np.uint8).reshape(300, 530, 3)
+    expected = np.fromfile(FIXTURES / "film-parity-expected.bin", np.uint8).reshape(300, 530)
+    det = FilmDustDetector(FIXTURES / "film-detector.onnx", dust="light")
+    got = quantize(det.probabilities(samples.astype(np.float32) / 255))
+    assert np.abs(got.astype(int) - expected).max() <= 1
+
+
+def test_film_dust_detector_refuses_what_it_cannot_run():
+    with pytest.raises(ValueError, match="'light' or 'dark'"):
+        FilmDustDetector(FIXTURES / "film-detector.onnx", dust="bright")
+    with pytest.raises(ValueError, match="not 3"):
+        FilmDustDetector(FIXTURES / "tiny-detector.onnx", dust="light")
