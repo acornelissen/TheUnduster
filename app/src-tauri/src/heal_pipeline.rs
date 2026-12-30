@@ -94,10 +94,10 @@ pub(crate) struct HealInputs {
 }
 
 /// Shown for a frame that needs the detector when there is none.
-const NO_DETECTOR: &str = "No dust detector is installed. Paint over the marks to heal them.";
+const NO_DETECTOR: &str = "No dust detector is installed. Paint over the marks to clean them.";
 
 /// Shown for a frame that needs the detector before the film type is known.
-const NO_FILM: &str = "Choose the film type first, or paint over the marks to heal them.";
+const NO_FILM: &str = "Choose the film type first, or paint over the marks to clean them.";
 
 /// Cheap handles to both models.
 #[derive(Clone)]

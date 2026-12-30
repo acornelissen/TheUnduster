@@ -1,12 +1,14 @@
 <script lang="ts">
   import { MODEL_USE, megabytes, type ModelAsset, type ModelReport } from "./model";
   import ModelDownload from "./ModelDownload.svelte";
+  import SidePanel from "./SidePanel.svelte";
 
   let {
     report,
     cancelling,
     id,
     open,
+    onClose,
     onDownload,
     onCancel,
   }: {
@@ -15,6 +17,7 @@
     cancelling: Record<string, boolean>;
     id: string;
     open: boolean;
+    onClose: () => void;
     onDownload: (asset: ModelAsset) => void;
     onCancel: (asset: ModelAsset) => void;
   } = $props();
@@ -28,9 +31,10 @@
   };
 </script>
 
-<!-- svelte-ignore a11y_no_noninteractive_tabindex -- scrollable, and there
-     from the start for aria-controls; see QueuePanel. -->
-<div class="side-panel models-panel" {id} role="region" aria-label="Models" tabindex="0" hidden={!open}>
+<!-- svelte-ignore a11y_no_noninteractive_tabindex -- scrollable; see
+     QueuePanel. -->
+<SidePanel {id} title="Models" {open} {onClose}>
+<div class="models-panel" role="region" aria-label="Models" tabindex="0">
   <p class="intro">
     Two models do the work. They run on this computer, and your scans stay on it.
   </p>
@@ -39,7 +43,7 @@
       {#each report.assets as asset (asset.id)}
         <li>
           <div class="row">
-            <h2>{asset.name}</h2>
+            <h3>{asset.name}</h3>
             <span class={["badge state", { ready: asset.state === "ready" }]}
               >{STATES[asset.state]}</span
             >
@@ -72,6 +76,7 @@
     <p class="fine">Checking the models.</p>
   {/if}
 </div>
+</SidePanel>
 
 <style>
   .models-panel {
@@ -107,12 +112,12 @@
     justify-content: space-between;
     gap: var(--space-2);
   }
-  h2 {
+  h3 {
     margin: 0;
     font-size: var(--text-lg);
     font-weight: 600;
   }
-  h2::first-letter {
+  h3::first-letter {
     text-transform: uppercase;
   }
   .state {

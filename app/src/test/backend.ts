@@ -40,7 +40,7 @@ export function frame(index: number, extra: object = {}) {
 }
 
 const MODELS = [
-  { id: "lama", name: "healing model", size: 208_044_816, licence: "Apache-2.0" },
+  { id: "lama", name: "cleaning model", size: 208_044_816, licence: "Apache-2.0" },
   { id: "film-dust", name: "dust detector", size: 12_251_351, licence: "MIT" },
 ];
 

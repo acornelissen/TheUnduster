@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  countQueuedJobs,
   isExportRunning,
   jobByFrame,
   jobKey,
@@ -58,26 +57,6 @@ describe("runningKindAt", () => {
 
   it("returns null for an index with no job", () => {
     expect(runningKindAt(some, 5)).toBeNull();
-  });
-});
-
-describe("countQueuedJobs", () => {
-  it("counts jobs of every non-prefetch kind and state", () => {
-    const some = states([0, "running", "detect"], [1, "queued", "heal"], [1, "queued", "export"]);
-    expect(countQueuedJobs(some)).toBe(3);
-  });
-
-  it("excludes prefetch jobs", () => {
-    const some = states(
-      [0, "running", "detect"],
-      [1, "queued", "prefetch"],
-      [2, "running", "prefetch"],
-    );
-    expect(countQueuedJobs(some)).toBe(1);
-  });
-
-  it("is zero for an empty map", () => {
-    expect(countQueuedJobs({})).toBe(0);
   });
 });
 

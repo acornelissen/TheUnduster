@@ -20,7 +20,7 @@
 <section class="offer" aria-label="Dust detector needed">
   <p>
     Finding dust takes the dust detector, which is not ready on this computer. Without it you can
-    still paint over marks and heal them.
+    still paint over marks and clean them.
   </p>
   <ModelDownload {asset} {cancelling} {onDownload} {onCancel} />
   <button class="btn" onclick={onDismiss}>
@@ -31,16 +31,15 @@
 <style>
   .offer {
     display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-2) var(--space-3);
-    padding: var(--space-2) var(--space-3);
-    background: var(--bg-1);
-    border-top: 1px solid var(--accent);
+    flex-direction: column;
+    align-items: start;
+    gap: var(--space-2);
+    padding: var(--space-3);
+    border-radius: var(--radius-2);
+    background: var(--bg-2);
     font-size: var(--text-sm);
   }
   p {
-    flex: 1 1 320px;
     margin: 0;
   }
 </style>

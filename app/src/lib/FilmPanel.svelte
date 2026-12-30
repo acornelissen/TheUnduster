@@ -5,6 +5,7 @@
     current,
     ofRoll,
     locked,
+    primary,
     onChoose,
     onDismiss,
   }: {
@@ -13,6 +14,8 @@
     ofRoll: boolean;
     /** Work that depends on the type is running: the answer has to wait. */
     locked: boolean;
+    /** Nothing else on screen is the next thing to do. */
+    primary: boolean;
     /** `onlyFrame`: for the frame on screen, not for the roll. */
     onChoose: (film: Film, onlyFrame: boolean) => void;
     onDismiss: () => void;
@@ -28,7 +31,7 @@
   }
 </script>
 
-<!-- In the layout, not over it: looking at the scan is how to tell, and
+<!-- Beside the picture, not over it: looking at the scan is how to tell, and
      painting goes on without an answer. -->
 <form
   bind:this={form}
@@ -44,7 +47,7 @@
     <legend>
       {current === null
         ? `What kind of film is this${ofRoll ? " roll" : ""}?`
-        : "Film type. Changing it looks for dust again; your brush strokes and approvals stay."}
+        : "Film type. Changing it looks for dust again; what you painted stays."}
     </legend>
     {#each Object.entries(FILMS) as [film, { name, dust }] (film)}
       <label>
@@ -59,10 +62,10 @@
   </fieldset>
   <div class="actions">
     {#if current === null}
-      <button class="btn btn-primary" disabled={locked}>Look for dust</button>
+      <button class={["btn", { "btn-primary": primary }]} disabled={locked}>Look for dust</button>
       <button class="btn" type="button" onclick={onDismiss}>Not now</button>
     {:else}
-      <button class="btn btn-primary" disabled={locked}>
+      <button class={["btn", { "btn-primary": primary }]} disabled={locked}>
         {ofRoll ? "Use for the roll" : "Look again"}
       </button>
       {#if ofRoll}
@@ -78,18 +81,13 @@
 <style>
   .film {
     display: flex;
-    flex-wrap: wrap;
-    align-items: end;
+    flex-direction: column;
     gap: var(--space-3);
-    padding: var(--space-3);
-    background: var(--bg-1);
-    border-top: 1px solid var(--accent);
     font-size: var(--text-sm);
   }
   fieldset {
-    flex: 1 1 480px;
     display: flex;
-    flex-wrap: wrap;
+    flex-direction: column;
     gap: var(--space-2);
     margin: 0;
     padding: 0;
@@ -101,8 +99,6 @@
     font-size: var(--text-base);
   }
   label {
-    flex: 1 1 240px;
-    max-width: 400px;
     display: flex;
     align-items: center;
     gap: var(--space-2);
@@ -153,9 +149,7 @@
   }
   .actions {
     display: flex;
+    flex-wrap: wrap;
     gap: var(--space-2);
-  }
-  .actions .btn {
-    white-space: nowrap;
   }
 </style>

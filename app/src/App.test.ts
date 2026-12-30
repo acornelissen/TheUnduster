@@ -2,7 +2,7 @@
 import { fireEvent, render, screen } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App.svelte";
-import { openRoll, settled } from "./test/app";
+import { framePanel, mainButton, openInstead, openRoll, press, settled } from "./test/app";
 import { GENERATION, image, startBackend, type FakeBackend } from "./test/backend";
 
 vi.mock("./lib/renderer");
@@ -16,10 +16,10 @@ beforeEach(() => {
 describe("opening a roll", () => {
   it("shows its frames and the first one's image", async () => {
     await openRoll();
-    expect(screen.getAllByRole("option").map((o) => o.textContent?.trim())).toEqual([
-      "raw0.tif",
-      "raw1.tif",
-      "raw2.tif",
+    expect(screen.getAllByRole("option").map((o) => o.getAttribute("aria-label"))).toEqual([
+      "raw0.tif, Looking for dust",
+      "raw1.tif, Looking for dust",
+      "raw2.tif, Looking for dust",
     ]);
     expect(backend.callsTo("activate_frame")).toEqual([{ index: 0, generation: 7 }]);
     expect(backend.callsTo("scan_roll")).toHaveLength(1);
@@ -48,10 +48,10 @@ describe("several jobs on one frame", () => {
     await backend.emit("job-started", job("heal"));
     await backend.emit("job-done", job("heal"));
     await backend.emit("job-started", job("export"));
-    expect(label(0)).toContain("export running");
+    expect(label(0)).toContain("Exporting");
     await backend.emit("job-error", { ...job("export"), message: "disk full" });
     expect((await screen.findByRole("alert")).textContent).toContain("raw0.tif: disk full");
-    expect(label(0)).not.toContain("export");
+    expect(label(0)).not.toContain("Export");
   });
 
   it("keeps showing a running heal while a prefetch waits", async () => {
@@ -59,8 +59,8 @@ describe("several jobs on one frame", () => {
     await backend.emit("job-queued", job("heal"));
     await backend.emit("job-started", job("heal"));
     await backend.emit("job-queued", job("prefetch"));
-    expect(label(0)).toContain("heal running");
-    expect(screen.getByRole("button", { name: "Healing..." })).toBeTruthy();
+    expect(label(0)).toContain("Cleaning");
+    expect(mainButton().textContent).toBe("Cleaning");
   });
 
   it("reports an error for a job it never saw queued", async () => {
@@ -85,7 +85,7 @@ describe("several jobs on one frame", () => {
       generation: GENERATION - 1,
       message: "disk full",
     });
-    expect(label(0)).not.toContain("heal");
+    expect(label(0)).not.toContain("lean");
     expect(screen.queryByRole("alert")).toBeNull();
   });
 });
@@ -121,14 +121,12 @@ describe("brush strokes", () => {
 });
 
 describe("frames and folders that do not open", () => {
-  const approve = () => screen.getByRole<HTMLButtonElement>("button", { name: "Approve" });
-
   it("says so when a folder has no scans in it", async () => {
     backend.on("open_roll", ({ dir }) => ({ dir, frames: [], generation: GENERATION, notice: null }));
     render(App);
     await fireEvent.click(screen.getAllByRole("button", { name: "Open roll" })[0]);
     expect(await screen.findByText(/no TIFF, PNG or JPEG scans/i)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "This frame" })).toBeNull();
   });
 
   it("shows the reason instead of the frame before it, and tries again", async () => {
@@ -138,7 +136,7 @@ describe("frames and folders that do not open", () => {
     await fireEvent.click(screen.getAllByRole("option")[1]);
     expect((await screen.findByRole("alert")).textContent).toContain("truncated file");
     expect(screen.queryByRole("application")).toBeNull();
-    expect(approve().disabled).toBe(true);
+    expect(screen.queryByRole("region", { name: "This frame" })).toBeNull();
     await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await settled();
     expect(backend.callsTo("activate_frame").slice(opened)).toEqual([
@@ -156,6 +154,7 @@ describe("frames and folders that do not open", () => {
   });
 
   it("shows the frame stepped to last, whichever opens first", async () => {
+    backend.on("components", () => ({ total: 0, marks: [] }));
     await openRoll();
     const open: Record<number, () => void> = {};
     backend.on("activate_frame", ({ index }) =>
@@ -167,12 +166,12 @@ describe("frames and folders that do not open", () => {
     await fireEvent.keyDown(document.body, { key: "." });
     open[2]();
     await settled();
-    expect(approve().disabled).toBe(false);
+    expect(framePanel().textContent).toContain("Frame 3 of 3");
     open[1]();
     await settled();
-    expect(approve().disabled).toBe(false);
-    await fireEvent.keyDown(document.body, { key: "h" });
-    await fireEvent.keyDown(document.body, { key: "a" });
+    expect(framePanel().textContent).toContain("Frame 3 of 3");
+    await press("a");
+    await press("h");
     await settled();
     expect(backend.callsTo("components").at(-1)!.id).toBe(102);
     expect(backend.callsTo("enqueue_job").at(-1)).toMatchObject({ kind: "heal", index: 2 });
@@ -185,7 +184,7 @@ describe("frames and folders that do not open", () => {
     await fireEvent.click(screen.getAllByRole("button", { name: "Open scan" })[0]);
     await screen.findByRole("application");
     backend.on("plugin:dialog|open", () => "/scans/roll");
-    await fireEvent.click(screen.getByRole("button", { name: "Open roll" }));
+    await openInstead("Open roll");
     await screen.findAllByRole("option");
     await settled();
     expect(backend.callsTo("close_image")).toEqual([{ id: 100 }]);
@@ -195,7 +194,7 @@ describe("frames and folders that do not open", () => {
     await openRoll();
     backend.on("open_image", () => Promise.reject("one.tif: not a TIFF"));
     backend.on("plugin:dialog|open", () => "/scans/one.tif");
-    await fireEvent.click(screen.getByRole("button", { name: "Open scan" }));
+    await openInstead("Open scan");
     await screen.findByRole("alert");
     expect(screen.getAllByRole("option")).toHaveLength(3);
     expect(screen.getByRole("application")).toBeTruthy();
@@ -219,8 +218,8 @@ describe("frames a scan cannot check", () => {
     await done();
     const alerts = screen.getAllByRole("alert");
     expect(alerts).toHaveLength(1);
-    expect(alerts[0].textContent).toContain("3 frames could not be checked");
-    expect(screen.getByRole("option", { name: /raw1.*failed: raw1.tif: not a TIFF file/ })).toBeTruthy();
+    expect(alerts[0].textContent).toContain("3 frames could not be searched");
+    expect(screen.getByRole("option", { name: /raw1.*Not readable, raw1.tif: not a TIFF file/ })).toBeTruthy();
     const log = document.getElementById("activity-log-panel")!;
     expect(log.textContent).toContain("raw2.tif: not a TIFF file");
   });

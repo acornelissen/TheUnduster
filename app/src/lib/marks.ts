@@ -29,32 +29,32 @@ export function minAreaLabel(minArea: number): string {
   return minArea > 1 ? `${minArea} px` : "any size";
 }
 
-function countMarks(count: number): string {
-  return count === 1 ? "1 mark" : `${count.toLocaleString("en")} marks`;
+export function countMarks(count: number): string {
+  return count === 1 ? "1 mark" : `${formatCount(count)} marks`;
 }
 
-/** What the status bar says about a selected area. `others` are marks outside
- * it that delete takes along. */
+/** What the panel says about a selected area. `others` are marks outside it
+ * that are kept along with it. */
 export function describeRegion(inside: number, others: number): string {
-  if (inside === 0) return "no marks in the selected area";
+  if (inside === 0) return "No marks in the selected area";
   const them = inside === 1 ? "it" : "them";
-  const more = others > 0 ? ` and ${countMarks(others)} next to ${them}` : "";
-  return `${countMarks(inside)} in the selected area (delete removes ${them}${more})`;
+  const more = others > 0 ? `, and ${countMarks(others)} next to ${them}` : "";
+  return `${countMarks(inside)} in the selected area${more}`;
 }
 
-/** What the status bar says about the selected mark. The size and confidence
+/** What the panel says about the selected mark. The size and confidence
  * of a mark the roll scan stored are only known once the frame's detection is
- * loaded. `others` are marks that delete takes along. */
+ * loaded. `others` are marks that are kept along with it. */
 export function describeMark(
   position: number,
   listed: number,
   mark: Partial<Mark>,
   others: number,
 ): string {
-  const parts = [`mark ${position + 1} of ${listed.toLocaleString("en")}`];
+  const parts = [`Mark ${position + 1} of ${listed.toLocaleString("en")}`];
   if (mark.area !== undefined && mark.confidence !== undefined) {
     parts.push(`${mark.area.toLocaleString("en")} px`, `${Math.round(mark.confidence * 100)}% sure`);
   }
-  if (others > 0) parts.push(`delete also removes ${countMarks(others)} next to it`);
+  if (others > 0) parts.push(`with ${countMarks(others)} next to it`);
   return parts.join(", ");
 }

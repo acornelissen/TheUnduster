@@ -3,7 +3,7 @@ import { fireEvent, screen, waitFor } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mark, Outline } from "./lib/ipc";
 import { drawnRings } from "./lib/__mocks__/renderer";
-import { drag, drawn, openRoll, press, settled } from "./test/app";
+import { drag, drawn, framePanel, openRoll, press, settled } from "./test/app";
 import { frame, GENERATION, startBackend, type FakeBackend } from "./test/backend";
 
 vi.mock("./lib/renderer");
@@ -27,10 +27,10 @@ async function openDetectedRoll() {
   await settled();
 }
 
-const status = () => document.querySelector(".zone-left")!.textContent;
+const status = () => framePanel().textContent;
 
 describe("the smallest mark", () => {
-  const slider = () => screen.getByRole<HTMLInputElement>("slider", { name: /Smallest mark/ });
+  const slider = () => screen.getByRole<HTMLInputElement>("slider", { name: /smaller than/ });
 
   it("is sent for the frame, applied to its marks, and named", async () => {
     await openDetectedRoll();
@@ -45,7 +45,7 @@ describe("the smallest mark", () => {
       generation: GENERATION,
     });
     expect(backend.callsTo("components").at(-1)).toMatchObject({ threshold: 0.5, minArea: 8 });
-    expect(status()).toContain("8 px and up");
+    expect(status()).toContain("smaller than 8 px");
   });
 
   it("belongs to the frame", async () => {
@@ -67,27 +67,27 @@ describe("going through the marks", () => {
       scanned ? { total: 3, marks: MARKS } : Promise.reject("no detection"),
     );
     await openDetectedRoll();
-    expect(status()).not.toContain("defects");
+    expect(status()).not.toContain("marks to clean");
     scanned = true;
     await backend.emit("tiles-revised", { id: 100, revs: { healed: 0, probs: 1 } });
     await settled();
-    expect(status()).toContain("3 defects at");
+    expect(status()).toContain("3 marks to clean");
     await press("z");
-    expect(status()).toContain("mark 1 of 3, 1,600 px, 90% sure");
+    expect(status()).toContain("Mark 1 of 3, 1,600 px, 90% sure");
   });
 
   it("says there are more than it lists", async () => {
     backend.on("components", () => ({ total: 168_000, marks: MARKS }));
     await openDetectedRoll();
-    expect(status()).toContain("2,000+ defects at 0.50");
+    expect(status()).toContain("2,000+ marks to clean");
   });
 
   it("starts at the most prominent one and describes it", async () => {
     await openDetectedRoll();
     await press("z");
-    expect(status()).toContain("mark 1 of 3, 1,600 px, 90% sure");
+    expect(status()).toContain("Mark 1 of 3, 1,600 px, 90% sure");
     await press("Z", { shiftKey: true });
-    expect(status()).toContain("mark 3 of 3, 16 px");
+    expect(status()).toContain("Mark 3 of 3, 16 px");
   });
 
   it("ignores marks that arrive for a frame it has left", async () => {
@@ -101,9 +101,9 @@ describe("going through the marks", () => {
     await settled();
     answer({ total: 3, marks: MARKS });
     await settled();
-    expect(status()).toContain("1 defect at");
+    expect(status()).toContain("1 mark to clean");
     await press("z");
-    expect(status()).toContain("mark 1 of 1, 25 px");
+    expect(status()).toContain("Mark 1 of 1, 25 px");
   });
 });
 
@@ -114,15 +114,15 @@ describe("removing marks", () => {
     [900, 700],
   ];
   const sentStrokes = () => backend.callsTo("set_frame_strokes").at(-1)!.strokes;
-  const removeButton = () => screen.queryByRole("button", { name: /^Remove/ });
+  const removeButton = () => screen.queryByRole("button", { name: /^Keep (this|these)/ });
 
   it("removes every mark in the area dragged over, and one undo brings them back", async () => {
     await openDetectedRoll();
     await drag(...overTheFirstTwo, { shiftKey: true });
     expect(status()).toContain("2 marks in the selected area");
-    expect(removeButton()!.textContent).toBe("Remove 2 marks");
+    expect(removeButton()!.textContent!.trim()).toBe("Keep these 2 marks");
     await press("Delete");
-    expect(status()).toContain("1 defect at");
+    expect(status()).toContain("1 mark to clean");
     expect(sentStrokes()).toEqual([
       {
         erase: true,
@@ -137,7 +137,7 @@ describe("removing marks", () => {
       },
     ]);
     await press("z", { metaKey: true });
-    expect(status()).toContain("3 defects at");
+    expect(status()).toContain("3 marks to clean");
     expect(sentStrokes()).toEqual([]);
   });
 
@@ -147,9 +147,9 @@ describe("removing marks", () => {
     await press("Enter");
     expect(status()).toContain("3 marks in the selected area");
     await press("Backspace");
-    expect(status()).toContain("0 defects at");
+    expect(status()).toContain("No marks to clean");
     await press("Escape");
-    expect(screen.getByRole("button", { name: "Area" }).getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByRole("button", { name: "Keep marks in an area" }).getAttribute("aria-pressed")).toBe("false");
   });
 
   it("includes the marks the list has no room for", async () => {
@@ -169,8 +169,8 @@ describe("removing marks", () => {
     await openDetectedRoll();
     await press("z");
     await fireEvent.click(removeButton()!);
-    expect(status()).toContain("2 defects at");
-    expect(status()).toContain("mark 1 of 2, 400 px");
+    expect(status()).toContain("2 marks to clean");
+    expect(status()).toContain("Mark 1 of 2, 400 px");
     expect(document.activeElement).toBe(screen.getByRole("application"));
   });
 
@@ -183,15 +183,15 @@ describe("removing marks", () => {
     await openDetectedRoll();
     await press("z");
     await press("z");
-    expect(status()).toContain("mark 2 of 4");
-    expect(status()).toContain("delete also removes 2 marks next to it");
-    expect(removeButton()!.textContent).toBe("Remove 3 marks");
+    expect(status()).toContain("Mark 2 of 4");
+    expect(status()).toContain("with 2 marks next to it");
+    expect(removeButton()!.textContent!.trim()).toBe("Keep these 3 marks");
     await drawn();
     const [plain, amber] = drawnRings();
     expect([plain.rings.length, amber.rings.length]).toEqual([1, 3]);
     await press("Delete");
-    expect(status()).toContain("1 defect at");
-    expect(status()).toContain("mark 1 of 1");
+    expect(status()).toContain("1 mark to clean");
+    expect(status()).toContain("Mark 1 of 1");
   });
 
   it("leaves the marks beside a long slanted one alone", async () => {
@@ -201,13 +201,13 @@ describe("removing marks", () => {
     backend.on("components", () => ({ total: marks.length, marks }));
     await openDetectedRoll();
     await press("z");
-    expect(removeButton()!.textContent).toBe("Remove mark");
+    expect(removeButton()!.textContent!.trim()).toBe("Keep this mark");
     await drawn();
     const [plain, amber] = drawnRings();
     expect([plain.rings.length, amber.rings.length]).toEqual([2, 1]);
     expect(amber.rings[0].arm).toBeDefined();
     await press("Delete");
-    expect(status()).toContain("2 defects at");
+    expect(status()).toContain("2 marks to clean");
     expect(sentStrokes()).toEqual([
       { erase: true, radius: 1, boxes: true, points: [[100, 100], [3900, 2900]], radii: [7] },
     ]);
@@ -226,13 +226,13 @@ describe("removing marks", () => {
       await openDetectedRoll();
       await drag(...overTheFirstTwo, { shiftKey: true });
       await press("Delete");
-      await waitFor(() => expect(status()).toContain("900 defects at"));
+      await waitFor(() => expect(status()).toContain("900 marks to clean"));
       expect(backend.callsTo("components").at(-1)!.strokes).toEqual(sentStrokes());
       const asked = backend.callsTo("components").length;
       await press("z", { metaKey: true });
-      expect(status()).toContain("2,000+ defects at"); // at once, from before
+      expect(status()).toContain("2,000+ marks to clean"); // at once, from before
       await press("z", { metaKey: true, shiftKey: true });
-      expect(status()).toContain("900 defects at");
+      expect(status()).toContain("900 marks to clean");
       expect(backend.callsTo("components")).toHaveLength(asked);
     });
 
@@ -247,7 +247,7 @@ describe("removing marks", () => {
         film: "negative",
       }));
       await openDetectedRoll();
-      expect(status()).toContain("900 defects at");
+      expect(status()).toContain("900 marks to clean");
     });
 
     it("and goes by its own answer when the backend has none", async () => {
@@ -262,7 +262,7 @@ describe("removing marks", () => {
       const asked = backend.callsTo("components").length;
       await waitFor(() => expect(backend.callsTo("components").length).toBeGreaterThan(asked));
       await settled();
-      expect(status()).toContain("2 defects at");
+      expect(status()).toContain("2 marks to clean");
     });
 
     it("and drops a mark that several strokes cover together", async () => {
@@ -271,8 +271,8 @@ describe("removing marks", () => {
       await press("e");
       await drag([10, 10], [20, 10]);
       await drag([10, 20], [20, 20]);
-      expect(status()).toContain("3 defects at");
-      await waitFor(() => expect(status()).toContain("1 defect at"));
+      expect(status()).toContain("3 marks to clean");
+      await waitFor(() => expect(status()).toContain("1 mark to clean"));
     });
 
     it("and does not mix a new detection with the one before", async () => {
@@ -284,12 +284,12 @@ describe("removing marks", () => {
       backend.on("components", () => new Promise((resolve) => (answer = resolve)));
       await backend.emit("job-queued", { kind: "detect", index: 0, generation: 7 });
       await backend.emit("job-done", { kind: "detect", index: 0, generation: 7 });
-      expect(status()).toContain("2 defects at"); // until the answer is here
+      expect(status()).toContain("2 marks to clean"); // until the answer is here
       answer({ total: 7, marks: [mark(200, 300, 4)] });
       await settled();
-      expect(status()).toContain("7 defects at");
+      expect(status()).toContain("7 marks to clean");
       await press("z", { metaKey: true });
-      expect(status()).toContain("7 defects at"); // not the 3 of before
+      expect(status()).toContain("7 marks to clean"); // not the 3 of before
     });
 
     it("and keeps the selected mark selected", async () => {
@@ -298,11 +298,11 @@ describe("removing marks", () => {
       await press("z");
       await press("Delete");
       await press("z");
-      expect(status()).toContain("mark 2 of 2");
+      expect(status()).toContain("Mark 2 of 2");
       const asked = backend.callsTo("components").length;
       await waitFor(() => expect(backend.callsTo("components").length).toBeGreaterThan(asked));
       await settled();
-      expect(status()).toContain("mark 2 of 2");
+      expect(status()).toContain("Mark 2 of 2");
     });
   });
 
@@ -310,10 +310,10 @@ describe("removing marks", () => {
     await openDetectedRoll();
     await press("z");
     await press("Delete");
-    await fireEvent.input(screen.getByRole("slider", { name: /Sensitivity/ }), {
-      target: { value: "0.6" },
+    await fireEvent.input(screen.getByRole("slider", { name: "How much to clean" }), {
+      target: { value: "0.4" },
     });
-    await waitFor(() => expect(status()).toContain("2 defects at 0.60"));
+    await waitFor(() => expect(status()).toContain("2 marks to clean"));
     await press("0"); // z had zoomed in on the first one
     await drawn();
     expect(drawnRings().flatMap((pass) => pass.rings)).toHaveLength(2);
@@ -330,9 +330,9 @@ describe("removing marks", () => {
     }));
     await openRoll();
     await press("z");
-    expect(status()).toContain("mark 1 of 3");
+    expect(status()).toContain("Mark 1 of 3");
     await press("Delete");
-    expect(status()).toContain("mark 1 of 2");
+    expect(status()).toContain("Mark 1 of 2");
     expect(sentStrokes()).toHaveLength(1);
   });
 });

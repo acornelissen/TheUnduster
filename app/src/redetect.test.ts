@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, screen } from "@testing-library/svelte";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { openRoll, press, settled } from "./test/app";
+import { framePanel, mainButton, openRoll, press, settled } from "./test/app";
 import { frame, GENERATION, startBackend, type FakeBackend } from "./test/backend";
 
 vi.mock("./lib/renderer");
@@ -20,7 +20,7 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-const status = () => document.querySelector(".zone-left")!.textContent;
+const status = () => framePanel().textContent;
 const label = (index: number) => screen.getAllByRole("option")[index].getAttribute("aria-label");
 const revise = () =>
   backend.emit("roll-revised", {
@@ -31,26 +31,35 @@ const revise = () =>
 it("starts over with the marks of another detector", async () => {
   await openRoll();
   await settled();
-  expect(status()).toContain("9 defects at 0.50");
+  expect(status()).toContain("9 marks to clean");
   backend.on("components", () => Promise.reject("no detection"));
   await revise();
-  expect(status()).toContain("not yet detected");
-  expect(screen.getByRole<HTMLInputElement>("slider", { name: /Sensitivity/ }).value).toBe("0.3");
-  expect(label(1)).toBe("raw1.tif, scanning, approved, look again");
+  expect(status()).not.toContain("9 marks");
+  expect(label(1)).toBe("raw1.tif, Check again");
   await backend.emit("roll-progress", { index: 0, count: 4, bboxes: [], generation: GENERATION });
-  expect(status()).toContain("4 defects at 0.30");
+  expect(status()).toContain("4 marks to clean");
+  expect(screen.getByRole<HTMLInputElement>("slider", { name: "How much to clean" }).value).toBe("0.7");
 });
 
-it("takes the second look from the button and from the key", async () => {
+it("takes the second look from the button and from the key, once the frame is cleaned", async () => {
   await openRoll();
+  await settled();
   await revise();
-  await fireEvent.click(screen.getByRole("button", { name: "Approve again" }));
-  expect(screen.getByRole("button", { name: "Unapprove" })).toBeTruthy();
-  await press(".");
   await settled();
   await press("a");
+  expect(backend.callsTo("approve_frame")).toEqual([]);
+  for (const index of [0, 1]) {
+    const job = { kind: "heal", index, generation: GENERATION };
+    await backend.emit("job-started", job);
+    await backend.emit("tiles-revised", { id: 100 + index, revs: { healed: 1, probs: 2 } });
+    await backend.emit("job-done", job);
+    await settled();
+    if (index === 0) await fireEvent.click(mainButton()); // goes on to the other one
+    else await press("a");
+    await settled();
+  }
   expect(backend.callsTo("approve_frame").map((args) => args.index)).toEqual([0, 1]);
-  expect(label(1)).toBe("raw1.tif, scanning, approved");
+  expect(label(1)).toBe("raw1.tif, Checked");
 });
 
 it("says that a heal from the old marks is out of date", async () => {
@@ -60,10 +69,11 @@ it("says that a heal from the old marks is out of date", async () => {
   await backend.emit("job-started", job);
   await backend.emit("tiles-revised", { id: 100, revs: { healed: 1, probs: 1 } });
   await backend.emit("job-done", job);
-  expect(status()).not.toContain("heal stale");
+  expect(status()).not.toContain("have changed since this was cleaned");
   await backend.emit("roll-revised", {
     generation: GENERATION,
     frames: [{ index: 0, threshold: 0.5, look_again: true }],
   });
-  expect(status()).toContain("heal stale");
+  await backend.emit("roll-progress", { index: 0, count: 4, bboxes: [], generation: GENERATION });
+  expect(status()).toContain("have changed since this was cleaned");
 });

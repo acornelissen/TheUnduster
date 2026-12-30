@@ -2,6 +2,7 @@
  * ShortcutsPanel.svelte lists it, so the two cannot disagree. */
 
 export type AppAction =
+  | "main"
   | "detect"
   | "heal"
   | "filmType"
@@ -57,10 +58,17 @@ interface Shortcut {
 /** Of two rows with the same key, the first that applies counts. Rows that
  * share a text are one line in the panel. */
 export const SHORTCUTS: Shortcut[] = [
-  { section: "Viewer", keys: ["d"], action: "detect", text: "Detect" },
+  {
+    section: "Viewer",
+    keys: ["Enter"],
+    when: "pan",
+    action: "main",
+    text: "Press the orange button",
+  },
+  { section: "Viewer", keys: ["d"], action: "detect", text: "Look for dust" },
   { section: "Viewer", keys: ["f"], action: "filmType", text: "Film type" },
-  { section: "Viewer", keys: ["h"], action: "heal", text: "Heal" },
-  { section: "Viewer", keys: [" "], action: "toggleHealed", text: "Before and after healing" },
+  { section: "Viewer", keys: ["h"], action: "heal", text: "Clean this frame" },
+  { section: "Viewer", keys: [" "], action: "toggleHealed", text: "Before and after cleaning" },
   { section: "Viewer", keys: ["c"], action: "toggleWipe", text: "Compare with a divider" },
   { section: "Viewer", keys: ["m"], action: "toggleOverlay", text: "Show or hide the marks" },
   { section: "Viewer", keys: ["z"], action: "nextMark", text: "Next or previous mark" },
@@ -88,7 +96,7 @@ export const SHORTCUTS: Shortcut[] = [
     section: "Viewer",
     keys: ["Delete", "Backspace"],
     action: "removeMarks",
-    text: "Remove the selected marks",
+    text: "Keep the selected marks as they are",
   },
   { section: "Viewer", keys: ["+", "="], action: "zoomIn", text: "Zoom in or out" },
   { section: "Viewer", keys: ["-"], action: "zoomOut", text: "Zoom in or out" },
@@ -99,8 +107,8 @@ export const SHORTCUTS: Shortcut[] = [
   { section: "Viewer", keys: ["ArrowUp"], action: "panUp", text: "Move the image" },
   { section: "Viewer", keys: ["ArrowDown"], action: "panDown", text: "Move the image" },
 
-  { section: "Brush", keys: ["b"], action: "paint", text: "Paint" },
-  { section: "Brush", keys: ["e"], action: "erase", text: "Erase" },
+  { section: "Brush", keys: ["b"], action: "paint", text: "Clean a spot" },
+  { section: "Brush", keys: ["e"], action: "erase", text: "Keep a spot" },
   {
     section: "Brush",
     keys: ["["],
@@ -119,8 +127,8 @@ export const SHORTCUTS: Shortcut[] = [
 
   { section: "Roll", keys: [","], action: "previousFrame", text: "Previous or next frame" },
   { section: "Roll", keys: ["."], action: "nextFrame", text: "Previous or next frame" },
-  { section: "Roll", keys: ["a"], action: "approve", text: "Approve" },
-  { section: "Roll", keys: ["a"], shift: true, action: "unapprove", text: "Unapprove" },
+  { section: "Roll", keys: ["a"], action: "approve", text: "Check off this frame" },
+  { section: "Roll", keys: ["a"], shift: true, action: "unapprove", text: "Leave this frame out" },
 
   { section: "Everywhere", keys: ["z"], cmd: true, action: "undo", text: "Undo" },
   { section: "Everywhere", keys: ["z"], cmd: true, shift: true, action: "redo", text: "Redo" },
@@ -175,7 +183,7 @@ export function keepsKey(target: EventTarget | null, key: string): boolean {
     if (type !== "checkbox") return true;
     return key === " ";
   }
-  if (target.matches("button, a")) return key === " " || key === "Enter";
+  if (target.matches("button, a, summary")) return key === " " || key === "Enter";
   // The log and the queue scroll.
   if (target.matches("[role=log], [role=region]")) return key === " " || SCROLL_KEYS.includes(key);
   return false;

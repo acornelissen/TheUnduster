@@ -7,7 +7,7 @@ export const DUST_DETECTOR = "film-dust";
 /** One row of the backend's asset table. */
 export type ModelAsset = {
   id: string;
-  /** "dust detector" or "healing model". */
+  /** "dust detector" or "cleaning model". */
   name: string;
   size: number;
   licence: string;
@@ -29,7 +29,7 @@ export interface ModelReport {
 /** What a model is for, by asset id. */
 export const MODEL_USE: Record<string, string> = {
   [DUST_DETECTOR]:
-    "Looks for dust, hairs and scratches. It only suggests marks: look them over before you heal, because it misses some and takes some details of the picture for dust.",
+    "Looks for dust, hairs and scratches. It only suggests marks: look them over before you clean, because it misses some and takes some details of the picture for dust.",
   lama: "Fills in the picture under larger marks. Without it only tiny specks are repaired well.",
 };
 

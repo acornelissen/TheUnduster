@@ -1,4 +1,6 @@
 <script lang="ts">
+  import SidePanel from "./SidePanel.svelte";
+
   interface LogEntry {
     id: number;
     time: string;
@@ -6,8 +8,12 @@
     message: string;
   }
 
-  let { entries, id, open = true }: { entries: LogEntry[]; id: string; open?: boolean } =
-    $props();
+  let {
+    entries,
+    id,
+    open,
+    onClose,
+  }: { entries: LogEntry[]; id: string; open: boolean; onClose: () => void } = $props();
 
   // Newest-first: reverse a copy, never mutate the prop array.
   const reversed = $derived([...entries].reverse());
@@ -19,13 +25,10 @@
      it without an explicit tabindex, which is the standard accessible
      pattern for scrollable regions (ARIA APG, MDN). -->
 <!-- Not live, unlike other logs: App announces the same messages. -->
-<!-- Rendered from load and toggled with `hidden` rather than {#if}-mounted:
-     the status bar's Log button points aria-controls at this id, and a
-     reference to an element that does not exist yet is invalid ARIA -- the
-     log region must exist before it is first opened. -->
-<div class="side-panel log-panel focus-area" {id} role="log" aria-live="off" aria-label="Activity log" tabindex="0" hidden={!open}>
+<SidePanel {id} title="Activity" {open} {onClose}>
+<div class="focus-area" role="log" aria-live="off" aria-label="Activity log" tabindex="0">
   {#if reversed.length === 0}
-    <p class="log-empty">no activity yet</p>
+    <p class="log-empty">Nothing has happened yet.</p>
   {:else}
     <ul>
       {#each reversed as entry (entry.id)}
@@ -37,6 +40,7 @@
     </ul>
   {/if}
 </div>
+</SidePanel>
 
 <style>
   .log-empty {

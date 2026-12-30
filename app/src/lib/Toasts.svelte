@@ -60,7 +60,7 @@
   .toast-stack {
     position: fixed;
     top: calc(var(--space-6) + var(--space-4)); /* clears the ~42px toolbar */
-    right: var(--space-3);
+    left: var(--space-3);
     z-index: 100;
     display: flex;
     flex-direction: column;

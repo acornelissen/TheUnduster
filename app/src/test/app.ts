@@ -10,6 +10,18 @@ export async function openRoll() {
   await screen.findByRole("application");
 }
 
+/** Opens something else than what is open, through the button in the top bar. */
+export async function openInstead(what: "Open roll" | "Open scan") {
+  await fireEvent.click(screen.getByRole("button", { name: "Open..." }));
+  await fireEvent.click(screen.getByRole("button", { name: what }));
+}
+
+/** The panel beside the picture. */
+export const framePanel = () => screen.getByRole("region", { name: "This frame" });
+
+/** The button with the next step, whatever it says now. */
+export const mainButton = () => framePanel().querySelector<HTMLButtonElement>(".main")!;
+
 /** Lets everything that is only waiting for a mocked answer finish. */
 export function settled() {
   return new Promise((resolve) => setTimeout(resolve, 0));

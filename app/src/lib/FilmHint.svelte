@@ -15,7 +15,7 @@
     Almost nothing was found on this roll. If you can see dust, the film type may be wrong: it is
     set to {FILMS[film].short}.
   </p>
-  <button class="btn btn-primary" onclick={() => onChange(other)}>
+  <button class="btn" onclick={() => onChange(other)}>
     Change to {FILMS[other].short} and look again
   </button>
   <button class="btn" onclick={onDismiss}>Leave it</button>
@@ -29,7 +29,7 @@
     gap: var(--space-2);
     padding: var(--space-2) var(--space-3);
     background: var(--bg-1);
-    border-top: 1px solid var(--accent);
+    border-top: 1px solid var(--border);
     font-size: var(--text-sm);
   }
   p {

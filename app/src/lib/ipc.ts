@@ -108,7 +108,7 @@ export interface JobId {
   generation: number;
 }
 
-/** What fills in the marks: the healing model, the stub of a debug build, or
+/** What fills in the marks: the cleaning model, the stub of a debug build, or
  * without a model the film around them. */
 export type HealingEngine = "lama" | "placeholder" | "no-model";
 
@@ -131,7 +131,10 @@ export type FileCommand =
   | "resetRollDecisions"
   | "deleteRollData";
 
-export type MenuCommand = FileCommand | AppAction | ViewerAction;
+/** Panels that only the menu opens at any time. */
+export type PanelCommand = "showModels" | "showQueue" | "showActivity";
+
+export type MenuCommand = FileCommand | PanelCommand | AppAction | ViewerAction;
 
 /** Every event the Rust side emits, and what it carries. */
 export interface AppEvents {

@@ -24,7 +24,7 @@
 
 <!-- In the layout, not over it: the frames have to stay visible to be
      reviewed. -->
-<section class="review" aria-label="Heals to look at">
+<section class="review" aria-label="Frames to look at">
   <p>{describeHeld(held)}</p>
   <ul>
     {#each indices as index (index)}
@@ -42,10 +42,10 @@
   </ul>
   <div class="actions">
     {#if next !== null}
-      <button class="btn btn-primary" onclick={() => onShow(next)}>Show next</button>
+      <button class="btn" onclick={() => onShow(next)}>Show next</button>
       <button class="btn" onclick={onExport}>Export anyway</button>
     {:else}
-      <button class="btn btn-primary" onclick={onExport}>Export</button>
+      <button class="btn" onclick={onExport}>Export</button>
     {/if}
     <button class="btn" title="The next export asks again" onclick={onDismiss}>Not now</button>
   </div>
@@ -54,11 +54,12 @@
 <style>
   .review {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--space-3);
     padding: var(--space-2) var(--space-3);
     background: var(--bg-1);
-    border-top: 1px solid var(--accent);
+    border-top: 1px solid var(--border);
     font-size: var(--text-sm);
   }
   p {

@@ -41,7 +41,7 @@ describe("findShortcut", () => {
   });
 
   it("offers only what applies now", () => {
-    expect(action("Enter")).toBeUndefined();
+    expect(action("Enter")).toBe("main");
     expect(action("Enter", {}, { drag: "brush", roll: true })).toBe("stamp");
     expect(action("Enter", {}, { drag: "area", roll: true })).toBe("selectView");
     expect(action(".", {}, { drag: "pan", roll: false })).toBeUndefined();

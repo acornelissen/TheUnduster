@@ -49,6 +49,7 @@ describe("text is at least 4.5:1", () => {
     ["--text-3", "--bg-1"],
     ["--text-3", "--bg-2"],
     ["--accent", "--bg-1"],
+    ["--ok", "--bg-1"],
     ["--on-accent", "--accent"],
     ["--on-accent", "--accent-hover"],
   ];

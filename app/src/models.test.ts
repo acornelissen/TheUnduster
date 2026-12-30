@@ -16,7 +16,6 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-const statusBar = () => document.querySelector(".zone-right")!.textContent;
 const offer = () => screen.queryByRole("region", { name: "Dust detector needed" });
 const list = () => screen.queryByRole("region", { name: "Models" });
 const inOffer = (name: string | RegExp) => within(offer()!).getByRole("button", { name });
@@ -35,7 +34,7 @@ describe("the models panel", () => {
     render(App);
     await settled();
     expect(list()).toBeNull();
-    await fireEvent.click(screen.getByRole("button", { name: "Models" }));
+    await backend.emit("menu", "showModels");
     const text = list()!.textContent!;
     expect(text).toContain("MIT licence");
     expect(text).toContain("198 MB");
@@ -43,24 +42,23 @@ describe("the models panel", () => {
     expect(text).toContain("Not on this computer");
     expect(downloads()).toEqual([]);
 
-    await fireEvent.click(inList("Download (198 MB): healing model"));
+    await fireEvent.click(inList("Download (198 MB): cleaning model"));
     expect(downloads()).toEqual([{ asset: "lama" }]);
     const half = { asset: "lama", received: 104_022_408, total: 208_044_816 };
     await backend.emit("model-progress", half);
     expect(within(list()!).getByRole("progressbar").getAttribute("aria-valuenow")).toBe("50");
-    expect(document.querySelector(".zone-activity")!.textContent).toContain(
-      "downloading healing model 99 / 198 MB (50%)",
+    expect(document.querySelector(".activity")!.textContent).toContain(
+      "Downloading the cleaning model 99 / 198 MB (50%)",
     );
     await finish("lama");
     expect(within(list()!).queryByRole("progressbar")).toBeNull();
-    expect(statusBar()).toContain("healing: LaMa");
   });
 
   it("lets a download be cancelled, and tried again when it fails", async () => {
     render(App);
     await settled();
     await press("Escape");
-    await fireEvent.click(screen.getByRole("button", { name: "Models" }));
+    await backend.emit("menu", "showModels");
     await fireEvent.click(inList("Download (12 MB): dust detector"));
     await fireEvent.click(inList("Cancel the download of the dust detector"));
     expect(backend.callsTo("cancel_model_download")).toEqual([{ asset: "film-dust" }]);
@@ -91,7 +89,6 @@ describe("a roll without the dust detector", () => {
     await finish("film-dust");
     expect(offer()).toBeNull();
     expect(backend.callsTo("scan_roll")).toHaveLength(2);
-    expect(statusBar()).toContain("detection: CoreML (fast)");
   });
 
   it("can go without, until it is needed", async () => {
@@ -126,7 +123,7 @@ describe("a roll without the dust detector", () => {
   });
 });
 
-it("says in the status bar when detection has to do with the processor", async () => {
+it("says in the models panel when detection has to do with the processor", async () => {
   states = {};
   backend.on("model_status", () => ({
     ...modelReport(states),
@@ -134,10 +131,9 @@ it("says in the status bar when detection has to do with the processor", async (
   }));
   render(App);
   await settled();
-  expect(statusBar()).toContain("detection: processor only (slower)");
-  await fireEvent.click(screen.getByRole("button", { name: "Models" }));
+  await backend.emit("menu", "showModels");
   expect(list()!.textContent).toContain("no such device");
-  expect(screen.queryByRole("button", { name: "Get models" })).toBeNull();
+  expect(list()!.textContent).toContain("It is slower.");
 });
 
 it("reports a model that is there and does not work", async () => {
@@ -145,6 +141,6 @@ it("reports a model that is there and does not work", async () => {
   render(App);
   await settled();
   expect(screen.getByRole("alert").textContent).toContain(
-    "The healing model does not work: the file has other content",
+    "The cleaning model does not work: the file has other content",
   );
 });

@@ -32,7 +32,7 @@
   --space-4: 16px;
   --space-5: 24px;
   --space-6: 32px;
-  --panel-width: 340px;
+  --panel-width: 300px;
   --radius-1: 4px;
   --radius-2: 6px;
   --text-xs: 11px;
@@ -87,14 +87,15 @@ body {
   cursor: pointer;
   transition: background var(--ease);
 }
-.btn:hover:not(:disabled) {
+.btn:hover:not(:disabled, [aria-disabled]) {
   background: var(--bg-3);
 }
 .btn:focus-visible {
   outline: 3px solid var(--focus);
   outline-offset: 1px;
 }
-.btn:disabled {
+.btn:disabled,
+.btn[aria-disabled] {
   /* Designed disabled state, not an opacity wash: sunk to the chrome
      background with the muted-label token and a hairline inset border so
      the control's footprint stays visible. */
@@ -104,14 +105,12 @@ body {
   cursor: default;
 }
 
-.btn-primary:enabled {
-  box-shadow: none;
-}
-.btn-primary {
+.btn-primary:not(:disabled, [aria-disabled]) {
   background: var(--accent);
   color: var(--on-accent);
+  box-shadow: none;
 }
-.btn-primary:hover:not(:disabled) {
+.btn-primary:hover:not(:disabled, [aria-disabled]) {
   background: var(--accent-hover);
 }
 
@@ -130,50 +129,6 @@ body {
 :root[data-keyboard] .focus-area:focus {
   outline: 2px solid var(--focus);
   outline-offset: -2px;
-}
-
-/* Toolbar */
-.toolbar {
-  display: flex;
-  /* With every group on show it is wider than the window opens; a second row
-     is easier to read than labels broken in two. */
-  flex-wrap: wrap;
-  white-space: nowrap;
-  align-items: center;
-  gap: var(--space-2) calc(var(--space-2) + 2 * var(--space-3) + 1px);
-  overflow-x: clip;
-}
-.toolbar input[type="range"] {
-  width: 96px;
-}
-/* Every group has a line on its left, and the line of the first one in a row
-   falls outside the toolbar, which cuts it off. So a row never starts with
-   one, wherever it breaks. */
-.toolbar-group {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  border-left: 1px solid var(--border);
-  margin-left: calc(-1 * var(--space-3) - 1px);
-  padding-left: var(--space-3);
-}
-
-/* A panel on the right, beside the window's content; see .shell. */
-.side-panel {
-  position: fixed;
-  top: 0;
-  right: 0;
-  bottom: 26px; /* clears the status bar */
-  width: var(--panel-width);
-  z-index: 90;
-  background: var(--bg-1);
-  border-left: 1px solid var(--border);
-  overflow-y: auto;
-  padding: var(--space-4);
-}
-.side-panel[hidden] {
-  display: none; /* a class would otherwise win from the browser's rule */
 }
 
 /* Range input */
@@ -213,12 +168,4 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
   border-radius: var(--radius-1);
   padding: 1px var(--space-1);
   font-variant-numeric: tabular-nums;
-}
-
-/* Slider value readout */
-.threshold-value {
-  font-variant-numeric: tabular-nums;
-  font-size: var(--text-sm);
-  color: var(--text-2);
-  margin-left: var(--space-1);
 }

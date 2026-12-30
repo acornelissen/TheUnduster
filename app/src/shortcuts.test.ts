@@ -9,6 +9,7 @@ vi.mock("./lib/renderer");
 let backend: FakeBackend;
 beforeEach(() => {
   backend = startBackend();
+  backend.on("components", () => ({ total: 0, marks: [] }));
   localStorage.clear();
 });
 afterEach(cleanup);
@@ -21,8 +22,8 @@ describe("shortcuts", () => {
     await openRoll();
     const places = [
       screen.getByRole("application"),
-      screen.getByRole("button", { name: "Paint mask" }),
-      screen.getByRole("slider", { name: /Sensitivity/ }),
+      screen.getByRole("button", { name: "Clean a spot" }),
+      screen.getByRole("slider", { name: "How much to clean" }),
       screen.getByRole("option", { selected: true }),
     ];
     for (const [i, place] of places.entries()) {
@@ -40,7 +41,7 @@ describe("shortcuts", () => {
   it("leave a focused control its own keys", async () => {
     await openRoll();
     await backend.emit("tiles-revised", { id: 100, revs: { healed: 1, probs: 0 } });
-    const paint = screen.getByRole("button", { name: "Paint mask" });
+    const paint = screen.getByRole("button", { name: "Clean a spot" });
     paint.focus();
     await press(" ");
     await settled();
@@ -72,10 +73,10 @@ describe("shortcuts", () => {
 
   it("can be limited to the image, but for those speech cannot type", async () => {
     await openRoll();
-    await fireEvent.click(screen.getByRole("button", { name: "Shortcuts" }));
+    await press("?");
     await fireEvent.click(within(dialog()!).getByRole("checkbox"));
     await press("Escape");
-    screen.getByRole("button", { name: "Paint mask" }).focus();
+    screen.getByRole("button", { name: "Clean a spot" }).focus();
     await press("h");
     await settled();
     expect(heals()).toBe(0);
@@ -88,15 +89,15 @@ describe("shortcuts", () => {
 
   it("end one thing for each press of escape", async () => {
     await openRoll();
-    await fireEvent.click(screen.getByRole("button", { name: "Log" }));
+    await backend.emit("menu", "showActivity");
     await press("b");
-    const paint = screen.getByRole("button", { name: "Paint mask" });
+    const paint = screen.getByRole("button", { name: "Clean a spot" });
     expect(paint.getAttribute("aria-pressed")).toBe("true");
     await press("Escape");
     expect(paint.getAttribute("aria-pressed")).toBe("false");
-    const log = screen.getByRole("button", { name: "Log" });
-    expect(log.getAttribute("aria-expanded")).toBe("true");
+    const log = () => screen.queryByRole("log", { name: "Activity log" });
+    expect(log()).not.toBeNull();
     await press("Escape");
-    expect(log.getAttribute("aria-expanded")).toBe("false");
+    expect(log()).toBeNull();
   });
 });

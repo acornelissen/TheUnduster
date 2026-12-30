@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { FrameInfo } from "./ipc";
-  import { jobByFrame, type JobStates } from "./jobstate";
-  import { formatCount } from "./marks";
+  import type { JobStates } from "./jobstate";
+  import { frameState } from "./stage";
 
   let {
     frames,
@@ -18,16 +18,14 @@
     jobStates?: JobStates;
     /** Frame index -> true when the on-disk heal cache matches this frame's
      * current inputs (see App.svelte's `healedCached`). Absent/false entries
-     * render no pip -- the common case (never healed, or the registry
-     * doesn't hold live tiles and no cache probe has confirmed one). */
+     * have none -- the common case (never healed, or no cache probe has
+     * confirmed one). */
     healedCached?: Record<number, boolean>;
     /** The roll scan is still running, so a frame without a defect count is
      * waiting for one. Afterwards it is a frame that never got one. */
     scanning: boolean;
     onSelect: (index: number) => void;
   } = $props();
-
-  const jobs = $derived(jobByFrame(jobStates));
 
   let listEl: HTMLDivElement | undefined = $state();
   // Follows the frame on screen; the arrow keys move it away from there.
@@ -54,26 +52,11 @@
     el?.focus();
   }
 
-  // Everything the badges say visually (color/title only, invisible to AT)
-  // folded into each option's accessible name, so a screen reader hears
-  // "raw0002.tif, 12 defects, approved, exported, healed, heal running"
-  // instead of just the file name (TheUnduster-dm2 follow-up note).
-  function frameLabel(frame: FrameInfo): string {
-    const parts = [frame.file_name];
-    if (frame.defect_count !== null) {
-      parts.push(`${formatCount(frame.defect_count)} ${frame.defect_count === 1 ? "defect" : "defects"}`);
-    } else if (frame.error) {
-      parts.push(`failed: ${frame.error}`);
-    } else {
-      parts.push(scanning ? "scanning" : "not checked for dust");
-    }
-    if (frame.approved) parts.push(frame.look_again ? "approved, look again" : "approved");
-    if (frame.exported) parts.push("exported");
-    if (healedCached[frame.index]) parts.push("healed");
-    const job = jobs[frame.index];
-    if (job) parts.push(`${job.kind} ${job.state}`);
-    return parts.join(", ");
-  }
+  const states = $derived(
+    frames.map((frame) =>
+      frameState(frame, jobStates, healedCached[frame.index] ?? false, scanning),
+    ),
+  );
 
   function onKey(e: KeyboardEvent) {
     if (e.key === "ArrowRight" || e.key === "ArrowDown") {
@@ -96,11 +79,13 @@
   aria-label="Roll frames"
 >
   {#each frames as frame (frame.index)}
+    {const state = $derived(states[frame.index])}
     <div
       id={`frame-${frame.index}`}
       data-index={frame.index}
       role="option"
-      aria-label={frameLabel(frame)}
+      aria-label={[frame.file_name, state.text, frame.error].filter(Boolean).join(", ")}
+      title={[frame.file_name, frame.error].filter(Boolean).join("\n")}
       aria-selected={frame.index === currentIndex}
       tabindex={frame.index === focusIndex ? 0 : -1}
       class={["frame", { current: frame.index === currentIndex }]}
@@ -115,50 +100,11 @@
           onerror={(e) => ((e.currentTarget as HTMLImageElement).style.visibility = "hidden")}
           onload={(e) => ((e.currentTarget as HTMLImageElement).style.visibility = "visible")}
         />
-        {#if frame.defect_count === null}
-          {#if frame.error}
-            <span class="badge failed-badge" title={`Failed: ${frame.error}`} aria-hidden="true">!</span>
-          {:else if scanning}
-            <span class="spinner" aria-hidden="true"></span>
-          {/if}
-        {:else}
-          <span
-            class="badge defect-chip"
-            title={healedCached[frame.index] ? "Defect count · Healed" : "Defect count"}
-          >
-            {#if healedCached[frame.index]}
-              <span class="healed-pip" aria-hidden="true">+</span>
-            {/if}
-            {formatCount(frame.defect_count)}
-          </span>
-        {/if}
-        {#if frame.look_again}
-          <span
-            class="badge approved-badge look-again"
-            title="Approved before the marks were found again: look once more"
-            aria-hidden="true">?</span
-          >
-        {:else if frame.approved}
-          <span class="badge approved-badge" title="Approved" aria-hidden="true">&#10003;</span>
-        {/if}
-        {#if frame.exported}
-          <span class="badge exported-badge" title="Exported" aria-hidden="true">out</span>
-        {/if}
-        {#if jobs[frame.index]?.state === "queued"}
-          <span
-            class={["badge job-marker job-queued", `job-${jobs[frame.index].kind}`]}
-            title={`${jobs[frame.index].kind} queued`}
-            aria-hidden="true">&#9675;</span
-          >
-        {:else if jobs[frame.index]?.state === "running"}
-          <span
-            class={["badge job-marker job-running", `job-${jobs[frame.index].kind}`]}
-            title={`${jobs[frame.index].kind} running`}
-            aria-hidden="true">&#9679;</span
-          >
-        {/if}
       </div>
-      <span class="name">{frame.file_name}</span>
+      <span class={["state", state.tone]}>
+        {#if state.tone === "done"}<span aria-hidden="true">&#10003;</span>{/if}
+        {state.text}
+      </span>
     </div>
   {/each}
 </div>
@@ -197,7 +143,7 @@
     position: relative;
     width: 100%;
     max-width: 140px;
-    height: 96px;
+    height: 84px;
     background: var(--bg-0);
     border: 2px solid transparent;
     border-radius: var(--radius-1);
@@ -212,117 +158,22 @@
     object-fit: contain;
     display: block;
   }
-  .spinner {
-    position: absolute;
-    bottom: 4px;
-    right: 4px;
-    width: 10px;
-    height: 10px;
-    border: 2px solid var(--text-2);
-    border-top-color: var(--text-1);
-    border-radius: 50%;
-    animation: spin 0.8s linear infinite;
+  .state {
+    font-size: var(--text-sm);
+    color: var(--text-2);
+    white-space: nowrap;
   }
-  @keyframes spin {
-    to {
-      transform: rotate(360deg);
-    }
-  }
-  .approved-badge {
-    position: absolute;
-    top: 2px;
-    left: 2px;
-    background: var(--badge);
-    color: var(--ok);
-    line-height: 1;
-  }
-  .look-again {
-    color: var(--accent);
-    font-weight: 700;
-  }
-  .exported-badge {
-    position: absolute;
-    top: 2px;
-    right: 2px;
-    background: var(--badge);
-    color: var(--info);
-    font-weight: 600;
-    letter-spacing: 0.02em;
-    text-transform: uppercase;
-  }
-  .failed-badge {
-    position: absolute;
-    bottom: 2px;
-    right: 2px;
-    background: var(--badge);
-    color: var(--err);
-    font-weight: 700;
-    line-height: 1;
-  }
-  .defect-chip {
-    position: absolute;
-    bottom: 2px;
-    right: 2px;
-    display: flex;
-    align-items: center;
-    gap: 2px;
-    background: var(--badge);
+  .current .state {
     color: var(--text-1);
   }
-  /* Paired with the defect chip rather than a fifth corner (all four are
-     already spoken for: approved, exported, job dot, defect count) -- a
-     small "+" glyph inside the same pill, in --ok green like the approved
-     checkmark, so "this frame's heal cache would replay instantly" reads
-     as an addition to the defect count it sits beside. */
-  .healed-pip {
+  .state.done {
     color: var(--ok);
-    font-weight: 700;
-    line-height: 1;
   }
-  .job-marker {
-    position: absolute;
-    bottom: 2px;
-    left: 2px;
-    line-height: 1;
-    background: var(--badge);
-  }
-  .job-running {
-    animation: pulse 1.2s ease-in-out infinite;
-  }
-  /* Color by job kind -- applies to both the hollow (queued) and filled
-     (running) dot so the kind is legible before hovering for the title. */
-  .job-detect {
-    color: var(--text-2);
-  }
-  .job-heal {
+  .state.todo,
+  .state.busy {
     color: var(--accent);
   }
-  .job-export {
-    color: var(--info);
-  }
-  /* Prefetch shares detect's grey: it's a quiet background warm-up, not an
-     operator-requested action, so it doesn't need a color of its own -- the
-     title text disambiguates on hover. */
-  .job-prefetch {
-    color: var(--text-2);
-  }
-  @keyframes pulse {
-    0%,
-    100% {
-      opacity: 1;
-    }
-    50% {
-      opacity: 0.4;
-    }
-  }
-  .name {
-    font-size: var(--text-xs);
-    color: var(--text-2);
-    max-width: 140px;
-    width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    text-align: center;
+  .state.problem {
+    color: var(--err);
   }
 </style>

@@ -67,7 +67,7 @@ describe("the film type of a roll", () => {
     await settled();
     expect(backend.callsTo("activate_frame").at(-1)).toMatchObject({ index: 1 });
     await press("b");
-    expect(document.querySelector(".zone-left")!.textContent).toContain("brush");
+    expect(screen.getByRole("button", { name: "Clean a spot" }).ariaPressed).toBe("true");
     await press("Escape");
     expect(panel()).not.toBeNull();
     await press("Escape");
@@ -97,10 +97,10 @@ describe("the film type of a roll", () => {
     await click("Only this frame");
     await settled();
     expect(backend.callsTo("set_film").at(-1)).toMatchObject({ index: 0, film: "slide" });
-    expect(screen.getByRole("button", { name: "Film: slide or raw" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Slide or raw film" })).toBeTruthy();
     await press(".");
     await settled();
-    await click("Film: negative");
+    await click("Negative film");
     await fireEvent.click(radio(/^Slide/));
     await click("Use for the roll");
     await settled();

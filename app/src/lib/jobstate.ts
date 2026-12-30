@@ -46,13 +46,6 @@ export function runningKindAt(jobStates: JobStates, index: number): JobKind | nu
   return running?.kind ?? null;
 }
 
-/** Count of jobs across all frames and states, EXCLUDING prefetch: routine
- * neighbor warm-ups fire on every navigation, and counting them would keep
- * the status line churning while the operator is just browsing. */
-export function countQueuedJobs(jobStates: JobStates): number {
-  return Object.values(jobStates).filter((j) => j.kind !== "prefetch").length;
-}
-
 /** True only while an export job is actually RUNNING (not merely queued) --
  * so a live heal in a mixed batch narrates itself instead of the activity
  * slot showing a bare "exporting" for an export that hasn't started. */

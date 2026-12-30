@@ -15,6 +15,7 @@
 <style>
   .announcer {
     position: absolute;
+    top: 0;
     width: 1px;
     height: 1px;
     overflow: hidden;

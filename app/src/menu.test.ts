@@ -2,7 +2,7 @@
 import { cleanup, screen } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import menuRs from "../src-tauri/src/menu.rs?raw";
-import type { FileCommand } from "./lib/ipc";
+import type { FileCommand, PanelCommand } from "./lib/ipc";
 import { SHORTCUTS } from "./lib/shortcuts";
 import { openRoll, press, settled } from "./test/app";
 import { startBackend, type FakeBackend } from "./test/backend";
@@ -16,12 +16,15 @@ const items = [
 
 describe("the menu bar", () => {
   it("offers only what the window can do", () => {
-    const own: Record<FileCommand, true> = {
+    const own: Record<FileCommand | PanelCommand, true> = {
       openScan: true,
       openRoll: true,
       export: true,
       resetRollDecisions: true,
       deleteRollData: true,
+      showModels: true,
+      showQueue: true,
+      showActivity: true,
     };
     const known = [...Object.keys(own), ...SHORTCUTS.map((s) => s.action)];
     expect(items.length).toBeGreaterThan(15);
@@ -49,6 +52,7 @@ describe("a menu item", () => {
   let backend: FakeBackend;
   beforeEach(() => {
     backend = startBackend();
+    backend.on("components", () => ({ total: 0, marks: [] }));
   });
   afterEach(cleanup);
 
@@ -57,11 +61,12 @@ describe("a menu item", () => {
 
   it("does what its shortcut does", async () => {
     await openRoll();
+    await settled();
+    await backend.emit("menu", "approve");
+    expect(backend.callsTo("approve_frame")).toHaveLength(1);
     await backend.emit("menu", "heal");
     await settled();
     expect(heals()).toBe(1);
-    await backend.emit("menu", "approve");
-    expect(backend.callsTo("approve_frame")).toHaveLength(1);
   });
 
   it("does nothing behind the shortcuts list, but to close it", async () => {

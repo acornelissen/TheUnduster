@@ -39,6 +39,13 @@ export interface SnapshotJob {
   kind: JobKind;
 }
 
+const JOB_NAMES: Record<JobKind, string> = {
+  detect: "looking for dust",
+  heal: "cleaning",
+  export: "exporting",
+  prefetch: "opening",
+};
+
 /** Composes the queue panel's rows: running jobs first (from `jobStates`),
  * then pending jobs in the backend's queue order (from `queue_snapshot`).
  * Both inputs are expected to already be filtered by the caller to the open
@@ -53,8 +60,8 @@ export function composeQueueEntries(
   runningProgress?: QueueProgress | null,
   cancellingKey?: string | null,
 ): QueueEntry[] {
-  const label = (index: number, kind: string) =>
-    `${frames[index]?.file_name ?? `frame ${index}`} · ${kind}`;
+  const label = (index: number, kind: JobKind) =>
+    `${frames[index]?.file_name ?? `frame ${index}`} · ${JOB_NAMES[kind]}`;
 
   const runningEntries: QueueEntry[] = running.map((j) => ({
     key: `${j.kind}:${j.index}`,

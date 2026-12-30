@@ -1,17 +1,20 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
+  import SidePanel from "./SidePanel.svelte";
   import type { QueueEntry, QueueProgress } from "./queue";
 
   let {
     entries,
     id,
-    open = true,
+    open,
+    onClose,
     onCancel,
     onCancelAll,
   }: {
     entries: QueueEntry[];
     id: string;
-    open?: boolean;
+    open: boolean;
+    onClose: () => void;
     onCancel: (entry: QueueEntry) => void;
     onCancelAll: () => void;
   } = $props();
@@ -23,12 +26,11 @@
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex -- same rationale as
      LogPanel: a scrollable region with no other focusable descendant needs
-     an explicit tabindex for keyboard users to scroll it in WKWebView.
-     Rendered from load and toggled with `hidden`, also like LogPanel: the
-     status bar's Queue button aria-controls this id, which must exist. -->
-<div class="side-panel queue-panel focus-area" {id} role="region" aria-label="Job queue" tabindex="0" hidden={!open}>
+     an explicit tabindex for keyboard users to scroll it in WKWebView. -->
+<SidePanel {id} title="Queue" {open} {onClose}>
+<div class="focus-area" role="region" aria-label="Job queue" tabindex="0">
   {#if entries.length === 0}
-    <p class="queue-empty">queue is empty</p>
+    <p class="queue-empty">Nothing is waiting.</p>
   {:else}
     <div class="queue-actions">
       <button type="button" class="queue-cancel-all" onclick={onCancelAll}>Cancel all</button>
@@ -53,7 +55,7 @@
               disabled={entry.cancelling}
               onclick={() => onCancel(entry)}
             >
-              <Icon name="unapprove" />
+              <Icon name="close" />
             </button>
           </div>
           {#if entry.progress}
@@ -84,6 +86,7 @@
     </ul>
   {/if}
 </div>
+</SidePanel>
 
 <style>
   .queue-empty {

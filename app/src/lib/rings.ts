@@ -2,6 +2,7 @@
  * cannot get smaller would otherwise cover the picture they annotate. */
 
 import type { MarkPlace } from "./ipc";
+import type { Point, Ring } from "./viewport";
 
 /** Smallest ring, in canvas px, so that a speck's ring is still seen. */
 export const RING_RADIUS = 12;
@@ -22,6 +23,17 @@ export const RING_COLORS: Record<"detected" | "chosen" | "edge", Rgb> = {
    * mid grey is hard to see; red on this is not. */
   edge: [0.08, 0.08, 0.08], // --bg-0
 };
+
+/** Whether a point on the canvas is on a ring or in it, give or take what a
+ * pointer needs. */
+export function isOnRing({ x, y, r, arm = [0, 0] }: Ring, [px, py]: Point): boolean {
+  const [dx, dy] = [px - x, py - y];
+  const lengthSq = arm[0] ** 2 + arm[1] ** 2;
+  // Nearest point of the line from one end to the other, the middle being 0.
+  const along = lengthSq > 0 ? (dx * arm[0] + dy * arm[1]) / lengthSq : 0;
+  const t = Math.min(1, Math.max(-1, along));
+  return Math.hypot(dx - t * arm[0], dy - t * arm[1]) <= r + 4;
+}
 
 export interface MarkGroups {
   /** Marks with a ring of their own. */

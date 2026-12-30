@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App.svelte";
-import { openRoll, settled } from "./test/app";
+import { mainButton, openRoll, settled } from "./test/app";
 import { frame, GENERATION, startBackend, type FakeBackend } from "./test/backend";
 
 vi.mock("./lib/renderer");
@@ -28,12 +28,12 @@ async function rollOf(...names: string[]) {
 }
 
 /** Opens one scan and heals it. */
-async function healedScan(path: string) {
+async function healedScan(path: string, id = 100) {
   render(App);
   backend.on("plugin:dialog|open", () => path);
   await fireEvent.click(screen.getAllByRole("button", { name: "Open scan" })[0]);
   await screen.findByRole("application");
-  await backend.emit("tiles-revised", { id: 100, revs: { healed: 1, probs: 0 } });
+  await backend.emit("tiles-revised", { id, revs: { healed: 1, probs: 0 } });
 }
 
 const choice = () => screen.queryByRole<HTMLSelectElement>("combobox", { name: "JPEG scans as" });
@@ -41,7 +41,7 @@ const choose = (value: string) => fireEvent.change(choice()!, { target: { value 
 
 async function exportApproved() {
   const before = backend.callsTo("enqueue_exports").length;
-  await fireEvent.click(screen.getByRole("button", { name: "Export approved" }));
+  await fireEvent.click(screen.getByRole("button", { name: /^Export 1 frame/ }));
   await waitFor(() => expect(backend.callsTo("enqueue_exports")).toHaveLength(before + 1));
   await settled();
   return backend.callsTo("enqueue_exports").at(-1)!;
@@ -88,7 +88,7 @@ describe("what JPEG scans are exported as", () => {
   it("names the file in the save dialog of a single scan", async () => {
     const asked = () => backend.callsTo("plugin:dialog|save").at(-1)!.options;
     const exportScan = async () => {
-      await fireEvent.click(screen.getByRole("button", { name: "Export" }));
+      await fireEvent.click(mainButton());
       await settled();
     };
     await healedScan("/scans/one.jpg");
@@ -104,7 +104,7 @@ describe("what JPEG scans are exported as", () => {
       filters: [{ extensions: ["jpg"] }],
     });
     cleanup();
-    await healedScan("/scans/two.PNG");
+    await healedScan("/scans/two.PNG", 101);
     expect(choice()).toBeNull();
     await exportScan();
     expect(asked()).toMatchObject({

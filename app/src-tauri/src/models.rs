@@ -23,7 +23,7 @@ impl Purpose {
     pub fn name(&self) -> &'static str {
         match self {
             Purpose::Detector(_) => "dust detector",
-            Purpose::Inpainter { .. } => "healing model",
+            Purpose::Inpainter { .. } => "cleaning model",
         }
     }
 }

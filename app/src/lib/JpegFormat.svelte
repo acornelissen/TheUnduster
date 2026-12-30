@@ -8,7 +8,7 @@
   JPEG scans as
   <select
     class="btn"
-    title="Saving a JPEG compresses the whole picture again, also where nothing was healed. A TIFF or PNG keeps every pixel outside the repairs as it was, in a larger file."
+    title="Saving a JPEG compresses the whole picture again, also where nothing was cleaned. A TIFF or PNG keeps every pixel outside the repairs as it was, in a larger file."
     bind:value={format}
   >
     <option value="tiff">TIFF (no further loss)</option>

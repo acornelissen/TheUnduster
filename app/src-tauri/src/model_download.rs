@@ -451,7 +451,7 @@ mod tests {
             assert_eq!(name, "model-error", "{path}");
             let reason = payload["message"].as_str().unwrap().to_string();
             assert!(reason.contains(words), "{path}: {reason}");
-            assert!(reason.contains("healing model"), "{reason}");
+            assert!(reason.contains("cleaning model"), "{reason}");
             assert_eq!(session.state(asset), AssetState::Failed { reason });
             assert!(session.files().is_empty(), "{path}: {:?}", session.files());
         }

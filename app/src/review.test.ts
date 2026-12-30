@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App.svelte";
-import { openRoll, press, settled } from "./test/app";
+import { mainButton, openInstead, openRoll, press, settled } from "./test/app";
 import { frame, GENERATION, startBackend, type FakeBackend } from "./test/backend";
 
 vi.mock("./lib/renderer");
@@ -21,14 +21,14 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-const panel = () => screen.queryByRole("region", { name: "Heals to look at" });
+const panel = () => screen.queryByRole("region", { name: "Frames to look at" });
 const button = (name: string | RegExp) => within(panel()!).getByRole("button", { name });
 const job = (kind: string, index: number) => ({ kind, index, generation: GENERATION });
 
 /** Exports the roll; the backend holds back `indices`. */
 async function exportWithHeld(...indices: number[]) {
   await openRoll();
-  await fireEvent.click(screen.getByRole("button", { name: "Export approved" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Export 3 frames..." }));
   await waitFor(() => expect(backend.callsTo("enqueue_exports")).toHaveLength(1));
   await settled();
   for (const index of indices) {
@@ -94,7 +94,7 @@ describe("a heal nobody looked at", () => {
     backend.on("plugin:dialog|message", () => "Replace");
     backend.on("plugin:dialog|confirm", () => true);
     await openRoll();
-    await fireEvent.click(screen.getByRole("button", { name: "Export approved" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Export 3 frames..." }));
     await waitFor(() => expect(backend.callsTo("enqueue_exports")).toHaveLength(2));
     await settled();
     await backend.emit("export-held", { index: 1, generation: GENERATION });
@@ -113,9 +113,9 @@ describe("a heal nobody looked at", () => {
 });
 
 describe("a single scan's heal nobody looked at", () => {
-  const scanPanel = () => screen.queryByRole("region", { name: "Heal to look at" });
+  const scanPanel = () => screen.queryByRole("region", { name: "Cleaned scan to look at" });
   const exportScan = async () => {
-    await fireEvent.click(screen.getByRole("button", { name: "Export" }));
+    await fireEvent.click(mainButton());
     await settled();
   };
 
@@ -138,10 +138,10 @@ describe("a single scan's heal nobody looked at", () => {
     expect(scanPanel()!.textContent).toContain("Not saved yet");
     expect(
       [...document.querySelectorAll("[aria-live=polite] p")].map((p) => p.textContent),
-    ).toContain("After healing");
+    ).toContain("After cleaning");
 
     backend.on("export_frame", () => ({ outcome: "written", changed_pixels: 5, rehealed: false }));
-    await fireEvent.click(screen.getByRole("button", { name: "Export anyway" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Save anyway" }));
     await settled();
     // To the file chosen before, without another dialog.
     expect(backend.callsTo("plugin:dialog|save")).toHaveLength(1);
@@ -162,7 +162,7 @@ describe("a single scan's heal nobody looked at", () => {
     async (during) => {
       await heldScan(1);
       backend.on(during === "the heal" ? "export_frame" : "plugin:dialog|save", async () => {
-        await fireEvent.click(screen.getByRole("button", { name: "Open scan" }));
+        await openInstead("Open scan");
         await settled();
         return during === "the heal" ? { outcome: "held", rev: 2 } : "/out/one.tif";
       });
@@ -177,7 +177,7 @@ describe("a single scan's heal nobody looked at", () => {
 
   it("is forgotten with the scan", async () => {
     await heldScan(1);
-    await fireEvent.click(screen.getByRole("button", { name: "Open scan" }));
+    await openInstead("Open scan");
     await settled();
     expect(scanPanel()).toBeNull();
     await backend.emit("tiles-revised", { id: 101, revs: { healed: 1, probs: 0 } });
@@ -214,7 +214,7 @@ describe("the compare divider", () => {
     expect(value()).toBe(51);
     await press("ArrowLeft", { shiftKey: true });
     expect(value()).toBe(41);
-    expect(divider.getAttribute("aria-valuetext")).toBe("41% before, 59% after healing");
+    expect(divider.getAttribute("aria-valuetext")).toBe("41% before, 59% after cleaning");
     await press("Home");
     await press("ArrowLeft");
     expect(value()).toBe(0);

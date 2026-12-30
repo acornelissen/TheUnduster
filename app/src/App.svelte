@@ -2,10 +2,10 @@
   import { tick, untrack } from "svelte";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { confirm, open, save } from "@tauri-apps/plugin-dialog";
-  import Viewer from "./lib/Viewer.svelte";
+  import Viewer, { type Showing } from "./lib/Viewer.svelte";
   import Icon from "./lib/Icon.svelte";
   import Filmstrip from "./lib/Filmstrip.svelte";
-  import StatusBar from "./lib/StatusBar.svelte";
+  import FramePanel from "./lib/FramePanel.svelte";
   import Announcer from "./lib/Announcer.svelte";
   import Toasts from "./lib/Toasts.svelte";
   import LogPanel from "./lib/LogPanel.svelte";
@@ -20,13 +20,13 @@
   import ShortcutsPanel from "./lib/ShortcutsPanel.svelte";
   import { composeQueueEntries, type QueueEntry, type QueueProgress } from "./lib/queue";
   import {
-    countQueuedJobs,
     isExportRunning,
     jobKey,
     runningKindAt,
     type JobStates,
   } from "./lib/jobstate";
-  import { formatCount, MIN_AREAS, minAreaLabel, minAreaStop } from "./lib/marks";
+  import { countMarks, formatCount } from "./lib/marks";
+  import { canCheck, isChecked, nextUnchecked, stageOf } from "./lib/stage";
   import { isHealStale, type HealCapture } from "./lib/heal";
   import {
     enqueueExport,
@@ -46,7 +46,9 @@
     type ImageInfo,
     type JobId,
     type MarkFilter,
+    type JobKind,
     type MenuCommand,
+    type PanelCommand,
     type RollInfo,
   } from "./lib/ipc";
   import {
@@ -68,13 +70,7 @@
     type ViewerAction,
   } from "./lib/shortcuts";
   import { undoStroke, redoStroke, type StrokeData } from "./lib/brush";
-  import {
-    composeActivity,
-    composeLeft,
-    composeRight,
-    describeScanFailures,
-    HEALING_HINT,
-  } from "./lib/status";
+  import { composeActivity, describeScanFailures } from "./lib/status";
   import { pushToast, dismissToast, pushLog, type Toast } from "./lib/toasts";
 
   // Monotonic id source for toasts; module-scoped so ids stay unique across
@@ -315,9 +311,6 @@
   // don't need to know which mode is active.
   const isDetecting = $derived(detecting || rollDetecting);
   const isHealing = $derived(healing || rollHealing);
-  // Count of queued jobs for the status line (prefetch excluded -- see
-  // countQueuedJobs). The filmstrip dots and queue panel still show prefetch.
-  const queuedJobCount = $derived(countQueuedJobs(jobStates));
   // True only while an export job is actually running (not merely queued),
   // for the status-activity slot. Deliberately NOT used to disable the
   // Export button: re-clicking while exports are queued is allowed -- the
@@ -537,8 +530,8 @@
       if (again > 0) {
         pushInfo(
           again === 1
-            ? "The marks are being found again. 1 approved frame needs a second look."
-            : `The marks are being found again. ${again} approved frames need a second look.`,
+            ? "The marks are being found again. 1 checked frame needs a second look."
+            : `The marks are being found again. ${again} checked frames need a second look.`,
         );
       }
       void probeHealedCachedAll();
@@ -657,8 +650,8 @@
   // export that waits for the operator to have seen the one it would write.
   let seenHeal: { id: number; rev: number } | null = null;
   let heldScan: { dest: string; rev: number } | null = $state(null);
-  // The frame to show healed as soon as its heal is there.
-  let reviewing: number | null = null;
+  // The frame to show cleaned as soon as it is.
+  let reviewing: number | null = $state(null);
 
   $effect(() => {
     return onEvent("export-held", (e) => {
@@ -679,6 +672,7 @@
     // whose progress this is.
     if (jobStates[jobKey(e)]?.state === "running") queueProgress = null;
     delete jobStates[jobKey(e)];
+    if (e.kind === "heal" && e.index === reviewing) reviewing = null;
     // export-progress only fires for a frame that was written.
     if (e.kind === "export") exportDetail = null;
   }
@@ -686,6 +680,7 @@
   $effect(() => {
     return onEvent("job-done", (e) => {
       if (e.generation !== rollGeneration) return;
+      const wanted = e.kind === "heal" && e.index === reviewing;
       jobEnded(e);
       if (e.kind === "heal") {
         // Unconditional on index, unlike the current-frame block below:
@@ -694,10 +689,7 @@
         // completion -- the registry says this frame's cache now matches,
         // full stop, whether or not it's the frame on screen.
         healedCached[e.index] = true;
-        if (e.index === reviewing) {
-          reviewing = null;
-          if (frameOnScreen && e.index === currentIndex) viewer?.showHeal();
-        }
+        if (wanted && frameOnScreen && e.index === currentIndex) showCleaned();
       }
       // Index-guarded on purpose: only refresh detections when the
       // completed job belongs to the frame still on screen (healed tiles
@@ -726,6 +718,13 @@
     });
   });
 
+  const JOB_NAMES: Record<JobKind, string> = {
+    detect: "looking for dust on",
+    heal: "cleaning",
+    export: "exporting",
+    prefetch: "opening",
+  };
+
   $effect(() => {
     // Mirrors job-error, minus the toast: a cancellation is the operator's
     // own action, so it gets a quiet activity-log line instead. Fires both
@@ -735,7 +734,7 @@
       if (e.generation !== rollGeneration) return;
       jobEnded(e);
       const fileName = roll?.frames[e.index]?.file_name ?? `frame ${e.index}`;
-      logOnly("info", `Cancelled ${e.kind} for ${fileName}`);
+      logOnly("info", `Stopped ${JOB_NAMES[e.kind]} ${fileName}`);
     });
   });
 
@@ -750,6 +749,7 @@
       if (e.generation !== rollGeneration) return;
       if (queueOpen) void refreshQueueSnapshot();
       queueProgress = null; // the worker stopped, so nothing is running now
+      reviewing = null;
       cancellingKey = null; // ...so there is nothing left to be cancelling
       placeholderExportWarned = false; // next export batch warns afresh
       // Grace-period cleanup instead of a blanket wipe: a same-generation
@@ -789,17 +789,22 @@
       const engineName = {
         lama: "LaMa",
         placeholder: "placeholder model",
-        "no-model": "without the model",
+        "no-model": "no model",
       }[e.engine];
-      logOnly("info", `Exported ${roll.frames[e.index].file_name} (healing: ${engineName})`);
+      logOnly("info", `Exported ${roll.frames[e.index].file_name} (cleaned with: ${engineName})`);
       if (e.engine === "placeholder" && !placeholderExportWarned) {
         placeholderExportWarned = true;
         pushError(
-          "Exporting with the placeholder healing model: download the real one and re-export",
+          "Exporting with the placeholder cleaning model: download the real one and re-export",
         );
       }
     });
   });
+
+  const EXPORT_STAGES: Record<string, string> = {
+    detecting: "looking for dust",
+    healing: "cleaning",
+  };
 
   // Un-healed approved frames re-run detect + heal during export -- minutes
   // per frame with a real inpainting model. These events keep the export
@@ -810,8 +815,8 @@
     return onEvent("export-frame-stage", (e) => {
       const frame = frameOf(e);
       if (!frame) return;
-      exportDetail = `${frame.file_name}: ${e.stage}`;
-      queueProgress = { stage: e.stage };
+      exportDetail = `${frame.file_name}: ${EXPORT_STAGES[e.stage] ?? e.stage}`;
+      queueProgress = { stage: EXPORT_STAGES[e.stage] ?? e.stage };
     });
   });
 
@@ -819,7 +824,7 @@
     return onEvent("export-heal-progress", (e) => {
       const frame = frameOf(e);
       if (!frame) return;
-      exportDetail = `${frame.file_name}: healing ${e.done}/${e.total}`;
+      exportDetail = `${frame.file_name}: cleaning ${e.done} of ${e.total}`;
       queueProgress = { done: e.done, total: e.total };
     });
   });
@@ -963,7 +968,7 @@
     }
     const dir = roll.dir;
     const ok = await confirm(
-      "Clear sensitivity, smallest mark, approvals, brush strokes, and exported flags for every frame in this roll? Detection caches and thumbnails are kept, so re-detecting is instant.",
+      "Clear what you set, painted and checked off for every frame in this roll? The dust that was found is kept, so this takes no new search.",
       { title: "Reset roll decisions", kind: "warning" },
     );
     if (!ok) return;
@@ -1219,23 +1224,6 @@
     await exportTo(target, false, generation);
   }
 
-  async function healApproved() {
-    const generation = rollGeneration;
-    await decisionsSent();
-    if (!roll || generation !== rollGeneration) return;
-    // Back of queue (front: false) for every approved frame, in frame order,
-    // so this never jumps ahead of a job the operator already queued
-    // in-viewer via d/h.
-    for (const frame of roll.frames) {
-      if (!frame.approved) continue;
-      try {
-        await ipc.enqueueJob("heal", frame.index, false);
-      } catch (e) {
-        pushError(String(e));
-      }
-    }
-  }
-
   // Thrown for a scan that another one, or a roll, took the place of. The
   // operator has picked a file by then, and must not take it for saved.
   const SCAN_CLOSED = "the scan was closed; nothing exported";
@@ -1263,11 +1251,12 @@
     }
     heldScan = null;
     const { changed_pixels, rehealed } = result;
-    const reason = rehealed ? "; healed again first because the settings had changed" : "";
-    pushInfo(`exported ${changed_pixels} changed pixel${changed_pixels === 1 ? "" : "s"}${reason}`);
+    const reason = rehealed ? " It was cleaned again first, because the marks had changed." : "";
+    const pixels = changed_pixels === 1 ? "1 pixel" : `${formatCount(changed_pixels)} pixels`;
+    pushInfo(`Saved ${dest.split(/[\\/]/).pop()}, with ${pixels} changed.${reason}`);
   }
 
-  /** "Export anyway" for the single scan. A heal made since is held again. */
+  /** "Save anyway" for the single scan. A heal made since is held again. */
   async function exportHeldScan() {
     if (!info || !heldScan || exportingSingle) return;
     const { dest, rev } = heldScan;
@@ -1440,6 +1429,7 @@
     const seq = ++activationSeq;
     const index = currentIndex;
     loading = "Opening frame";
+    overlay.enabled = true;
     overlay.threshold = roll.frames[index].threshold;
     overlay.minArea = roll.frames[index].min_area;
     // Snapshot for the restore-case heal-inputs capture below: the slider
@@ -1518,7 +1508,26 @@
     // this is what lets the badge/status fragment keep showing "healed"
     // across a re-activation, not just within one continuous view.
     probeHealedCached(index);
+    void returnToCleaned(index);
     prefetchNeighbors(index);
+  }
+
+  /** A frame that was cleaned before opens the way it was left: cleaned. */
+  async function returnToCleaned(index: number) {
+    reviewing = null;
+    if (revs.healed > 0) {
+      // After the viewer has gone over to the frame, which shows the scan.
+      await tick();
+      if (frameOnScreen && index === currentIndex) showCleaned();
+      return;
+    }
+    if (!healedCached[index]) return;
+    reviewing = index;
+    // It comes from the cache, so nothing is cleaned anew. Not for a frame the
+    // operator only passes on the way to another.
+    setTimeout(() => {
+      if (reviewing === index && currentIndex === index && frameOnScreen) void queueHeal(index);
+    }, 250);
   }
 
   // Warms the immediate next/previous frames into the registry so stepping
@@ -1560,22 +1569,39 @@
     return reported.finally(() => unsaved.delete(reported));
   }
 
-  // Approves in place. This used to auto-advance to the next unapproved
-  // frame; the operator asked for it back out -- moving on is , and .'s job.
+  // Checks off in place, for the key and the menu. Going on to the next frame
+  // is what the main button says it does, see `checkAndGoOn`.
   function approveCurrent() {
     if (!roll || !frameOnScreen) return;
+    if (!canCheck(stage)) {
+      const first = stage === "clean" || stage === "again" || stage === "cleaning";
+      pushInfo(first ? "Clean this frame first, then check it off" : "Look for dust on this frame first");
+      return;
+    }
     roll.frames[currentIndex].approved = true;
     roll.frames[currentIndex].look_again = false;
     void saveDecision(ipc.approveFrame(currentIndex, true, roll.generation));
   }
 
+  async function checkAndGoOn() {
+    if (!roll) return;
+    approveCurrent();
+    const next = nextUnchecked(roll.frames, currentIndex);
+    if (next !== null) await selectFrame(next);
+  }
+
+  /** What was checked was the result of other marks. */
+  function uncheck(index: number) {
+    if (!roll?.frames[index].approved) return;
+    roll.frames[index].approved = false;
+    roll.frames[index].look_again = false;
+    delete held[index];
+    void saveDecision(ipc.unapproveFrame(index, roll.generation));
+  }
+
   // Inverse of approveCurrent: un-marks the current frame.
   function unapproveCurrent() {
-    if (!roll || !frameOnScreen) return;
-    roll.frames[currentIndex].approved = false;
-    roll.frames[currentIndex].look_again = false;
-    delete held[currentIndex];
-    void saveDecision(ipc.unapproveFrame(currentIndex, roll.generation));
+    if (frameOnScreen) uncheck(currentIndex);
   }
 
   const thresholds = new ThresholdSaver(async ({ index, generation, ...filter }) => {
@@ -1624,7 +1650,9 @@
   }
 
   function onThresholdInput() {
+    viewer?.show("marks");
     if (!roll || rollGeneration === null) return;
+    uncheck(currentIndex);
     const filter = markFilter();
     roll.frames[currentIndex].threshold = filter.threshold;
     roll.frames[currentIndex].min_area = filter.minArea;
@@ -1689,6 +1717,7 @@
     try {
       await ipc.enqueueJob("heal", index, true);
     } catch (e) {
+      reviewing = null;
       pushError(String(e));
     }
   }
@@ -1719,6 +1748,8 @@
       // only the heal job keeps this simple and avoids a redundant detect
       // dispatch; see task-3-report.md for the deviation from the brief's
       // enqueue-detect-then-heal dance.
+      uncheck(currentIndex);
+      reviewing = currentIndex;
       await queueHeal(currentIndex);
       return;
     }
@@ -1731,8 +1762,10 @@
     // whatever the inputs drifted to by the time the invoke resolved.
     const healFilter = markFilter();
     const healStrokes = currentStrokes();
+    const { id } = info;
     try {
-      await ipc.healFrame(info.id, healFilter, healStrokes);
+      await ipc.healFrame(id, healFilter, healStrokes);
+      cleanedScan = id;
       const key = strokeKey();
       if (key) {
         healInputs[key] = { ...healFilter, strokeCount: healStrokes.length };
@@ -1742,6 +1775,20 @@
     } finally {
       healing = false;
     }
+  }
+
+  // The single scan that was cleaned, until its cleaned version is on screen:
+  // the event that brings it can come after the answer.
+  let cleanedScan: number | null = $state(null);
+  $effect(() => {
+    if (cleanedScan === null || revs.healed === 0) return;
+    if (cleanedScan === info?.id) untrack(showCleaned);
+    cleanedScan = null;
+  });
+
+  /** Shows the result, unless the operator has gone on to change the marks. */
+  function showCleaned() {
+    if (!healStale && viewer?.tool() === null) viewer.showHeal();
   }
 
   async function downloadModel(asset: ModelAsset) {
@@ -1803,8 +1850,9 @@
     });
   });
 
-  // Three-zone status bar strings. Pure composition lives in lib/status.ts
-  // (tested there); these derived calls just wire in the live state. Each
+  // What the panel and the top bar go by. Pure composition lives in
+  // lib/stage.ts and lib/status.ts (tested there); these derived calls just
+  // wire in the live state. Each
   // snapshots `roll` into a local const first: TS's narrowing of the
   // `$state`-declared `roll` does not survive into the `.filter` closures
   // below without it.
@@ -1817,26 +1865,25 @@
     const r = roll;
     return r ? r.frames[currentIndex].defect_count : null;
   });
-  const statusLeft = $derived.by(() => {
+  // The roll is gone through for dust, which waits for the film type.
+  const searching = $derived.by(() => roll !== null && !scanDone && canDetect && film !== null);
+  const stage = $derived.by(() => {
     const r = roll;
-    return composeLeft({
-      fileName: r ? r.frames[currentIndex].file_name : scanFileName,
-      position: r ? { index: currentIndex, total: r.frames.length } : null,
-      defectCount,
-      ...markFilter(),
-      healed: revs.healed > 0,
-      // Roll-only (single-image mode has no heal-cache probe -- `revs.healed`
-      // already covers it there). Absent entry reads as false, same as
-      // `healedCached`'s own "never probed" default.
-      healedCached: r ? (healedCached[currentIndex] ?? false) : false,
-      healStale,
-      // Live call, not a snapshot: brushStatus() reads the Viewer's $state
-      // (brushMode/brushRadius), so this derived re-evaluates whenever the
-      // brush is toggled or resized -- the same mechanism the old
-      // `{#if viewer?.brushStatus()}` markup relied on. `viewer` itself is
-      // $state too, so binding it after mount also retriggers this.
-      brushStatus: viewer?.brushStatus() ?? null,
-      selection: viewer?.selectionStatus() ?? null,
+    const frame = r?.frames[currentIndex];
+    const healJob = Object.values(jobStates).some(
+      (job) => job.kind === "heal" && job.index === currentIndex,
+    );
+    return stageOf({
+      onScreen: frameOnScreen,
+      // A frame that has had its turn does not wait for the rest of the roll.
+      looking: isDetecting || (searching && defectCount === null),
+      cleaning: isHealing || healJob || (r !== null && reviewing === currentIndex),
+      cleaned: revs.healed > 0 && !healStale,
+      outdated: revs.healed > 0,
+      marks: defectCount,
+      painted: currentStrokes().some((s) => !s.erase),
+      checked: frame !== undefined && isChecked(frame),
+      error: frame?.error,
     });
   });
   const statusActivity = $derived.by(() => {
@@ -1850,7 +1897,7 @@
       isDetecting,
       detectProgress,
       roll: r !== null,
-      scanDone,
+      scanDone: !searching,
       scannedCount: r ? r.frames.filter((f) => f.defect_count !== null || f.error).length : 0,
       totalCount: r ? r.frames.length : 0,
     });
@@ -1859,43 +1906,27 @@
     const r = roll;
     return r ? r.frames.some((f) => isJpeg(f.file_name)) : isJpeg(scanFileName ?? "");
   });
-  // What would heal right now, for the Heal buttons to say when it is less
-  // than the real model.
-  const healingEngine = $derived.by(() => models?.healing ?? "lama");
   const colourNote = $derived.by(() => {
     if (!frameOnScreen || !info?.profile_ignored) return null;
     return "Colours are approximate: the scan's colour profile could not be used";
   });
-  const statusRight = $derived.by(() => {
-    const r = roll;
-    if (!models) return "checking the models";
-    return composeRight({
-      roll: r !== null,
-      approvedCount: r ? r.frames.filter((f) => f.approved).length : 0,
-      totalCount: r ? r.frames.length : 0,
-      queuedJobCount,
-      healingEngine: models.healing,
-      detector: models.detector?.name ?? null,
-    });
-  });
-
   announceChanges(() => {
     if (!frameOnScreen) return null;
     if (!roll) return scanFileName;
     const { file_name, approved, look_again } = roll.frames[displayedIndex];
     const place = `${file_name}, ${displayedIndex + 1} of ${roll.frames.length}`;
-    if (look_again) return `${place}, approved, look again`;
-    return approved ? `${place}, approved` : place;
+    if (look_again) return `${place}, check again`;
+    return approved ? `${place}, checked` : place;
   });
   announceChanges(() => {
     if (!frameOnScreen || defectCount === null) return null;
-    return `${formatCount(defectCount)} ${defectCount === 1 ? "defect" : "defects"}`;
+    return countMarks(defectCount);
   }, true);
   // The kind of work without its progress, which would never stop talking.
-  announceChanges(() => statusActivity?.split(" ")[0]);
+  announceChanges(() => statusActivity?.match(/^\D*\b/)?.[0].trim());
   announceChanges(() => {
     if (!frameOnScreen || revs.healed === 0) return null;
-    return healStale ? "The heal is out of date" : "Healed";
+    return healStale ? "The marks have changed since this was cleaned" : "Cleaned";
   }, true);
   announceChanges(() => colourNote);
   announceChanges(() => viewer?.selectionStatus());
@@ -1910,7 +1941,7 @@
   $effect(() =>
     keepFocus(() => [
       document.querySelector<HTMLElement>("[role=application]"),
-      document.querySelector<HTMLElement>(".toolbar button:enabled"),
+      document.querySelector<HTMLElement>(".topbar button:enabled"),
     ]),
   );
 
@@ -1963,6 +1994,7 @@
     if (!key) return;
     strokeStore = { ...strokeStore, [key]: { strokes, redo } };
     if (roll) {
+      uncheck(displayedIndex);
       // Mirror into the frame like onThresholdInput does for threshold:
       // the heal-inputs captures read roll.frames[i].strokes as persisted
       // truth, and without this mirror they would read the open-time seed
@@ -1985,6 +2017,9 @@
       void saved.then(() => probeHealedCached(index));
     }
   }
+
+  const closePanel = () => (panel = null);
+  const sidePanelOpen = $derived(panel !== null && !shortcutsOpen);
 
   function togglePanel(name: NonNullable<typeof panel>) {
     panel = panel === name ? null : name;
@@ -2011,13 +2046,92 @@
   /** Escape: one press ends one thing, the topmost first. */
   function leave() {
     if (shortcutsOpen) panel = null;
+    else if (openShown) openShown = false;
     else if (viewer?.leave()) return;
     else if (panel) panel = null;
     else if (filmShown) closeFilmPanel();
     else offerDismissed = true;
   }
 
+  /** The one next step of the frame, as the panel's main button. */
+  const main = $derived.by((): { label: string; run?: () => void } | null => {
+    // The question has a button of its own then.
+    if (offerShown || filmShown) {
+      if (filmOpen || !(stage === "clean" || stage === "again" || stage === "cleaning" || canCheck(stage)))
+        return null;
+    }
+    const next = roll ? nextUnchecked(roll.frames, currentIndex) : null;
+    switch (stage) {
+      case "opening":
+        return { label: "Opening" };
+      case "look":
+        return { label: "Look for dust", run: requestDetect };
+      case "unread":
+        return { label: "Try again", run: requestDetect };
+      case "looking":
+        return { label: "Looking for dust" };
+      case "clean":
+        return { label: "Clean this frame", run: requestHeal };
+      case "again":
+        return { label: "Clean again", run: requestHeal };
+      case "cleaning":
+        return { label: "Cleaning" };
+      case "check":
+      case "empty":
+        if (!roll) {
+          if (stage === "empty") return null;
+          return exportingSingle ? { label: "Saving" } : { label: "Save cleaned scan...", run: exportSingle };
+        }
+        return { label: next === null ? "Looks good" : "Looks good, next frame", run: checkAndGoOn };
+      case "checked":
+        return next === null ? null : { label: "Next frame", run: () => void selectFrame(next) };
+    }
+  });
+
+  const other = $derived.by(() => {
+    if (!roll || !frameOnScreen) return null;
+    const index = currentIndex;
+    if (stage === "cleaning") return { label: "Stop", run: () => void stopCleaning(index) };
+    if (roll.frames[index].approved) return { label: "Leave out of export", run: unapproveCurrent };
+    if (index + 1 >= roll.frames.length) return null;
+    return { label: "Skip this frame", run: () => stepFrame(1) };
+  });
+
+  async function stopCleaning(index: number) {
+    cancellingKey = `heal:${index}`;
+    try {
+      await ipc.cancelJob("heal", index);
+    } catch (e) {
+      cancellingKey = null;
+      pushError(String(e));
+    }
+  }
+
+  const checkedCount = $derived.by(() => roll?.frames.filter(isChecked).length ?? 0);
+  const exportCount = $derived.by(() => roll?.frames.filter((f) => f.approved).length ?? 0);
+  // With everything checked, exporting is the next thing to do.
+  const allChecked = $derived.by(() => roll !== null && checkedCount === roll.frames.length);
+  const FILM_NAMES: Record<Film, string> = { negative: "Negative film", slide: "Slide or raw film" };
+
+  // The two ways to open something, behind one button.
+  let openShown = $state(false);
+  let openMenu: HTMLElement | undefined = $state();
+
+  function choose(how: () => Promise<void>) {
+    openShown = false;
+    void how();
+  }
+
+  const panelCommands: Record<PanelCommand, "models" | "queue" | "log"> = {
+    showModels: "models",
+    showQueue: "queue",
+    showActivity: "log",
+  };
+
   const appActions: Record<AppAction, () => void> = {
+    main: () => {
+      if (!sidePanelOpen) main?.run?.();
+    },
     detect: () => void requestDetect(),
     heal: () => void requestHeal(),
     filmType: () => void openFilmPanel(),
@@ -2047,6 +2161,8 @@
   function runMenuCommand(command: MenuCommand) {
     if (command in fileCommands) {
       void fileCommands[command as FileCommand]();
+    } else if (command in panelCommands) {
+      togglePanel(panelCommands[command as PanelCommand]);
     } else if ((command === "undo" || command === "redo") && keepsKey(document.activeElement, "z")) {
       // The key came by here and was left to the text field, whose own undo
       // is not in the menu any more.
@@ -2066,6 +2182,8 @@
     });
     if (!shortcut) return;
     const { action } = shortcut;
+    // Holding return must not go from one step to the next.
+    if (action === "main" && e.repeat) return;
     if (shortcutsOpen && action !== "help" && action !== "leave") return;
     const onImage = e.target instanceof HTMLCanvasElement;
     if (keysOnImageOnly && !onImage && isSingleCharacter(shortcut)) return;
@@ -2077,139 +2195,78 @@
 <!-- blur failsafe: some webview drag cancels (Escape, leaving the window
      abruptly) never send a "leave" event, which would wedge the drop
      highlight on until the next drag. -->
-<svelte:window onkeydown={onWindowKey} onblur={() => (dropActive = false)} />
+<svelte:window
+  onkeydown={onWindowKey}
+  onblur={() => (dropActive = false)}
+  onpointerdown={(e) => {
+    if (!openMenu?.contains(e.target as Node)) openShown = false;
+  }}
+/>
 
-<div class={["shell", { "beside-panel": panel !== null && !shortcutsOpen }]}>
-  <header class="toolbar">
-    <!-- File group: always visible -->
-    <div class="toolbar-group">
-      <button class="btn" title="Open scan" onclick={openScan} disabled={loading !== null}>
-        <Icon name="scan" /> Open scan
-      </button>
-      <button class="btn" title="Open roll (folder)" onclick={openRoll} disabled={loading !== null}>
-        <Icon name="roll" /> Open roll
-      </button>
-    </div>
-
-    <!-- Frame group: visible when info exists -->
-    {#if info}
-      <div class="toolbar-group">
-        {#if canDetect}
-          <button
-            class="btn"
-            title="Film type (f)"
-            aria-expanded={filmShown}
-            aria-controls={filmShown ? "film-panel" : undefined}
-            onclick={openFilmPanel}
-            disabled={loading !== null || filmLocked}
-          >
-            Film: {film === null ? "not set" : FILMS[film].short}
-          </button>
-        {/if}
+<div class="shell">
+  <header class="topbar">
+    {#if roll || info}
+      <div class="open" bind:this={openMenu} onfocusout={(e) => {
+        // Not when the focus only drops: a click in WebKit gives a button none.
+        if (e.relatedTarget && !openMenu?.contains(e.relatedTarget as Node)) openShown = false;
+      }}>
         <button
           class="btn"
-          title={detected ? "Already detected; the slider re-thresholds live" : "Detect (d)"}
-          onclick={requestDetect}
-          disabled={loading !== null || isDetecting || detected}
+          aria-expanded={openShown}
+          aria-controls="open-choices"
+          disabled={loading !== null}
+          onclick={() => (openShown = !openShown)}>Open...</button
         >
-          <Icon name="detect" /> {isDetecting ? "Detecting..." : detected ? "Detected" : "Detect"}
-        </button>
-        <button
-          class="btn btn-primary"
-          title={`Heal (h)${HEALING_HINT[healingEngine]}`}
-          onclick={requestHeal}
-          disabled={loading !== null || isDetecting || isHealing || !info}
-        >
-          <Icon name="heal" /> {isHealing ? "Healing..." : "Heal"}
-        </button>
-        {#if !roll}
-          <button class="btn" title="Export" onclick={exportSingle} disabled={revs.healed === 0 || exportingSingle}>
-            <Icon name="export" /> {exportingSingle ? "Exporting..." : "Export"}
-          </button>
-          {#if hasJpegs}<JpegFormat bind:format={jpegFormat} />{/if}
-        {/if}
+        <div id="open-choices" class="choices" hidden={!openShown}>
+          <button class="btn" onclick={() => choose(openRoll)}><Icon name="roll" /> Open roll</button>
+          <button class="btn" onclick={() => choose(openScan)}><Icon name="scan" /> Open scan</button>
+        </div>
       </div>
+      <span class="title" title={roll?.dir}>{roll ? roll.dir.split(/[\\/]/).pop() : scanFileName}</span>
+      {#if canDetect && film !== null}
+        <button
+          class="btn film-button"
+          title="Change the film type (f)"
+          aria-expanded={filmShown}
+          aria-controls={filmShown ? "film-panel" : undefined}
+          onclick={openFilmPanel}
+          disabled={loading !== null || filmLocked}>{FILM_NAMES[film]}</button
+        >
+      {/if}
+    {:else}
+      <span class="title">TheUnduster</span>
     {/if}
-
-    <!-- Roll group: visible when roll exists -->
+    <span class="spacer"></span>
+    {#if statusActivity}
+      <!-- Not live: it changes several times a second. App announces what
+           matters, see Announcer. -->
+      {const target = $derived(downloading ? ("models" as const) : ("queue" as const))}
+      {#if downloading || roll}
+        <button
+          class="activity"
+          aria-expanded={panel === target}
+          aria-controls={target === "models" ? "models-panel" : "job-queue-panel"}
+          onclick={() => togglePanel(target)}
+        >
+          <span class="dot" aria-hidden="true"></span>{statusActivity}
+        </button>
+      {:else}
+        <span class="activity"><span class="dot" aria-hidden="true"></span>{statusActivity}</span>
+      {/if}
+    {/if}
     {#if roll}
-      <div class="toolbar-group">
-        {const lookAgain = $derived(roll.frames[currentIndex].look_again)}
-        {const approved = $derived(roll.frames[currentIndex].approved && !lookAgain)}
-        <!-- One button, not one for each state: it keeps the focus. -->
-        <button
-          class="btn"
-          title={approved ? "Unapprove (shift-a)" : "Approve (a)"}
-          onclick={approved ? unapproveCurrent : approveCurrent}
-          disabled={!frameOnScreen}
-        >
-          <Icon name={approved ? "unapprove" : "approve"} />
-          {approved ? "Unapprove" : lookAgain ? "Approve again" : "Approve"}
-        </button>
-        <button
-          class="btn btn-primary"
-          title={`Heal approved${HEALING_HINT[healingEngine]}`}
-          onclick={healApproved}
-          disabled={roll.frames.every((f) => !f.approved)}
-        >
-          <Icon name="heal" /> Heal approved
-        </button>
-        <button
-          class="btn"
-          title="Export approved: skips frames unchanged since their last export; shift-click re-exports everything"
-          onclick={exportApproved}
-          disabled={roll.frames.every((f) => !f.approved)}
-        >
-          <Icon name="export" /> Export approved
-        </button>
-        {#if hasJpegs}<JpegFormat bind:format={jpegFormat} />{/if}
-      </div>
-    {/if}
-
-    <!-- Adjust group: visible when info exists -->
-    {#if info}
-      <div class="toolbar-group">
-        <label>
-          Sensitivity
-          <input
-            type="range"
-            min="0.05"
-            max="0.95"
-            step="0.01"
-            bind:value={overlay.threshold}
-            oninput={onThresholdInput}
-          />
-          <span class="threshold-value">{overlay.threshold.toFixed(2)}</span>
-        </label>
-        <label title="Detected marks smaller than this are neither shown nor healed">
-          Smallest mark
-          <input
-            type="range"
-            min="0"
-            max={MIN_AREAS.length - 1}
-            step="1"
-            aria-valuetext={minAreaLabel(overlay.minArea)}
-            bind:value={
-              () => minAreaStop(overlay.minArea), (stop) => (overlay.minArea = MIN_AREAS[stop])
-            }
-            oninput={onThresholdInput}
-          />
-          <span class="threshold-value min-area-value">{minAreaLabel(overlay.minArea)}</span>
-        </label>
-      </div>
-    {/if}
-
-    {#if missingModels.length > 0}
-      <div class="toolbar-group">
-        <button
-          class="btn"
-          aria-expanded={panel === "models"}
-          aria-controls="models-panel"
-          onclick={() => togglePanel("models")}
-        >
-          <Icon name="download" /> Get models
-        </button>
-      </div>
+      <span class="count">{checkedCount} of {roll.frames.length} checked</span>
+      {#if hasJpegs}<JpegFormat bind:format={jpegFormat} />{/if}
+      <button
+        class={["btn", { "btn-primary": allChecked }]}
+        title="Saves the frames you checked to a folder, without those that are there already; shift-click saves all of them again"
+        onclick={exportApproved}
+        disabled={exportCount === 0}
+      >
+        {exportCount === 0
+          ? "Export..."
+          : `Export ${exportCount} ${exportCount === 1 ? "frame" : "frames"}...`}
+      </button>
     {/if}
   </header>
   <section class="stage">
@@ -2228,7 +2285,10 @@
         redoStrokes={currentRedoStrokes()}
         {onStrokesChange}
         onBrushLimit={(message) => pushError(message)}
-        onDetectionsChange={(count) => (liveDefectCount = count)}
+        onDetectionsChange={(count) => {
+          liveDefectCount = count;
+          if (roll) roll.frames[displayedIndex].defect_count = count;
+        }}
         onHealShown={healShown}
       />
     {:else if roll}
@@ -2253,10 +2313,15 @@
         </svg>
         <p class="empty-title" role="status">{emptyNote ?? "No scan open"}</p>
         <div class="empty-actions">
+          <button class="btn btn-primary" onclick={openRoll}><Icon name="roll" /> Open roll</button>
           <button class="btn" onclick={openScan}><Icon name="scan" /> Open scan</button>
-          <button class="btn" onclick={openRoll}><Icon name="roll" /> Open roll</button>
         </div>
-        <p class="hint">or drop a scan or a roll folder anywhere in this window</p>
+        <p class="hint">A roll is a folder of scans. You can also drop a folder or a scan here.</p>
+        <ol class="steps">
+          <li>TheUnduster marks the dust it finds.</li>
+          <li>You clean each frame and check the result.</li>
+          <li>You export the frames you checked. Your scans stay as they are.</li>
+        </ol>
         {#if missingModels.length > 0}
           <p class="hint">
             Still needed for the best results: the {missingModels.map((m) => m.name).join(" and the ")}
@@ -2293,6 +2358,7 @@
       <div class="drop-overlay" aria-hidden="true"></div>
     {/if}
   </section>
+  {#snippet question()}
   {#if offerShown && detectorAsset}
     <DetectorOffer
       asset={detectorAsset}
@@ -2309,11 +2375,68 @@
         current={film}
         ofRoll={roll !== null}
         locked={filmLocked}
+        primary={main === null}
         onChoose={chooseFilm}
         onDismiss={closeFilmPanel}
       />
     {/key}
-  {:else if filmHint && roll?.film}
+  {/if}
+  {/snippet}
+  {#snippet notes()}
+    {#if colourNote}<p class="note">{colourNote}.</p>{/if}
+    {#if models && models.healing !== "lama"}
+      <div class="note">
+        <p>
+          {models.healing === "placeholder"
+            ? "A stand-in cleans the marks for now, with grey patches."
+            : "Without the cleaning model, large marks are cleaned roughly."}
+        </p>
+        <button
+          class="btn"
+          aria-expanded={panel === "models"}
+          aria-controls="models-panel"
+          onclick={() => togglePanel("models")}>Get the cleaning model</button
+        >
+      </div>
+    {/if}
+  {/snippet}
+  {#snippet jpegChoice()}
+    {#if hasJpegs && revs.healed > 0}<JpegFormat bind:format={jpegFormat} />{/if}
+  {/snippet}
+  {#if info}
+    <FramePanel
+      covered={sidePanelOpen}
+      title={roll ? `Frame ${currentIndex + 1} of ${roll.frames.length}` : "This scan"}
+      fileName={(roll ? roll.frames[currentIndex].file_name : scanFileName) ?? ""}
+      {stage}
+      marks={defectCount}
+      reason={roll?.frames[currentIndex].error}
+      progress={stage === "cleaning" ? healProgress : isDetecting ? detectProgress : null}
+      {main}
+      {other}
+      question={(offerShown && detectorAsset) || filmShown ? question : undefined}
+      {notes}
+      beforeMain={roll ? undefined : jpegChoice}
+      showing={viewer?.showingNow() ?? "marks"}
+      canShowCleaned={revs.healed > 0}
+      onShow={(what: Showing) => viewer?.show(what)}
+      bind:threshold={overlay.threshold}
+      bind:minArea={overlay.minArea}
+      onFilter={onThresholdInput}
+      tool={viewer?.tool() ?? null}
+      brushSize={viewer?.brushSize() ?? 0}
+      selected={viewer?.selectedCount() ?? 0}
+      selection={viewer?.selectionStatus() ?? null}
+      canUndo={currentStrokes().length > 0}
+      canRedo={currentRedoStrokes().length > 0}
+      onTool={(action) => perform(action, false)}
+    />
+  {:else if roll}
+    <!-- So that the picture does not jump when it is there. -->
+    <div class="panel-room"></div>
+  {/if}
+  <div class="bands">
+  {#if filmHint && roll?.film && !filmShown}
     <FilmHint
       film={roll.film}
       onChange={(film) => chooseFilm(film, false)}
@@ -2340,6 +2463,7 @@
       onDismiss={() => (heldScan = null)}
     />
   {/if}
+  </div>
   {#if roll}
     <Filmstrip
       frames={roll.frames}
@@ -2347,78 +2471,166 @@
       {thumbVersions}
       {jobStates}
       {healedCached}
-      scanning={!scanDone}
+      scanning={searching}
       onSelect={selectFrame}
     />
   {/if}
-  <StatusBar
-    left={statusLeft}
-    activity={statusActivity}
-    note={colourNote}
-    right={statusRight}
-    modelsOpen={panel === "models"}
-    onToggleModels={() => togglePanel("models")}
-    logOpen={panel === "log"}
-    onToggleLog={() => togglePanel("log")}
-    {queueOpen}
-    onToggleQueue={() => togglePanel("queue")}
-    {shortcutsOpen}
-    onToggleShortcuts={() => togglePanel("shortcuts")}
+  <LogPanel entries={activityLog} id="activity-log-panel" open={panel === "log"} onClose={closePanel} />
+  <ModelsPanel
+    report={models}
+    cancelling={cancellingModels}
+    id="models-panel"
+    open={panel === "models"}
+    onClose={closePanel}
+    onDownload={downloadModel}
+    onCancel={cancelModelDownload}
+  />
+  <QueuePanel
+    entries={queueEntries}
+    id="job-queue-panel"
+    open={queueOpen}
+    onClose={closePanel}
+    onCancel={cancelQueueEntry}
+    onCancelAll={cancelAllQueueJobs}
   />
 </div>
 
 <Announcer lines={announcements} />
 
 <Toasts toasts={toastList} onDismiss={dismissToastById} />
-<!-- These panels render from load and toggle via `hidden` (see each
-     component's comment): the status bar's toggle buttons aria-controls
-     these ids, which must always resolve to real elements. -->
-<LogPanel entries={activityLog} id="activity-log-panel" open={panel === "log"} />
-<ModelsPanel
-  report={models}
-  cancelling={cancellingModels}
-  id="models-panel"
-  open={panel === "models"}
-  onDownload={downloadModel}
-  onCancel={cancelModelDownload}
-/>
-<QueuePanel
-  entries={queueEntries}
-  id="job-queue-panel"
-  open={queueOpen}
-  onCancel={cancelQueueEntry}
-  onCancelAll={cancelAllQueueJobs}
-/>
 {#if shortcutsOpen}
   <ShortcutsPanel bind:keysOnImageOnly onClose={() => (panel = null)} />
 {/if}
 
 <style>
   .shell {
-    display: flex;
-    flex-direction: column;
+    display: grid;
+    grid-template:
+      "top top" auto
+      "stage panel" minmax(0, 1fr)
+      "bands panel" auto
+      "strip strip" auto / minmax(0, 1fr) auto;
     height: 100vh;
     background: var(--bg-0);
     color: var(--text-1);
   }
-  /* A panel takes its room from the rest. On top of it, it would cover the
-     buttons at the right: zoom, export, and those of the questions below the
-     picture. The status bar runs on under both. */
-  .beside-panel > :global(:not(.status-bar)) {
-    margin-right: var(--panel-width);
+  .shell > :global(.filmstrip) {
+    grid-area: strip;
   }
-  header {
-    padding: var(--space-2);
+  .bands {
+    grid-area: bands;
+  }
+  .panel-room {
+    grid-area: panel;
+    width: var(--panel-width);
     background: var(--bg-1);
+    border-left: 1px solid var(--border);
   }
-  label {
+  .topbar {
+    grid-area: top;
     display: flex;
     align-items: center;
+    gap: var(--space-3);
+    min-height: 44px;
+    padding: var(--space-2) var(--space-3);
+    background: var(--bg-1);
+    border-bottom: 1px solid var(--border);
+    white-space: nowrap;
+  }
+  .open {
+    position: relative;
+  }
+  .choices {
+    position: absolute;
+    top: calc(100% + var(--space-1));
+    left: 0;
+    z-index: 10;
+    display: flex;
+    flex-direction: column;
     gap: var(--space-1);
+    padding: var(--space-2);
+    background: var(--bg-1);
+    border: 1px solid var(--control);
+    border-radius: var(--radius-2);
+  }
+  .choices[hidden] {
+    display: none;
+  }
+  .choices .btn {
+    justify-content: start;
+  }
+  .title {
+    font-weight: 600;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .film-button {
+    background: none;
+    box-shadow: none;
+    color: var(--text-2);
+    padding-inline: var(--space-1);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .spacer {
+    flex: 1;
+  }
+  .count,
+  .activity {
+    color: var(--text-2);
     font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+  .activity {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-family: inherit;
+    padding: var(--space-1);
+    min-height: 24px;
+    background: none;
+    border: none;
+  }
+  button.activity {
+    cursor: pointer;
+  }
+  button.activity:hover {
+    color: var(--text-1);
+  }
+  button.activity:focus-visible {
+    outline: 3px solid var(--focus);
+    outline-offset: 1px;
+  }
+  .dot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    margin-right: var(--space-2);
+    border-radius: 50%;
+    background: var(--accent);
+  }
+  .note {
+    display: flex;
+    flex-direction: column;
+    align-items: start;
+    gap: var(--space-2);
+    margin: 0;
+    font-size: var(--text-sm);
+    color: var(--text-2);
+  }
+  .note p {
+    margin: 0;
+  }
+  .steps {
+    margin: var(--space-3) 0;
+    padding-left: var(--space-5);
+    color: var(--text-2);
+    line-height: 1.8;
   }
   .stage {
-    flex: 1;
+    grid-area: stage;
     min-height: 0;
     position: relative;
   }
@@ -2453,8 +2665,9 @@
     display: flex;
     flex-direction: column;
     align-items: center;
+    justify-content: center;
     gap: var(--space-3);
-    margin-top: var(--space-6);
+    height: 100%;
   }
   .empty-art {
     width: 160px;
@@ -2482,8 +2695,4 @@
     pointer-events: none;
   }
 
-  /* As wide as its longest text, so the toolbar holds still while dragging. */
-  .min-area-value {
-    min-width: 7ch;
-  }
 </style>

@@ -1,14 +1,19 @@
+<script module lang="ts">
+  /** The ways to look at a frame. */
+  export type Showing = "original" | "marks" | "cleaned" | "divider";
+</script>
+
 <script lang="ts">
   import { onMount, untrack } from "svelte";
-  import Icon from "./Icon.svelte";
   import { ipc, type Bbox, type ImageInfo, type Mark, type MarkFilter, type MarkList, type MarkPlace } from "./ipc";
   import { describeMark, describeRegion, MAX_LISTED, sameFilter } from "./marks";
-  import { groupMarks, GROUP_RADIUS, RING_COLORS, RING_RADIUS } from "./rings";
+  import { groupMarks, GROUP_RADIUS, isOnRing, RING_COLORS, RING_RADIUS } from "./rings";
   import {
     boxOf,
     fitZoom,
     imageInView,
     imageToScreen,
+    ringForMark,
     ringsFor,
     screenToImage,
     toImage,
@@ -87,6 +92,11 @@
     canvasH: canvas.height,
   });
   let dragging = false;
+  // Where a press began that may still be a click, in CSS px on the canvas.
+  let pressedAt: Point | null = null;
+  const CLICK_SLACK = 4;
+  // The pointer is over a mark that a click would keep.
+  let overMark = $state(false);
   let needsFrame = true;
   let running = true;
   let rafId = 0;
@@ -184,15 +194,53 @@
   let painting = false;
   let livePoints: [number, number][] = [];
 
-  // Exposed to App (via bind:this) for its status line. Svelte 5 disallows
-  // exporting a $derived value directly from a component; a getter function
-  // is the supported instance-API shape, so App reads it each render.
-  export function brushStatus(): string | null {
-    if (brushMode === "off") return null;
-    return `${brushMode === "paint" ? "brush" : "erase"} ${Math.round(brushRadius)}px`;
+  const showing: Showing = $derived.by(() => {
+    if (wipeActive) return "divider";
+    if (showHealed) return "cleaned";
+    return overlay.enabled ? "marks" : "original";
+  });
+
+  // Exposed to App (via bind:this) for the panel beside the picture. Svelte 5
+  // disallows exporting a $derived value directly from a component; a getter
+  // function is the supported instance-API shape.
+  export function showingNow(): Showing {
+    return showing;
   }
 
-  /** The selected mark in words, for App's status line like the above. */
+  /** Shows the frame in one way; the cleaned ones only where there is one. */
+  export function show(what: Showing) {
+    if (what === "cleaned") return showHeal();
+    if (what === "divider") {
+      if (!wipeActive) toggleWipe();
+      return;
+    }
+    showHealed = false;
+    wipeActive = false;
+    overlay.enabled = what === "marks";
+    if (what === "original") {
+      brushMode = "off";
+      regionMode = false;
+      region = null;
+    }
+    requestFrame();
+  }
+
+  /** What is in the operator's hand. */
+  export function tool(): "paint" | "erase" | "area" | null {
+    if (brushMode !== "off") return brushMode;
+    return regionMode || region ? "area" : null;
+  }
+
+  export function brushSize(): number {
+    return Math.round(brushRadius);
+  }
+
+  /** How many marks "keep" would take now. */
+  export function selectedCount(): number {
+    return removable.length;
+  }
+
+  /** The selected mark in words, for the panel like the above. */
   export function selectionStatus(): string | null {
     const others = removable.length - chosen.length;
     if (region) return describeRegion(inRegion.length, others);
@@ -203,14 +251,15 @@
   export function viewStatus(): string | null {
     if (!healedAvailable) return null;
     if (wipeActive) return "Comparing before and after";
-    return showHealed ? "After healing" : "Before healing";
+    return showHealed ? "After cleaning" : "Before cleaning";
   }
 
-  /** Shows the healed frame, as space does. */
+  /** Shows the cleaned frame, as space does. */
   export function showHeal() {
     if (!healedAvailable) return;
     wipeActive = false;
     showHealed = true;
+    brushMode = "off";
     requestFrame();
   }
 
@@ -426,7 +475,7 @@
     requestFrame();
   });
 
-  const STROKE_LIMIT = "stroke limit reached for this frame; undo or heal to continue";
+  const STROKE_LIMIT = "There is no room for more brush strokes on this frame. Undo some to go on.";
 
   /** Finalizes a stroke: chunks it to the backend's per-stroke point cap
    * (a fit-zoom drag on a large scan can easily exceed it), pushes each
@@ -457,8 +506,42 @@
     }
   }
 
-  /** Removes `removable`: one erase stroke over the chosen marks, which `shown`
-   * then leaves out. */
+  /** Keeps one mark as it is, the one that was clicked. */
+  function keepMark(mark: MarkPlace) {
+    if (strokes.length >= MAX_STROKES) {
+      onBrushLimit?.(STROKE_LIMIT);
+      return;
+    }
+    const next = pushStroke(strokes, redoStrokes, eraseMarks([mark]));
+    current = -1;
+    onStrokesChange?.(next.strokes, next.redo);
+    requestFrame();
+  }
+
+  /** A click on the picture: on a ring it keeps that mark. A double ring is
+   * several marks, so it goes closer until each has its own. */
+  function clickAt(at: Point) {
+    if (showing !== "marks") return;
+    const now = view();
+    const mark = markAt(at);
+    if (mark) keepMark(mark);
+    else if (plainRings.groups.some((m) => isOnRing(ringForMark(m, now, GROUP_RADIUS), at))) {
+      zoomAt(Math.min(4, 1 / zoom), ...at);
+    }
+  }
+
+  /** The mark with its own ring at a point on the canvas; the smallest, where
+   * several rings lie over each other. */
+  function markAt(at: Point): MarkPlace | undefined {
+    const now = view();
+    return [...plainRings.single, ...removable]
+      .map((mark) => ({ mark, ring: ringForMark(mark, now, RING_RADIUS) }))
+      .filter(({ ring }) => isOnRing(ring, at))
+      .sort((a, b) => a.ring.r - b.ring.r)[0]?.mark;
+  }
+
+  /** Keeps `removable` as it is: one erase stroke over the chosen marks, which
+   * `shown` then leaves out. */
   function removeSelected() {
     if (chosen.length === 0) return;
     if (strokes.length >= MAX_STROKES) {
@@ -482,8 +565,8 @@
   function toggleRegionMode() {
     regionMode = !regionMode;
     if (regionMode) {
+      show("marks");
       brushMode = "off";
-      wipeActive = false;
     } else region = null;
     requestFrame();
   }
@@ -550,16 +633,20 @@
     if (!running) return; // stopped on unmount; do not re-arm the rAF loop
     if (renderer && needsFrame) {
       needsFrame = false;
+      // Only over the scan: on the cleaned frame they would cover what the
+      // operator is there to see.
+      const marksShown = showing === "marks";
+      const tint = { enabled: marksShown, threshold: overlay.threshold };
       if (wipeActive) {
         // Original left of the divider, healed right; each pass clears and
         // draws only its own scissored band, then a thin line marks the
         // divider itself.
         const divider = Math.round(canvas.width * wipeT);
-        renderer.draw(tilePaths(false), canvas.width, canvas.height, overlay, {
+        renderer.draw(tilePaths(false), canvas.width, canvas.height, tint, {
           x0: 0,
           x1: divider,
         });
-        renderer.draw(tilePaths(true), canvas.width, canvas.height, overlay, {
+        renderer.draw(tilePaths(true), canvas.width, canvas.height, tint, {
           x0: divider,
           x1: canvas.width,
         });
@@ -570,17 +657,16 @@
           canvas.height,
         );
       } else {
-        renderer.draw(tilePaths(), canvas.width, canvas.height, overlay);
+        renderer.draw(tilePaths(), canvas.width, canvas.height, tint);
       }
-      // Rings mark defects; they follow the overlay toggle (m) at every zoom
-      // rather than vanishing above 50% zoom -- the operator twice reported
-      // the old zoom cutoff as a bug.
-      if (overlay.enabled) {
-        // Dimmed while a slider refetch is in flight, for both colors
-        // below, so the operator can see the drawn circles are stale rather
-        // than trusting them at full strength.
-        const alpha = refreshPending ? 0.35 : 1.0;
-        const project = (marks: MarkPlace[], minR: number) => ringsFor(marks, view(), minR);
+      // Dimmed while a slider refetch is in flight, for both colors below, so
+      // the operator can see the drawn circles are stale rather than trusting
+      // them at full strength.
+      const alpha = refreshPending ? 0.35 : 1.0;
+      const project = (marks: MarkPlace[], minR: number) => ringsFor(marks, view(), minR);
+      // Rings go with the marks at every zoom rather than vanishing above 50%
+      // zoom -- the operator twice reported the old zoom cutoff as a bug.
+      if (marksShown) {
         const { single, groups } = plainRings;
         const rings = [
           ...project(single, RING_RADIUS),
@@ -593,7 +679,10 @@
           canvas.width,
           canvas.height,
         );
-        // What delete would remove is amber, so the operator can see it
+      }
+      // Also on the cleaned frame: z goes from one repair to the next there.
+      if (marksShown || removable.length > 0) {
+        // What delete would keep is amber, so the operator can see it
         // before pressing. A few px larger than the plain ring, so that the
         // highlight is visible even where it sits right beside a red one.
         const amber = project(removable, RING_RADIUS);
@@ -622,15 +711,10 @@
           renderer.drawStrokes(lines, color, canvas.width, canvas.height);
         }
       }
-      // Strokes are edit state, not a detector overlay: they stay visible
-      // regardless of the `m` tint toggle. The in-progress stroke (not yet
-      // committed to `strokes`) is appended so painting gives live feedback.
-      // The healed "after" view is the exception: strokes annotate the
-      // BEFORE state and sit exactly over the healed pixels the operator is
-      // trying to inspect, so the space toggle shows the result unobscured.
-      // Same rule for the wipe: its whole point is inspecting the healed
-      // side, and strokes painted across the divider would obscure it.
-      if (!showHealed && !wipeActive) {
+      // Strokes go with the marks: together they are what will be cleaned.
+      // The in-progress stroke (not yet committed to `strokes`) is appended so
+      // painting gives live feedback.
+      if (marksShown) {
         const allStrokes =
           painting && livePoints.length > 0
             ? [
@@ -708,9 +792,8 @@
    * brush on from off -- seeding the cursor at the current view center so the
    * brush ring appears somewhere visible immediately. */
   function toggleBrush(mode: "paint" | "erase") {
-    // Brushing annotates the BEFORE state; the wipe shows the AFTER. They
-    // can't both own the canvas, so turning the brush on drops the wipe.
-    if (wipeActive) wipeActive = false;
+    // Painting changes the marks, so those are what it has to show.
+    show("marks");
     regionMode = false;
     region = null;
     const turningOn = brushMode === "off";
@@ -761,8 +844,7 @@
    * it's a $state object owned by App, and this is the same mutation path
    * the m key has always used, so App's reactivity picks it up the same way. */
   function toggleOverlay() {
-    overlay.enabled = !overlay.enabled;
-    requestFrame();
+    show(showing === "marks" ? "original" : "marks");
   }
 
   function onWheel(e: WheelEvent) {
@@ -794,7 +876,15 @@
       requestFrame();
       return;
     }
-    if (!dragging) return;
+    if (!dragging) {
+      overMark = showing === "marks" && markAt([e.offsetX * dpr, e.offsetY * dpr]) !== undefined;
+      return;
+    }
+    if (pressedAt) {
+      // A hand is never quite still during a click.
+      if (Math.hypot(e.offsetX - pressedAt[0], e.offsetY - pressedAt[1]) < CLICK_SLACK) return;
+      pressedAt = null;
+    }
     // e.movementX/Y are CSS px but zoom relates image px to device px
     // (canvas.width is device px, see resize()), so convert to device px
     // here too or panning under-shoots by 1/dpr on HiDPI displays.
@@ -963,6 +1053,7 @@
     class={{
       brushing: brushMode !== "off" && !showHealed,
       selecting: regionMode,
+      "over-mark": overMark && brushMode === "off" && !regionMode,
       "focus-area": true,
     }}
     onwheel={onWheel}
@@ -982,6 +1073,7 @@
         return;
       }
       if (regionMode || e.shiftKey) {
+        show("marks");
         regionStart = pointInImage(e);
         region = null;
         current = -1;
@@ -989,8 +1081,11 @@
         return;
       }
       dragging = true;
+      pressedAt = [e.offsetX, e.offsetY];
     }}
     onpointerup={() => {
+      if (pressedAt) clickAt([pressedAt[0] * dpr, pressedAt[1] * dpr]);
+      pressedAt = null;
       dragging = false;
       regionStart = null;
       if (painting) {
@@ -1001,6 +1096,7 @@
       }
     }}
     onpointercancel={() => {
+      pressedAt = null;
       dragging = false;
       regionStart = null;
       painting = false;
@@ -1031,7 +1127,7 @@
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={wipePercent}
-      aria-valuetext={`${wipePercent}% before, ${100 - wipePercent}% after healing`}
+      aria-valuetext={`${wipePercent}% before, ${100 - wipePercent}% after cleaning`}
       style:left={`${wipeT * 100}%`}
       onwheel={onWheel}
       onpointerdown={(e) => {
@@ -1049,74 +1145,6 @@
     ></div>
   {/if}
   {#if !glError}
-    <div class="palette tool-palette">
-      <button
-          class={["btn", { "btn-toggle-on": brushMode === "paint" }]}
-          title="Paint mask (b)"
-          aria-label="Paint mask"
-          aria-pressed={brushMode === "paint"}
-          onclick={() => {
-            toggleBrush("paint");
-            canvas.focus();
-          }}><Icon name="paint" /> Paint</button
-        >
-        <button
-          class={["btn", { "btn-toggle-on": brushMode === "erase" }]}
-          title="Erase mask (e)"
-          aria-label="Erase mask"
-          aria-pressed={brushMode === "erase"}
-          onclick={() => {
-            toggleBrush("erase");
-            canvas.focus();
-          }}><Icon name="erase" /> Erase</button
-        >
-        <button
-          class={["btn", { "btn-toggle-on": overlay.enabled }]}
-          title="Overlay (m)"
-          aria-label="Toggle defect overlay"
-          aria-pressed={overlay.enabled}
-          onclick={() => {
-            toggleOverlay();
-            canvas.focus();
-          }}><Icon name="overlay" /> Overlay</button
-        >
-        <button
-          class={["btn", { "btn-toggle-on": wipeActive }]}
-          title="Compare before and after with a divider (c)"
-          aria-label="Compare before and after with a divider"
-          aria-pressed={wipeActive}
-          disabled={!healedAvailable}
-          onclick={() => {
-            toggleWipe();
-            canvas.focus();
-          }}><Icon name="compare" /> Compare</button
-        >
-        <button
-          class={["btn", { "btn-toggle-on": regionMode }]}
-          title="Select an area and remove all marks in it (r, or shift-drag)"
-          aria-pressed={regionMode}
-          onclick={() => {
-            toggleRegionMode();
-            canvas.focus();
-          }}><Icon name="select" /> Area</button
-        >
-        {#if removable.length > 0}
-          <button
-            class="btn"
-            title="They will not be healed; cmd-z brings them back (delete)"
-            onclick={() => {
-              removeSelected();
-              canvas.focus();
-            }}
-            >Remove {removable.length === 1
-              ? "mark"
-              : `${removable.length.toLocaleString("en")} marks`}</button
-          >
-        {/if}
-        {#if brushMode !== "off"}
-          <span class="radius-readout">{brushRadius}px</span>
-        {/if}
-    </div>
     <div class="palette zoom-palette">
       <button class="btn" title="Zoom out (-)" aria-label="Zoom out" onclick={zoomOut}>&minus;</button>
       <span class="zoom-readout">{Math.round(zoom * 100)}%</span>
@@ -1129,7 +1157,6 @@
 
 <style>
   .viewer-canvas-wrap {
-    container-type: inline-size;
     position: relative;
     overflow: hidden; /* the divider sticks out at either end */
     width: 100%;
@@ -1148,6 +1175,9 @@
   }
   canvas.selecting {
     cursor: crosshair;
+  }
+  canvas.over-mark {
+    cursor: pointer;
   }
   /* The line itself is drawn with the image; this is what takes hold of it. */
   .divider {
@@ -1186,30 +1216,11 @@
     border: 1px solid var(--border);
     border-radius: var(--radius-1);
   }
-  .tool-palette {
-    left: var(--space-3);
-    flex-wrap: wrap;
-    max-width: calc(100% - 2 * var(--space-3));
-  }
   .zoom-palette {
     right: var(--space-3);
   }
-  /* No room for both side by side, with a mark selected or a brush in hand. */
-  @container (max-width: 840px) {
-    .zoom-palette {
-      top: var(--space-3);
-      bottom: auto;
-    }
-  }
   .zoom-readout {
     min-width: 4ch;
-    text-align: center;
-    font-size: var(--text-sm);
-    color: var(--text-2);
-    font-variant-numeric: tabular-nums;
-  }
-  .radius-readout {
-    min-width: 5ch;
     text-align: center;
     font-size: var(--text-sm);
     color: var(--text-2);
