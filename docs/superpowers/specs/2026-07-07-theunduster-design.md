@@ -60,8 +60,8 @@ Three sub-projects, each with its own implementation plan:
   it learns grain is not dust). Auto-selected by image stats, user override.
 - Exports ONNX. Includes the benchmark harness: a hand-labelled test roll
   (colour and B&W) scored for precision/recall per defect type, with
-  Retouch4me output on the same roll as the bar. Not yet built and not
-  part of CI; regressions block release.
+  Retouch4me output on the same roll as the bar. Run by hand, not in CI: the
+  labelled roll does not exist yet. Regressions block release.
 
 ### 2. Core engine (Rust workspace, no UI dependency)
 
@@ -99,8 +99,8 @@ backup. A corrupt sidecar costs a review session, never a scan.
 
 ## UI and the smoothness contract
 
-Perceived smoothness is a requirement with budgets. CI does not measure them
-yet; they are checked by hand until a frame-time capture job exists:
+Perceived smoothness is a requirement with budgets. Nothing measures them
+automatically yet, in CI or elsewhere:
 
 | Interaction | Budget |
 |---|---|
@@ -165,8 +165,9 @@ TDD throughout.
   Noritsu; 8/16-bit; assorted ICC profiles). Property test for the
   bit-exactness guarantee: heal with mask M, assert all pixels outside M
   identical.
-- **Model:** the benchmark harness is not built yet and not in CI. Precision/recall
-  per defect type on the labelled test roll; regressions block release.
+- **Model:** precision/recall per defect type on the labelled test roll, from
+  `unduster_training.benchmark`. Run by hand before a release, not in CI (CI
+  only runs the harness's own unit tests); regressions block release.
 - **Performance:** pan/zoom frame-time capture on the largest corpus image
   against the budgets above. Planned; not automated and not part of CI.
 - **App:** Tauri command integration tests; end-to-end keyboard-flow test

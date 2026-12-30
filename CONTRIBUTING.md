@@ -55,9 +55,9 @@ npm run check
 uv run pytest
 ```
 
-CI also runs `npm audit --omit=dev` and `cargo deny check` (licences,
-advisories, sources; see `deny.toml`). CI does not measure performance or
-detector quality: there is no benchmark or frame-time budget job yet.
+CI also runs `npm run build`, `npm audit --omit=dev` and `cargo deny check`
+(licences, advisories, sources; see `deny.toml`). CI does not measure
+performance or detector quality: there is no benchmark or frame-time job yet.
 
 Guidelines:
 
