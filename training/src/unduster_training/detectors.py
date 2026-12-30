@@ -5,8 +5,9 @@
   segmentation model (the published-weights baseline path).
 - implied_mask: recover a competitor's effective mask from before/after pairs.
 
-The tiling here (512px, 64 overlap, edge-padded borders, averaged overlaps)
-is the reference behaviour for the Rust fd-infer crate.
+The tiling here (512px tiles that overlap by 64px or more and fade into each
+other there) is the reference behaviour for the Rust fd-infer crate, which does
+the same in bands of rows.
 """
 
 from pathlib import Path
@@ -34,6 +35,30 @@ def implied_mask(before: np.ndarray, after: np.ndarray, thresh: float = 0.004) -
     return np.abs(to_gray(after) - to_gray(before)) > thresh
 
 
+def tile_starts(n: int) -> list[int]:
+    """Tile positions along an axis of n pixels. The last tile is moved back to
+    end on the edge, so only an axis shorter than a tile needs padding."""
+    if n <= TILE:
+        return [0]
+    return [*range(0, n - TILE, TILE - OVERLAP), n - TILE]
+
+
+def blend_weights(starts: list[int]) -> np.ndarray:
+    """The share every tile has in the pixels it covers, one row per tile.
+
+    Shares add up to 1 at any pixel. A tile fades out over OVERLAP pixels
+    toward a side it shares: the model knows least about a tile's edge.
+    """
+    ramp = np.minimum(np.arange(1, TILE + 1, dtype=np.float32) / (OVERLAP + 1), 1)
+    weights = np.ones((len(starts), TILE), np.float32)
+    weights[1:] = ramp
+    weights[:-1] = np.minimum(weights[:-1], ramp[::-1])
+    sums = np.zeros(starts[-1] + TILE, np.float32)
+    for start, w in zip(starts, weights):
+        sums[start : start + TILE] += w
+    return np.stack([w / sums[start : start + TILE] for start, w in zip(starts, weights)])
+
+
 class OnnxDetector:
     def __init__(self, path: str | Path, threshold: float = 0.5):
         self.sess = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
@@ -59,22 +84,18 @@ class OnnxDetector:
     def probabilities(self, img: np.ndarray) -> np.ndarray:
         x = self._prep(img).astype(np.float32)
         _, h, w = x.shape
-        stride = TILE - OVERLAP
-        acc = np.zeros((h, w), np.float32)
-        weight = np.zeros((h, w), np.float32)
-        for y0 in range(0, max(h - OVERLAP, 1), stride):
-            for x0 in range(0, max(w - OVERLAP, 1), stride):
-                y1, x1 = min(y0 + TILE, h), min(x0 + TILE, w)
-                tile = x[:, y0:y1, x0:x1]
-                py, px = TILE - (y1 - y0), TILE - (x1 - x0)
-                if py or px:
-                    # edge mode: pad width may exceed axis size (reflect would raise)
-                    tile = np.pad(tile, ((0, 0), (0, py), (0, px)), mode="edge")
-                logits = self.sess.run(None, {self.input_name: tile[None]})[0][0, 0]
-                prob = 1.0 / (1.0 + np.exp(-logits))
-                acc[y0:y1, x0:x1] += prob[: y1 - y0, : x1 - x0]
-                weight[y0:y1, x0:x1] += 1.0
-        return acc / weight
+        x = np.pad(x, ((0, 0), (0, max(TILE - h, 0)), (0, max(TILE - w, 0))), mode="edge")
+        acc = np.zeros(x.shape[1:], np.float32)
+        ys, xs = tile_starts(h), tile_starts(w)
+        y_weights, x_weights = blend_weights(ys), blend_weights(xs)
+        for y0, wy in zip(ys, y_weights):
+            for x0, wx in zip(xs, x_weights):
+                at = np.s_[y0 : y0 + TILE, x0 : x0 + TILE]
+                logits = self.sess.run(None, {self.input_name: x[(slice(None), *at)][None]})[0][0, 0]
+                if not np.isfinite(logits).all():
+                    raise ValueError("the model gave a result that is not a number")
+                acc[at] += wy[:, None] * wx / (1.0 + np.exp(-logits))
+        return acc[:h, :w]
 
     def __call__(self, img: np.ndarray) -> np.ndarray:
         return self.probabilities(img) > self.threshold

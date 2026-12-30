@@ -1,8 +1,18 @@
+from pathlib import Path
+
 import numpy as np
 import pytest
 import torch
 
-from unduster_training.detectors import OnnxDetector, classical_detect, implied_mask
+from unduster_training.detectors import (
+    OVERLAP,
+    TILE,
+    OnnxDetector,
+    blend_weights,
+    classical_detect,
+    implied_mask,
+    tile_starts,
+)
 from unduster_training.export import export_onnx
 from unduster_training.model import UNet
 from unduster_training.train import save_checkpoint
@@ -68,3 +78,25 @@ def test_dynamic_channel_model_gets_clear_error(tmp_path):
     )
     with pytest.raises(ValueError, match="channel"):
         OnnxDetector(path)
+
+
+@pytest.mark.parametrize("n", [80, 512, 600, 960, 961, 5000])
+def test_tiles_cover_the_axis_and_fade_into_each_other(n):
+    starts = tile_starts(n)
+    assert starts[0] == 0 and starts[-1] == max(n - TILE, 0)
+    assert all(b - a <= TILE - OVERLAP for a, b in zip(starts, starts[1:]))
+    share = np.zeros(max(n, TILE), np.float32)
+    for start, w in zip(starts, blend_weights(starts)):
+        share[start : start + TILE] += w
+        assert np.abs(np.diff(w)).max() < 0.04  # no step where a tile begins or ends
+    np.testing.assert_allclose(share, 1, atol=1e-6)
+
+
+def test_output_that_is_not_a_number_is_an_error():
+    fixtures = Path(__file__).resolve().parents[2] / "engine" / "fixtures" / "bad-detectors"
+    det = OnnxDetector(fixtures / "nan-in-shadows.onnx")
+    img = np.full((600, 540), 0.8, np.float32)
+    det(img)
+    img[-1, -1] = 0
+    with pytest.raises(ValueError, match="not a number"):
+        det(img)

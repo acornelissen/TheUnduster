@@ -46,7 +46,7 @@ See [docs/user-manual.md](docs/user-manual.md) for how to use the app.
 - `engine/` — a Rust workspace of the crates the app is built on:
   - `fd-io` — decode/encode TIFF, PNG, JPEG at 8/16 bit into native-depth pixel buffers.
   - `fd-tiles` — display pyramids and the tiles cut from them.
-  - `fd-infer` — tiled ONNX defect detection (512px tiles, 64px overlap, probability averaging).
+  - `fd-infer` — tiled ONNX defect detection (512px tiles that overlap by 64px or more and fade into each other).
   - `fd-heal` — tiered healing: narrow defects are filled from the film around them (smooth tone plus real grain copied from a nearby patch), larger ones by ONNX inpainting topped up with the same kind of grain, with a bit-exactness guarantee outside the healed mask.
 - `training/` — a separate Python/uv pipeline that harvests real defects, trains the detector, exports it to ONNX, and benchmarks it against a labelled roll. Nothing here ships in the app except the exported `.onnx` files.
 - `docs/superpowers/` — design docs and implementation plans.

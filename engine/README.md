@@ -8,8 +8,9 @@ Rust workspace with the four core crates the desktop app is built on.
   read-only.
 - fd-tiles: display pyramids (2x box downsample to a single 512 tile)
   and a byte-bounded LRU tile cache.
-- fd-infer: tiled ONNX detection. 512px tiles, 64px overlap, edge
-  replicate padding, probability averaging. This must match
+- fd-infer: tiled ONNX detection. 512px tiles that overlap by 64px or
+  more and fade into each other there, cut straight from the native pixels
+  one row of tiles at a time. This must match
   training/src/unduster_training/detectors.py exactly; the parity test
   against committed fixtures is the proof.
 - fd-heal: defect components, tiered healing, and the bit-exactness
