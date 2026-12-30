@@ -134,6 +134,13 @@ pub fn in_row_order(defect: &Defect) -> Vec<(u32, u32)> {
     pixels
 }
 
+/// Where (x, y) is in `pixels`, which are in row order.
+fn find(pixels: &[(u32, u32)], x: i64, y: i64) -> Option<usize> {
+    pixels
+        .binary_search_by_key(&(y, x), |&(px, py)| (py as i64, px as i64))
+        .ok()
+}
+
 /// A set of pixels to fill, and what lies around each of them.
 pub struct Hole {
     pub pixels: Vec<(u32, u32)>,
@@ -151,11 +158,7 @@ pub struct Hole {
 impl Hole {
     /// `pixels` must be sorted by row, then column.
     pub fn new(pixels: Vec<(u32, u32)>, (width, height): (usize, usize)) -> Hole {
-        let find = |x: i64, y: i64| {
-            pixels
-                .binary_search_by_key(&(y, x), |&(px, py)| (py as i64, px as i64))
-                .ok()
-        };
+        let find = |x: i64, y: i64| find(&pixels, x, y);
         let mut inner = Vec::with_capacity(pixels.len());
         let mut outer = Vec::new();
         for (i, &(x, y)) in pixels.iter().enumerate() {
@@ -199,6 +202,14 @@ impl Hole {
             depth,
             image_size: (width, height),
         }
+    }
+
+    fn find(&self, x: i64, y: i64) -> Option<usize> {
+        find(&self.pixels, x, y)
+    }
+
+    fn contains(&self, x: i64, y: i64) -> bool {
+        self.find(x, y).is_some()
     }
 
     pub fn width(&self) -> f32 {
@@ -274,29 +285,40 @@ impl Hole {
         value
     }
 
+    /// The membrane solved on 2x2 blocks. A block with any film in it is
+    /// held at that film's mean, so even a rim one pixel wide survives.
     fn half_size_membrane(&self, known: &dyn Fn(i64, i64) -> Option<Rgb>) -> Vec<Rgb> {
-        let half = |&(x, y): &(u32, u32)| (x / 2, y / 2);
-        let mut pixels: Vec<(u32, u32)> = self.pixels.iter().map(half).collect();
-        pixels.sort_unstable_by_key(|&(x, y)| (y, x));
-        pixels.dedup();
-        let (width, height) = self.image_size;
-        let hole = Hole::new(pixels, (width.div_ceil(2), height.div_ceil(2)));
-        let value = hole.membrane(&|x, y| {
+        let film_in_block = |x: i64, y: i64| {
             let (mut sum, mut n) = ([0.0; 3], 0.0);
             for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                if let Some(v) = known(2 * x + dx, 2 * y + dy) {
+                let (x, y) = (2 * x + dx, 2 * y + dy);
+                // A donor has film where the hole is too. It is not the rim.
+                if self.contains(x, y) {
+                    continue;
+                }
+                if let Some(v) = known(x, y) {
                     add(&mut sum, v);
                     n += 1.0;
                 }
             }
             (n > 0.0).then(|| sum.map(|s| s / n))
-        });
+        };
+        let half = |&(x, y): &(u32, u32)| (x / 2, y / 2);
+        let mut blocks: Vec<(u32, u32)> = self.pixels.iter().map(half).collect();
+        blocks.sort_unstable_by_key(|&(x, y)| (y, x));
+        blocks.dedup();
+        blocks.retain(|&(x, y)| film_in_block(x as i64, y as i64).is_none());
+        let (width, height) = self.image_size;
+        let hole = Hole::new(blocks, (width.div_ceil(2), height.div_ceil(2)));
+        let value = hole.membrane(&film_in_block);
         self.pixels
             .iter()
             .map(|p| {
                 let (x, y) = half(p);
-                let at = hole.pixels.binary_search_by_key(&(y, x), |&(x, y)| (y, x));
-                at.map_or([0.0; 3], |i| value[i])
+                match hole.find(x as i64, y as i64) {
+                    Some(i) => value[i],
+                    None => film_in_block(x as i64, y as i64).unwrap_or_default(),
+                }
             })
             .collect()
     }

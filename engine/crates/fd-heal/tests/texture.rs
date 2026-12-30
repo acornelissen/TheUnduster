@@ -158,3 +158,31 @@ fn grain_added_to_a_model_fill_is_real_and_neutral() {
         "grain is {ratio} of the film's"
     );
 }
+
+/// A mask can swallow almost everything, from a wide brush or a detector
+/// gone wrong. What film is left must still set the tone, never black.
+#[test]
+fn a_hole_with_only_a_sliver_of_film_around_it_keeps_the_tone() {
+    let clean = grey(200, 200, |x, y| 0.3 + (x + y) as f32 / 1000.0);
+    let masked = |hole: &dyn Fn(u32, u32) -> bool| -> Vec<bool> {
+        (0..200 * 200).map(|i| hole(i % 200, i / 200)).collect()
+    };
+    let inside = |lo: u32, hi: u32, x: u32, y: u32| x.min(y) >= lo && x.max(y) < hi;
+    let border = masked(&|x, y| inside(1, 199, x, y));
+    // Two defects with one pixel of film between them.
+    let moat = masked(&|x, y| inside(61, 141, x, y) || !inside(60, 142, x, y));
+    for (name, mask) in [("border", border), ("moat", moat)] {
+        let mut img = clean.clone();
+        damage(&mut img, &mask, 65535);
+        heal(&mut img, &mask, None).unwrap();
+        let (healed, truth) = (img.to_f32(), clean.to_f32());
+        // Outside the moat nothing but the moat itself is known, so only
+        // the hole it encloses can be held to the ramp.
+        let off = (0..200 * 200)
+            .filter(|&i| name == "border" || inside(61, 141, i % 200, i / 200))
+            .map(|i| (healed[i as usize] - truth[i as usize]).abs())
+            .fold(0.0, f32::max);
+        assert!(off < 0.01, "{name}: off by {off}");
+        assert!(healed.iter().all(|&v| v > 0.2), "{name}: black in the fill");
+    }
+}
