@@ -26,7 +26,7 @@ fn pixel_budget_bytes() -> usize {
 }
 
 /// A quarter of the machine's memory: the rest is for the models, the system
-/// and the image editor next to this app. At least one healed 100-megapixel
+/// and the image editor next to this app. At least one detected 100-megapixel
 /// frame, and no more than a roll has use for.
 fn budget_for(memory: Option<usize>) -> usize {
     memory.map_or(4 * GB, |bytes| (bytes / 4).clamp(2 * GB, 12 * GB))
@@ -60,39 +60,37 @@ fn physical_memory() -> Option<usize> {
 /// that adds pixels: an activation or prefetch, but also a heal, which more
 /// than doubles its frame, or a detection.
 pub(crate) fn make_room<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
-    let roll = app.state::<roll::RollState>();
-    // Best effort: without a roll, or before its first frame is on screen,
-    // there is nothing to evict.
-    if let Ok(Some(current)) = roll.current_index() {
-        let _ = evict_over_budget(
-            &app.state(),
-            &roll,
-            &app.state(),
-            current,
-            pixel_budget_bytes(),
-        );
-    }
+    // Best effort: a frame left resident for now is no reason to fail.
+    let _ = evict_over_budget(
+        &app.state(),
+        &app.state(),
+        &app.state(),
+        pixel_budget_bytes(),
+    );
 }
 
 /// Closes least-recently-viewed activated frames until retained pixel bytes
-/// fit the budget. The keep window around `current` is never evicted, so
-/// the window's worst case (three very large frames) may exceed the budget;
-/// that degrades to OS paging, never to a crash. The pinned frame (the one
-/// job worker's active job, if any) is a fourth exempt frame beyond
-/// current+/-1, but it is similarly bounded -- one worker, one pin -- so it
-/// degrades the same way as the window overhang rather than opening an
+/// fit the budget. The keep window around the frame on screen is never
+/// evicted, so the window's worst case (three very large frames) may exceed
+/// the budget; that degrades to OS paging, never to a crash. The pinned
+/// frame (the one job worker's active job, if any) is a fourth exempt frame
+/// beyond current+/-1, but it is similarly bounded -- one worker, one pin --
+/// so it degrades the same way as the window overhang rather than opening an
 /// unbounded exemption.
 fn evict_over_budget(
     images: &Mutex<Images>,
     roll: &roll::RollState,
     queue: &jobs::JobQueue,
-    current: usize,
     budget: usize,
 ) -> Result<(), String> {
-    // Held throughout, and by activation while it marks a frame as current:
-    // a frame going on screen cannot be picked from an outdated list. The
-    // roll's lock is only ever taken inside this one, never around it.
+    // Held throughout, also while asking which frame is current, and by
+    // activation while it marks one: a frame going on screen cannot be picked
+    // from an outdated answer. The roll's lock is only ever taken inside this
+    // one, never around it.
     let mut images = images.lock().map_err(|e| e.to_string())?;
+    let Some(current) = roll.current_index()? else {
+        return Ok(()); // nothing on screen yet, or no roll
+    };
     // The frame an active background job is operating on must not be pulled
     // out from under it, wherever it sits in the LRU order.
     let pinned = queue.pinned()?;
@@ -514,7 +512,7 @@ mod tests {
         let queue = jobs::JobQueue::default();
         queue.pin(Some(ids[1])).unwrap();
         let frame = images.lock().unwrap().retained_bytes(ids[0]).unwrap();
-        let evict = |budget| evict_over_budget(&images, &roll, &queue, 5, budget).unwrap();
+        let evict = |budget| evict_over_budget(&images, &roll, &queue, budget).unwrap();
 
         evict(6 * frame);
         assert_eq!(resident(&images, &roll, &ids), [true; 6]);
@@ -531,6 +529,26 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_that_goes_on_screen_while_eviction_waits_is_spared() {
+        // A heal lands while frame 5 is on screen, and its eviction has to
+        // wait for an activation that brings frame 0 back.
+        let dir = tempfile::tempdir().unwrap();
+        let (images, roll, ids) = six_frames(dir.path());
+        std::thread::scope(|s| {
+            let activating = images.lock().unwrap();
+            s.spawn(|| evict_over_budget(&images, &roll, &jobs::JobQueue::default(), 0).unwrap());
+            // Long enough for the eviction to reach the lock.
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            roll.touch(0).unwrap();
+            drop(activating);
+        });
+        assert_eq!(
+            resident(&images, &roll, &ids),
+            [true, true, false, false, false, false]
+        );
+    }
+
+    #[test]
     fn a_heal_that_lands_counts_against_the_budget() {
         let dir = tempfile::tempdir().unwrap();
         let (images, roll, ids) = six_frames(dir.path());
@@ -542,7 +560,7 @@ mod tests {
             let mask = Arc::new(vec![false; 40 * 30]);
             assert!(images.set_healed(ids[5], healed, pyramid, mask, None));
         }
-        evict_over_budget(&images, &roll, &jobs::JobQueue::default(), 5, budget).unwrap();
+        evict_over_budget(&images, &roll, &jobs::JobQueue::default(), budget).unwrap();
         assert_eq!(
             resident(&images, &roll, &ids),
             [false, false, true, true, true, true]

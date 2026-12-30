@@ -769,7 +769,7 @@ impl RollState {
     /// The most recently touched frame index -- i.e. the frame actually on
     /// screen, as opposed to a job's own `index`, which for a prefetch job is
     /// a neighbor rather than the displayed frame. `evict_over_budget` must
-    /// be called with this value (not the prefetch job's index) so the
+    /// go by this value (not the prefetch job's index) so the
     /// keep-window it derives protects the real current frame, never a
     /// neighbor being warmed in the background. None before any frame has
     /// ever been activated this roll.
