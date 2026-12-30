@@ -10,7 +10,13 @@
   import QueuePanel from "./lib/QueuePanel.svelte";
   import ShortcutsPanel from "./lib/ShortcutsPanel.svelte";
   import { composeQueueEntries, type QueueEntry, type QueueProgress } from "./lib/queue";
-  import { countQueuedJobs, isExportRunning, runningKindAt, type JobStates } from "./lib/jobstate";
+  import {
+    countQueuedJobs,
+    isExportRunning,
+    jobKey,
+    runningKindAt,
+    type JobStates,
+  } from "./lib/jobstate";
   import { isHealStale } from "./lib/heal";
   import { enqueueExport, healedFileName } from "./lib/export";
   import { routeDrop, type PathKind } from "./lib/drop";
@@ -81,26 +87,26 @@
     }
   }
 
+  function logOnly(level: "info" | "error", message: string) {
+    activityLog = pushLog(
+      activityLog,
+      { id: nextLogId++, time: new Date().toLocaleTimeString(), level, message },
+      100,
+    );
+  }
+
   // Every error site funnels through here: pushes an error toast and logs
   // it to the activity log (capped at 100, oldest dropped first). Message
   // copy is passed through verbatim from the call site.
   function pushError(message: string) {
     toastList = pushToast(toastList, "error", message, nextToastId++);
-    activityLog = pushLog(
-      activityLog,
-      { id: nextLogId++, time: new Date().toLocaleTimeString(), level: "error", message },
-      100,
-    );
+    logOnly("error", message);
   }
 
   // Info notes (e.g. the single-export summary) funnel through here.
   function pushInfo(message: string) {
     toastList = pushToast(toastList, "info", message, nextToastId++);
-    activityLog = pushLog(
-      activityLog,
-      { id: nextLogId++, time: new Date().toLocaleTimeString(), level: "info", message },
-      100,
-    );
+    logOnly("info", message);
   }
 
   function dismissToastById(id: number) {
@@ -125,7 +131,7 @@
   let healing = $state(false);
   let healProgress: { done: number; total: number } | null = $state(null);
   let detectProgress: { done: number; total: number } | null = $state(null);
-  // Roll-mode queue state: index -> { state, kind }, driven entirely by
+  // Roll-mode queue state, driven entirely by
   // job-queued/job-started/job-done/job-error/queue-idle. Single-image mode
   // never touches this (it invokes detect/heal directly and awaits them).
   // Deliberately NOT the source of a tracked "is the current frame busy"
@@ -210,12 +216,9 @@
   // `jobStates[currentIndex]` live, so navigating to a different frame while
   // a job is in flight immediately (and correctly) reports "not busy" here
   // without any listener needing to know the operator moved on.
-  // Roll-job status for the current frame. Pure derivations live in
-  // lib/jobstate.ts (tested there); these read the live map. `runningKindAt`
-  // returns null once the operator navigates away, since the map is keyed by
-  // index -- see its doc comment.
-  const rollDetecting = $derived(runningKindAt(jobStates, currentIndex, roll !== null) === "detect");
-  const rollHealing = $derived(runningKindAt(jobStates, currentIndex, roll !== null) === "heal");
+  // Pure derivations live in lib/jobstate.ts (tested there).
+  const rollDetecting = $derived(runningKindAt(jobStates, currentIndex) === "detect");
+  const rollHealing = $derived(runningKindAt(jobStates, currentIndex) === "heal");
   // Combined single-image + roll activity, for template/guard use so callers
   // don't need to know which mode is active.
   const isDetecting = $derived(detecting || rollDetecting);
@@ -332,14 +335,16 @@
 
   $effect(() => {
     return onEvent("job-queued", (e) => {
-      // Generation is the primary guard: a job event belongs to this
-      // session's open roll only if it was enqueued/run against the same
-      // generation `open_roll` handed back. Without this, a job queued
-      // just before a roll swap can land after the swap and be mistaken
-      // for a job against the NEW roll's same-index frame.
+      // Every job event carries the generation of the roll it was queued for
+      // (the one `open_roll` handed back): one queued just before a roll swap
+      // can arrive after it, and must not pass for a job on the NEW roll's
+      // same-index frame.
       if (e.generation !== rollGeneration) return;
       if (queueOpen) void refreshQueueSnapshot();
-      jobStates[e.index] = { state: "queued", kind: e.kind };
+      // The same job can be queued again while it runs (heal approved, then
+      // more strokes); it stays on show as running until it is done.
+      if (jobStates[jobKey(e)]?.state === "running") return;
+      jobStates[jobKey(e)] = { ...e, state: "queued" };
     });
   });
 
@@ -347,12 +352,7 @@
     return onEvent("job-started", (e) => {
       if (e.generation !== rollGeneration) return;
       if (queueOpen) void refreshQueueSnapshot();
-      // Index-in-jobStates guard stays as belt-and-braces: generation is
-      // the primary check above, but this also covers pre-generation
-      // edges (e.g. an event racing a listener re-subscribe) where an
-      // index was never actually queued this session.
-      if (!(e.index in jobStates)) return;
-      jobStates[e.index] = { state: "running", kind: e.kind };
+      jobStates[jobKey(e)] = { ...e, state: "running" };
       queueProgress = null; // a newly started job's progress starts fresh
       // Heal-inputs capture happens at job START, not completion: the worker
       // reads the frame's persisted threshold/strokes moments before this
@@ -370,18 +370,24 @@
     });
   });
 
+  /** What done, failed and cancelled have in common. */
+  function jobEnded(e: JobId) {
+    if (queueOpen) void refreshQueueSnapshot();
+    // Also when the job finished before its cancel took hold: that race is
+    // benign, the "cancelling" tag just must not outlive the row.
+    if (cancellingKey === `${e.kind}:${e.index}`) cancellingKey = null;
+    // A waiting job that was cancelled says nothing about the running one,
+    // whose progress this is.
+    if (jobStates[jobKey(e)]?.state === "running") queueProgress = null;
+    delete jobStates[jobKey(e)];
+    // export-progress only fires for a frame that was written.
+    if (e.kind === "export") exportDetail = null;
+  }
+
   $effect(() => {
     return onEvent("job-done", (e) => {
       if (e.generation !== rollGeneration) return;
-      if (queueOpen) void refreshQueueSnapshot();
-      // The job the operator was cancelling finished first: the race is
-      // benign, the "cancelling" tag just must not outlive the row.
-      if (cancellingKey === `${e.kind}:${e.index}`) cancellingKey = null;
-      // Index-in-jobStates guard stays as belt-and-braces: see the
-      // job-started listener's comment.
-      if (!(e.index in jobStates)) return;
-      delete jobStates[e.index];
-      queueProgress = null;
+      jobEnded(e);
       if (e.kind === "heal") {
         // Unconditional on index, unlike the current-frame block below:
         // `healApproved` queues a heal for every approved frame in the
@@ -407,50 +413,26 @@
   $effect(() => {
     return onEvent("job-error", (e) => {
       if (e.generation !== rollGeneration) return;
-      if (queueOpen) void refreshQueueSnapshot();
-      if (cancellingKey === `${e.kind}:${e.index}`) cancellingKey = null;
-      // Index-in-jobStates guard stays as belt-and-braces: see the
-      // job-started listener's comment.
-      if (!(e.index in jobStates)) return;
-      delete jobStates[e.index];
-      queueProgress = null;
-      // A failed export frame's narration must not linger once the job is
-      // gone -- export-progress won't fire to clear it for this frame.
-      if (e.kind === "export") exportDetail = null;
+      jobEnded(e);
       const fileName = roll?.frames[e.index]?.file_name ?? `frame ${e.index}`;
-      pushError(`Frame ${fileName}: ${e.message}`);
+      const message = `Frame ${fileName}: ${e.message}`;
+      // Nobody asked for a prefetch, and the scan or the frame's own opening
+      // reports a file that cannot be read.
+      if (e.kind === "prefetch") logOnly("error", message);
+      else pushError(message);
     });
   });
 
   $effect(() => {
-    // Mirrors job-error's cleanup, minus the error toast: a cancellation is
-    // the operator's own action, so it gets a quiet activity-log line
-    // instead. Fires both for queued jobs removed synchronously by
-    // cancel_job/cancel_all_jobs and for the running job once its
-    // cooperative abort actually lands.
+    // Mirrors job-error, minus the toast: a cancellation is the operator's
+    // own action, so it gets a quiet activity-log line instead. Fires both
+    // for queued jobs removed synchronously by cancel_job/cancel_all_jobs and
+    // for the running job once its cooperative abort actually lands.
     return onEvent("job-cancelled", (e) => {
       if (e.generation !== rollGeneration) return;
-      if (queueOpen) void refreshQueueSnapshot();
-      if (cancellingKey === `${e.kind}:${e.index}`) cancellingKey = null;
-      // Index-in-jobStates guard stays as belt-and-braces: see the
-      // job-started listener's comment.
-      if (!(e.index in jobStates)) return;
-      // Only a running job's cancellation clears the shared progress slot: a
-      // queued job being removed says nothing about the job that is running.
-      if (jobStates[e.index].state === "running") queueProgress = null;
-      delete jobStates[e.index];
-      if (e.kind === "export") exportDetail = null;
+      jobEnded(e);
       const fileName = roll?.frames[e.index]?.file_name ?? `frame ${e.index}`;
-      activityLog = pushLog(
-        activityLog,
-        {
-          id: nextLogId++,
-          time: new Date().toLocaleTimeString(),
-          level: "info",
-          message: `Cancelled ${e.kind} for ${fileName}`,
-        },
-        100,
-      );
+      logOnly("info", `Cancelled ${e.kind} for ${fileName}`);
     });
   });
 
@@ -470,23 +452,16 @@
       // Grace-period cleanup instead of a blanket wipe: a same-generation
       // idle can race an enqueue whose job a fresh worker is about to run
       // (the worker's emit happens after its empty-check releases the lock).
-      // Blanket-wiping would drop that entry and the index guard would then
-      // swallow its job-started/done events. Snapshot what the idle saw and
-      // delete only entries still identical after a grace window: the raced
-      // entry transitions to "running" within milliseconds and survives; a
-      // genuine straggler (backend events lost, e.g. to a panic) still
-      // clears.
-      const seen = Object.entries(jobStates).map(
-        ([k, v]) => [Number(k), v.state, v.kind] as [number, string, string],
-      );
+      // Snapshot what the idle saw and delete only entries still identical
+      // after a grace window: the raced entry transitions to "running" within
+      // milliseconds and survives; a genuine straggler (backend events lost,
+      // e.g. to a panic) still clears.
+      const seen = Object.entries(jobStates).map(([key, job]) => [key, job.state] as const);
       const generationAtIdle = rollGeneration;
       setTimeout(() => {
         if (rollGeneration !== generationAtIdle) return; // roll changed; reset already ran
-        for (const [k, state, kind] of seen) {
-          const cur = jobStates[k];
-          if (cur && cur.state === state && cur.kind === kind) {
-            delete jobStates[k];
-          }
+        for (const [key, state] of seen) {
+          if (jobStates[key]?.state === state) delete jobStates[key];
         }
       }, 2000);
     });
@@ -510,16 +485,7 @@
       const engineName = { lama: "LaMa", placeholder: "placeholder model", classical: "classical only" }[
         e.engine
       ];
-      activityLog = pushLog(
-        activityLog,
-        {
-          id: nextLogId++,
-          time: new Date().toLocaleTimeString(),
-          level: "info",
-          message: `Exported ${roll.frames[e.index].file_name} (healing: ${engineName})`,
-        },
-        100,
-      );
+      logOnly("info", `Exported ${roll.frames[e.index].file_name} (healing: ${engineName})`);
       if (e.engine === "placeholder" && !placeholderExportWarned) {
         placeholderExportWarned = true;
         pushError(
@@ -684,16 +650,7 @@
     return onEvent("model-cancelled", (e) => {
       if (e.asset !== HEALING_MODEL) return;
       model = downloadEnded(model);
-      activityLog = pushLog(
-        activityLog,
-        {
-          id: nextLogId++,
-          time: new Date().toLocaleTimeString(),
-          level: "info",
-          message: "Healing model download cancelled",
-        },
-        100,
-      );
+      logOnly("info", "Healing model download cancelled");
       void refreshInstalledModel();
     });
   });
@@ -1556,9 +1513,7 @@
   const queueEntries = $derived.by(() => {
     const r = roll;
     if (!r) return [];
-    const running = Object.entries(jobStates)
-      .filter(([, v]) => v.state === "running")
-      .map(([k, v]) => ({ index: Number(k), kind: v.kind }));
+    const running = Object.values(jobStates).filter((job) => job.state === "running");
     const pending = queueSnapshot.filter(
       (j) => j.generation === rollGeneration && j.index >= 0 && j.index < r.frames.length,
     );

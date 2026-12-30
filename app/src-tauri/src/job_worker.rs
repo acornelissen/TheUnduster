@@ -580,14 +580,9 @@ pub(crate) fn enqueue_job<R: tauri::Runtime>(
     // index validated against the OLD roll with the NEW generation -- see
     // that method's doc comment.
     let (_, generation) = roll.frame_snapshot(index)?;
-    queue.enqueue(
-        jobs::Job {
-            kind,
-            index,
-            generation,
-        },
-        front,
-    )?;
+    // Said first: a worker that is already draining can start, and even
+    // finish, the job before this thread gets to its next line, and a
+    // "queued" that arrives last would stay on show.
     let _ = app.emit(
         "job-queued",
         JobEvent {
@@ -596,6 +591,14 @@ pub(crate) fn enqueue_job<R: tauri::Runtime>(
             generation,
         },
     );
+    queue.enqueue(
+        jobs::Job {
+            kind,
+            index,
+            generation,
+        },
+        front,
+    )?;
     spawn_worker_if_idle(&app, generation);
     Ok(())
 }

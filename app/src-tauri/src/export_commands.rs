@@ -173,7 +173,16 @@ pub(crate) fn enqueue_exports<R: tauri::Runtime>(
         replace,
     })?;
     for candidate in &to_export {
-        let newly_queued = queue.enqueue(
+        // Said before queueing; see `enqueue_job`.
+        let _ = app.emit(
+            "job-queued",
+            JobEvent {
+                index: candidate.index,
+                kind: jobs::JobKind::Export,
+                generation,
+            },
+        );
+        queue.enqueue(
             jobs::Job {
                 kind: jobs::JobKind::Export,
                 index: candidate.index,
@@ -181,16 +190,6 @@ pub(crate) fn enqueue_exports<R: tauri::Runtime>(
             },
             false, // back of queue: never jumps ahead of queued heals
         )?;
-        if newly_queued {
-            let _ = app.emit(
-                "job-queued",
-                JobEvent {
-                    index: candidate.index,
-                    kind: jobs::JobKind::Export,
-                    generation,
-                },
-            );
-        }
     }
     spawn_worker_if_idle(&app, generation);
     Ok(ExportEnqueueOutcome::Queued {

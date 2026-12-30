@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { FrameInfo } from "./ipc";
-  import type { JobStates } from "./jobstate";
+  import { jobByFrame, type JobStates } from "./jobstate";
 
   let {
     frames,
@@ -25,6 +25,8 @@
     scanning: boolean;
     onSelect: (index: number) => void;
   } = $props();
+
+  const jobs = $derived(jobByFrame(jobStates));
 
   let listEl: HTMLDivElement | undefined = $state();
   let focusIndex = $state(currentIndex);
@@ -68,7 +70,7 @@
     if (frame.approved) parts.push("approved");
     if (frame.exported) parts.push("exported");
     if (healedCached[frame.index]) parts.push("healed");
-    const job = jobStates[frame.index];
+    const job = jobs[frame.index];
     if (job) parts.push(`${job.kind} ${job.state}`);
     return parts.join(", ");
   }
@@ -137,24 +139,24 @@
         {#if frame.exported}
           <span class="badge exported-badge" title="Exported" aria-hidden="true">out</span>
         {/if}
-        {#if jobStates[frame.index]?.state === "queued"}
+        {#if jobs[frame.index]?.state === "queued"}
           <span
             class="badge job-marker job-queued"
-            class:job-detect={jobStates[frame.index].kind === "detect"}
-            class:job-heal={jobStates[frame.index].kind === "heal"}
-            class:job-export={jobStates[frame.index].kind === "export"}
-            class:job-prefetch={jobStates[frame.index].kind === "prefetch"}
-            title={`${jobStates[frame.index].kind} queued`}
+            class:job-detect={jobs[frame.index].kind === "detect"}
+            class:job-heal={jobs[frame.index].kind === "heal"}
+            class:job-export={jobs[frame.index].kind === "export"}
+            class:job-prefetch={jobs[frame.index].kind === "prefetch"}
+            title={`${jobs[frame.index].kind} queued`}
             aria-hidden="true">&#9675;</span
           >
-        {:else if jobStates[frame.index]?.state === "running"}
+        {:else if jobs[frame.index]?.state === "running"}
           <span
             class="badge job-marker job-running"
-            class:job-detect={jobStates[frame.index].kind === "detect"}
-            class:job-heal={jobStates[frame.index].kind === "heal"}
-            class:job-export={jobStates[frame.index].kind === "export"}
-            class:job-prefetch={jobStates[frame.index].kind === "prefetch"}
-            title={`${jobStates[frame.index].kind} running`}
+            class:job-detect={jobs[frame.index].kind === "detect"}
+            class:job-heal={jobs[frame.index].kind === "heal"}
+            class:job-export={jobs[frame.index].kind === "export"}
+            class:job-prefetch={jobs[frame.index].kind === "prefetch"}
+            title={`${jobs[frame.index].kind} running`}
             aria-hidden="true">&#9679;</span
           >
         {/if}
