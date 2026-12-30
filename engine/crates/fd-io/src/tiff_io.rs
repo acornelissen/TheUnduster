@@ -1,10 +1,12 @@
 use std::fs::File;
+use std::io::BufReader;
 use std::path::Path;
 
 use tiff::decoder::{Decoder, DecodingResult};
 use tiff::encoder::{colortype, TiffEncoder};
 use tiff::ColorType;
 
+use crate::limits::{check_size, MAX_DECODED_BYTES};
 use crate::{decode_err, encode_err, ImageBuf, IoError, PixelData};
 
 fn drop_alpha<T: Copy>(data: &[T]) -> Vec<T> {
@@ -17,19 +19,11 @@ fn drop_alpha<T: Copy>(data: &[T]) -> Vec<T> {
 
 pub fn decode(path: &Path) -> Result<ImageBuf, IoError> {
     let file = File::open(path).map_err(|e| decode_err(path, e))?;
-    // Scanner software often writes the whole image as ONE strip; a 100MP
-    // 16-bit scan then needs a ~600MB decode buffer, far past the tiff
-    // crate's defaults. Bounded (not unlimited) so a hostile file cannot
-    // demand arbitrary allocations: 2GB covers 250MP 16-bit RGB with room.
-    let mut limits = tiff::decoder::Limits::default();
-    limits.decoding_buffer_size = 2 * 1024 * 1024 * 1024;
-    limits.intermediate_buffer_size = 2 * 1024 * 1024 * 1024;
-    limits.ifd_value_size = 8 * 1024 * 1024;
-    let mut d = Decoder::new(file)
-        .map_err(|e| decode_err(path, e))?
-        .with_limits(limits);
+    let mut d = Decoder::new(BufReader::new(file)).map_err(|e| decode_err(path, e))?;
     let (width, height) = d.dimensions().map_err(|e| decode_err(path, e))?;
     let color = d.colortype().map_err(|e| decode_err(path, e))?;
+    // Pixels only; the decoder limits below bound the bytes.
+    check_size(width, height, 1).map_err(|e| decode_err(path, e))?;
     // The tiff crate may hand the ICC tag back as bytes or as a list of
     // unsigned values depending on how it was written; accept both.
     let icc = d
@@ -45,6 +39,14 @@ pub fn decode(path: &Path) -> Result<ImageBuf, IoError> {
                 other => other.into_u32().ok().map(|u| vec![u as u8]),
             }
         });
+    // Scanner software often writes the whole image as ONE strip; a 100MP
+    // 16-bit scan then needs a ~600MB decode buffer, far past the tiff
+    // crate's defaults. Raised only now, because the tags above are read
+    // under the same limit and never need this much.
+    let mut limits = tiff::decoder::Limits::default();
+    limits.decoding_buffer_size = MAX_DECODED_BYTES as usize;
+    limits.intermediate_buffer_size = MAX_DECODED_BYTES as usize;
+    let mut d = d.with_limits(limits);
     let result = d.read_image().map_err(|e| decode_err(path, e))?;
     let (channels, data) = match (color, result) {
         (ColorType::Gray(8), DecodingResult::U8(v)) => (1, PixelData::U8(v)),

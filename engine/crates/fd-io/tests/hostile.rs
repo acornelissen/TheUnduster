@@ -4,7 +4,15 @@
 mod common;
 
 use common::{decode_bytes, Tiff};
-use fd_io::{ImageBuf, PixelData};
+use fd_io::{decode, ImageBuf, PixelData};
+
+/// The decode error text; panics when the file was accepted.
+fn refusal(ext: &str, bytes: &[u8]) -> String {
+    match decode_bytes(ext, bytes) {
+        Ok(img) => panic!("decoded as {}x{}", img.width, img.height),
+        Err(e) => e.to_string(),
+    }
+}
 
 #[test]
 fn pixel_buffer_must_match_its_dimensions() {
@@ -28,4 +36,32 @@ fn planar_tiff_is_never_half_decoded() {
         Ok(img) => assert_eq!(common::samples_of(&img).len(), 9 * 7 * 3),
         Err(e) => assert!(e.to_string().contains("in.tif")),
     }
+}
+
+#[test]
+fn png_claiming_a_huge_size_is_refused_before_decoding() {
+    let reason = refusal("png", &common::png(100_000, 100_000, &[0; 64]));
+    assert!(reason.contains("100000x100000 is too large"), "{reason}");
+}
+
+#[test]
+fn tiff_claiming_a_huge_size_is_refused_before_decoding() {
+    let mut file = Tiff::rgb(8, 8, 8);
+    file.rows_per_strip = 100_000;
+    file.tags = vec![(256, vec![100_000]), (257, vec![100_000])];
+    let reason = refusal("tif", &file.build());
+    assert!(reason.contains("100000x100000 is too large"), "{reason}");
+}
+
+#[test]
+fn jpeg_file_of_absurd_length_is_not_loaded_into_memory() {
+    // Sparse, so it costs no disk. The JPEG decoder reads the whole file
+    // into memory before it looks at anything.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("in.jpg");
+    std::fs::write(&path, [0xff, 0xd8, 0xff, 0xe0]).unwrap();
+    let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    file.set_len(3 << 30).unwrap();
+    let reason = decode(&path).unwrap_err().to_string();
+    assert!(reason.contains("file is too large"), "{reason}");
 }

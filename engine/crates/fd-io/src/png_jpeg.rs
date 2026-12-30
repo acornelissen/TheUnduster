@@ -2,20 +2,36 @@ use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
 
-use image::{ColorType, DynamicImage, ImageDecoder, ImageEncoder};
+use image::{ColorType, DynamicImage, ImageDecoder, ImageEncoder, ImageFormat};
 
+use crate::limits::{check_size, MAX_DECODED_BYTES};
 use crate::{decode_err, encode_err, ImageBuf, IoError, PixelData};
+
+/// Bounds what the PNG decoder allocates besides the pixels: one row, and
+/// profiles and text that a small file can inflate without end.
+const MAX_SIDE_BYTES: u64 = 64 * 1024 * 1024;
 
 pub fn decode(path: &Path) -> Result<ImageBuf, IoError> {
     let file = File::open(path).map_err(|e| decode_err(path, e))?;
-    let reader = image::ImageReader::new(BufReader::new(file))
+    let file_len = file.metadata().map_err(|e| decode_err(path, e))?.len();
+    let mut reader = image::ImageReader::new(BufReader::new(file))
         .with_guessed_format()
         .map_err(|e| decode_err(path, e))?;
+    // The JPEG decoder starts by reading the whole file into memory.
+    if reader.format() == Some(ImageFormat::Jpeg) && file_len > MAX_DECODED_BYTES {
+        return Err(decode_err(path, "the file is too large for a JPEG"));
+    }
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(MAX_SIDE_BYTES);
+    reader.limits(limits);
     let mut decoder = reader.into_decoder().map_err(|e| decode_err(path, e))?;
+    // from_decoder allocates whatever the header claims, limits or not.
+    let (width, height) = decoder.dimensions();
+    let bytes_per_pixel = decoder.color_type().bytes_per_pixel().into();
+    check_size(width, height, bytes_per_pixel).map_err(|e| decode_err(path, e))?;
     let icc = decoder.icc_profile().ok().flatten();
     let exif = decoder.exif_metadata().ok().flatten();
     let dyn_img = DynamicImage::from_decoder(decoder).map_err(|e| decode_err(path, e))?;
-    let (width, height) = (dyn_img.width(), dyn_img.height());
     let (channels, data) = match dyn_img {
         DynamicImage::ImageLuma8(b) => (1, PixelData::U8(b.into_raw())),
         DynamicImage::ImageRgb8(b) => (3, PixelData::U8(b.into_raw())),
