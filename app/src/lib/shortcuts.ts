@@ -59,7 +59,7 @@ export const SHORTCUTS: Shortcut[] = [
   { section: "Viewer", keys: ["d"], action: "detect", text: "Detect" },
   { section: "Viewer", keys: ["h"], action: "heal", text: "Heal" },
   { section: "Viewer", keys: [" "], action: "toggleHealed", text: "Before and after healing" },
-  { section: "Viewer", keys: ["c"], action: "toggleWipe", text: "Compare side by side" },
+  { section: "Viewer", keys: ["c"], action: "toggleWipe", text: "Compare with a divider" },
   { section: "Viewer", keys: ["m"], action: "toggleOverlay", text: "Show or hide the marks" },
   { section: "Viewer", keys: ["z"], action: "nextMark", text: "Next or previous mark" },
   {

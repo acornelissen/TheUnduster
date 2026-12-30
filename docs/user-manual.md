@@ -58,6 +58,8 @@ Click "Heal" (or press `h`) to repair the current frame — both the automatical
 
 Once a frame is healed, press `space` to flip between the original and the healed version, so you can check the repair before moving on.
 
+To see both at once, click "Compare" (or press `c`). A divider splits the image: before on its left, after on its right. Drag it, or press `tab` until it's highlighted and use the arrow keys. Shift makes bigger steps.
+
 ## Working through a roll
 
 When you open a roll, a filmstrip of thumbnails appears along the bottom. Use `,` and `.` to move to the previous or next frame, or click a thumbnail directly.
@@ -89,7 +91,7 @@ For a single scan, click "Export" once it's healed. You'll be asked where to sav
 
 For a roll, click "Export approved" to export every frame you've approved so far, to a folder you choose. If a frame you approved hasn't been healed yet, or you've changed its settings or strokes since, TheUnduster heals it first.
 
-A heal you haven't looked at isn't exported straight away. Looking means having had the healed frame on screen, with `space` or with the compare wipe. Frames you haven't seen healed are listed above the filmstrip when the export gets to them:
+A heal you haven't looked at isn't exported straight away. Looking means having had the healed frame on screen, with `space` or with the compare divider. Frames you haven't seen healed are listed above the filmstrip when the export gets to them:
 
 - "Show next" opens the next one and shows it healed. Click a name to go to that frame.
 - "Export anyway" exports all of them without looking.
@@ -113,7 +115,7 @@ Press `?`, or click "Shortcuts" in the status bar, for this list inside the app.
 | `d` | Detect |
 | `h` | Heal |
 | `space` | Before and after healing |
-| `c` | Compare side by side |
+| `c` | Compare with a divider |
 | `m` | Show or hide the marks |
 | `z` `shift-z` | Next or previous mark |
 | `r` | Select an area by dragging (or shift-drag) |

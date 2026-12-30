@@ -124,3 +124,28 @@ describe("looking at a heal", () => {
     expect(backend.callsTo("heal_shown")).toHaveLength(2);
   });
 });
+
+describe("the compare divider", () => {
+  it("is a slider that the keyboard moves", async () => {
+    await openRoll();
+    await healLands(100, 0);
+    await press("c");
+    const divider = screen.getByRole("slider", { name: "Compare divider" });
+    const value = () => Number(divider.getAttribute("aria-valuenow"));
+    expect(value()).toBe(50);
+    divider.focus();
+    await press("ArrowRight");
+    expect(value()).toBe(51);
+    await press("ArrowLeft", { shiftKey: true });
+    expect(value()).toBe(41);
+    expect(divider.getAttribute("aria-valuetext")).toBe("41% before, 59% after healing");
+    await press("Home");
+    await press("ArrowLeft");
+    expect(value()).toBe(0);
+    await press("End");
+    expect(value()).toBe(100);
+    // Its own keys only: the rest still are shortcuts.
+    await press("c");
+    expect(screen.queryByRole("slider", { name: "Compare divider" })).toBeNull();
+  });
+});

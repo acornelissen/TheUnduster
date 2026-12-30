@@ -105,15 +105,8 @@
   // divider position as a fraction of canvas width.
   let wipeActive = $state(false);
   let wipeT = $state(0.5);
-  // $state: the `wipe-grab` class binding reads it reactively (unlike
-  // `dragging`/`painting`, which only gate imperative handlers).
-  let wipeDragging = $state(false);
-  // True while the pointer hovers within grab range of the divider (and not
-  // dragging), so the canvas can show the ew-resize cursor -- the "you can
-  // grab this" affordance the plain divider line alone doesn't give.
-  let wipeHover = $state(false);
-  /** Grab tolerance around the divider, canvas px. */
-  const WIPE_GRAB = 8;
+  const wipePercent = $derived(Math.round(wipeT * 100));
+  let wipeDragging = false;
   // The slider values `detections` was last populated for -- via a fresh
   // `components` fetch (refreshDetections) or a caller-supplied result
   // (setDetections). Lets the slider $effect below tell "a slider
@@ -420,7 +413,6 @@
   }
 
   function pointInImage(e: PointerEvent): [number, number] {
-    const dpr = window.devicePixelRatio || 1;
     const [x, y] = [e.offsetX * dpr, e.offsetY * dpr];
     return screenToImage(x, y, zoom, centerX, centerY, canvas.width, canvas.height);
   }
@@ -674,6 +666,28 @@
     requestFrame();
   }
 
+  function moveDivider(to: number) {
+    wipeT = Math.min(1, Math.max(0, to));
+    requestFrame();
+  }
+
+  function onDividerKey(e: KeyboardEvent) {
+    const step = e.shiftKey ? 0.1 : 0.01;
+    const target = {
+      ArrowLeft: wipeT - step,
+      ArrowDown: wipeT - step,
+      ArrowRight: wipeT + step,
+      ArrowUp: wipeT + step,
+      PageDown: wipeT - 0.1,
+      PageUp: wipeT + 0.1,
+      Home: 0,
+      End: 1,
+    }[e.key];
+    if (target === undefined || e.metaKey || e.ctrlKey || e.altKey) return;
+    e.preventDefault();
+    moveDivider(target);
+  }
+
   /** Toggles the defect overlay tint. Mutates the `overlay` prop in place --
    * it's a $state object owned by App, and this is the same mutation path
    * the m key has always used, so App's reactivity picks it up the same way. */
@@ -684,24 +698,13 @@
 
   function onWheel(e: WheelEvent) {
     e.preventDefault();
-    zoomAt(wheelZoomFactor(e.deltaY, e.ctrlKey), e.offsetX * dpr, e.offsetY * dpr);
+    // Not offsetX: the pointer may be on the divider.
+    const { left, top } = canvas.getBoundingClientRect();
+    const [x, y] = [e.clientX - left, e.clientY - top];
+    zoomAt(wheelZoomFactor(e.deltaY, e.ctrlKey), x * dpr, y * dpr);
   }
 
   function onPointerMove(e: PointerEvent) {
-    if (wipeDragging) {
-      // Clamped a hair inside the edges so the divider can always be
-      // grabbed again -- at exactly 0 or 1 half its grab zone is offscreen.
-      wipeT = Math.min(0.99, Math.max(0.01, (e.offsetX * dpr) / canvas.width));
-      requestFrame();
-      return;
-    }
-    // Cursor affordance: only meaningful when the wipe is on and the brush
-    // isn't (the brush owns the cursor via its own class).
-    if (wipeActive && brushMode === "off") {
-      wipeHover = Math.abs(e.offsetX * dpr - canvas.width * wipeT) <= WIPE_GRAB * dpr;
-    } else if (wipeHover) {
-      wipeHover = false;
-    }
     if (brushMode !== "off") {
       const [ix, iy] = screenToImage(
         e.offsetX * dpr,
@@ -885,20 +888,10 @@
     class={{
       brushing: brushMode !== "off" && !showHealed,
       selecting: regionMode,
-      "wipe-grab": (wipeHover || wipeDragging) && brushMode === "off",
     }}
     onwheel={onWheel}
     onpointerdown={(e) => {
       canvas.setPointerCapture(e.pointerId);
-      if (wipeActive) {
-        const x = e.offsetX * dpr;
-        // Grabbing at or near the divider drags it; anywhere else keeps the
-        // normal pan, so the wipe never steals navigation.
-        if (Math.abs(x - canvas.width * wipeT) <= WIPE_GRAB * dpr) {
-          wipeDragging = true;
-          return;
-        }
-      }
       if (brushMode !== "off") {
         // Compute from the event directly rather than trusting cursorX/Y: a
         // pointerdown with no preceding pointermove over the canvas (the very
@@ -932,7 +925,6 @@
     onpointerup={() => {
       dragging = false;
       regionStart = null;
-      wipeDragging = false;
       if (painting) {
         painting = false;
         commitStroke(livePoints);
@@ -943,12 +935,38 @@
     onpointercancel={() => {
       dragging = false;
       regionStart = null;
-      wipeDragging = false;
       painting = false;
       livePoints = [];
     }}
     onpointermove={onPointerMove}
   ></canvas>
+  {#if wipeActive}
+    <div
+      class="divider"
+      role="slider"
+      tabindex="0"
+      aria-label="Compare divider"
+      aria-orientation="horizontal"
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={wipePercent}
+      aria-valuetext={`${wipePercent}% before, ${100 - wipePercent}% after healing`}
+      style:left={`${wipeT * 100}%`}
+      onwheel={onWheel}
+      onpointerdown={(e) => {
+        e.currentTarget.setPointerCapture(e.pointerId);
+        wipeDragging = true;
+      }}
+      onpointermove={(e) => {
+        if (!wipeDragging) return;
+        const { left, width } = canvas.getBoundingClientRect();
+        moveDivider((e.clientX - left) / width);
+      }}
+      onpointerup={() => (wipeDragging = false)}
+      onpointercancel={() => (wipeDragging = false)}
+      onkeydown={onDividerKey}
+    ></div>
+  {/if}
   {#if !glError}
     <div class="palette tool-palette">
       <button
@@ -983,8 +1001,8 @@
         >
         <button
           class={["btn", { "btn-toggle-on": wipeActive }]}
-          title="Compare healed with a draggable wipe (c)"
-          aria-label="Compare healed with a wipe"
+          title="Compare before and after with a divider (c)"
+          aria-label="Compare before and after with a divider"
           aria-pressed={wipeActive}
           disabled={!healedAvailable}
           onclick={() => {
@@ -1031,6 +1049,7 @@
 <style>
   .viewer-canvas-wrap {
     position: relative;
+    overflow: hidden; /* the divider sticks out at either end */
     width: 100%;
     height: 100%;
   }
@@ -1048,8 +1067,31 @@
   canvas.selecting {
     cursor: crosshair;
   }
-  canvas.wipe-grab {
+  /* The line itself is drawn with the image; this is what takes hold of it. */
+  .divider {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 24px;
+    margin-left: -12px;
     cursor: ew-resize;
+    touch-action: none;
+  }
+  .divider::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 8px;
+    width: 8px;
+    height: 40px;
+    margin-top: -20px;
+    border-radius: var(--radius-1);
+    background: var(--text-1);
+    border: 1px solid var(--bg-0);
+  }
+  .divider:focus-visible {
+    outline: 3px solid var(--focus);
+    outline-offset: -3px;
   }
   .palette {
     position: absolute;
