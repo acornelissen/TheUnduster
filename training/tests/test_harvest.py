@@ -54,3 +54,38 @@ def test_sub_min_area_speck_is_excluded():
     defects = harvest(np.clip(scan, 0, 1))
     assert len(defects) == 1
     assert defects[0].mask.sum() >= 3
+
+
+def _flat_scan(h=300, w=300, seed=8):
+    rng = np.random.default_rng(seed)
+    scan = np.full((h, w), 0.82, np.float32)
+    return scan + rng.normal(0, 0.004, (h, w)).astype(np.float32)
+
+
+def test_wide_blob_is_harvested_whole_not_hollowed():
+    scan = _flat_scan()
+    yy, xx = np.ogrid[:300, :300]
+    disc = (yy - 150) ** 2 + (xx - 150) ** 2 <= 30**2
+    scan[disc] -= 0.35
+    defects = harvest(np.clip(scan, 0, 1))
+    assert len(defects) == 1
+    # a 21 px median follows a blob this wide and leaves only a thin ring
+    assert defects[0].mask.sum() >= 0.95 * disc.sum()
+    assert defects[0].kind == "dust"
+
+
+def test_neighbouring_speck_does_not_leak_into_scratch():
+    scan = _flat_scan()
+    for k in range(20, 180):  # diagonal scratch whose bounding box is mostly empty
+        scan[k : k + 2, k : k + 3] -= 0.3
+    scan[40:44, 150:154] -= 0.35  # speck inside that box, not touching the line
+    defects = harvest(np.clip(scan, 0, 1))
+    by_kind = {d.kind: d for d in defects}
+    assert len(defects) == 2
+    assert by_kind["dust"].mask.sum() == 16
+    scratch = by_kind["scratch"]
+    assert scratch.mask.sum() < 700  # the line alone, not the speck's pixels
+    assert scratch.mask.shape[1] <= 170  # crop covers the line, and the delta there is its own
+    # the speck's pixels carry no delta in the scratch's crop
+    assert scratch.delta[scratch.mask].mean() < -0.2
+    assert (scratch.delta[~scratch.mask] == 0).all()

@@ -10,6 +10,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+import cv2
 import numpy as np
 import scipy.ndimage as ndi
 
@@ -51,21 +52,41 @@ def _classify(mask: np.ndarray) -> str:
     return "scratch" if rms < SCRATCH_MAX_RMS else "hair"
 
 
+# The background is a median on a downsampled copy, so its window (31 px at
+# 1/8 scale, about 250 px full-size) stays well above the widest defect that
+# max_area admits (about 80 px). A window near the defect's size follows the
+# defect and leaves only a ring of it in the residual.
+BG_DOWNSCALE = 8
+BG_MEDIAN = 31
+
+
+def _background(scan_gray: np.ndarray) -> np.ndarray:
+    h, w = scan_gray.shape
+    small = cv2.resize(
+        scan_gray, (max(w // BG_DOWNSCALE, 1), max(h // BG_DOWNSCALE, 1)), interpolation=cv2.INTER_AREA
+    )
+    small = ndi.median_filter(small, size=BG_MEDIAN, mode="nearest")
+    return cv2.resize(small, (w, h), interpolation=cv2.INTER_LINEAR)
+
+
 def harvest(
     scan_gray: np.ndarray,
     min_area: int = 3,
     max_area: int = 5000,
     k_sigma: float = 6.0,
 ) -> list[Defect]:
-    bg = ndi.median_filter(scan_gray, size=21)
+    bg = _background(scan_gray.astype(np.float32))
     diff = scan_gray - bg
     mad = np.median(np.abs(diff - np.median(diff)))
     sigma = max(1.4826 * mad, 1e-4)
     hot = np.abs(diff) > k_sigma * sigma
     labels, n = ndi.label(hot)
     defects: list[Defect] = []
-    for sl in ndi.find_objects(labels):
-        comp = labels[sl] > 0
+    for i, sl in enumerate(ndi.find_objects(labels)):
+        if sl is None:
+            continue
+        # only this component: neighbours inside the bounding box are harvested on their own
+        comp = ndi.binary_fill_holes(labels[sl] == i + 1)
         area = int(comp.sum())
         if not (min_area <= area <= max_area):
             continue
