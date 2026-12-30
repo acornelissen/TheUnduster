@@ -44,6 +44,8 @@ body:
     id: logs
     attributes:
       label: Logs or screenshots
-      description: Paste any relevant log output or drag in screenshots.
+      description: >-
+        Drag in screenshots, and the file that Help > Show Log in Finder shows.
+        The log has the names of your files in it, so look through it first.
     validations:
       required: false

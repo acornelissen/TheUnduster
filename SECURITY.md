@@ -31,7 +31,12 @@ security interest are:
 - **File handling.** Decoding untrusted image files (`fd-io`) and reading/writing
   per-roll working state (`app/src-tauri/src/roll.rs`, `cache.rs`).
 - **Tauri command surface.** The commands the frontend can invoke on the Rust
-  backend.
+  backend. Only the main window may call any, and only the ones listed in
+  `app/src-tauri/capabilities/default.json`. The content security policy in
+  `app/src-tauri/tauri.conf.json` allows no script or style from elsewhere or
+  inline, and a window can not leave the app's own pages (`windows.rs`).
+- **The log file.** It stays on the user's machine and should never contain a
+  folder path or picture data (`app/src-tauri/src/logfile.rs`).
 
 ## Supported versions
 

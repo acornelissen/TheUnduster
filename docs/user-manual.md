@@ -15,6 +15,10 @@ If you open a scan before you have the dust detector, TheUnduster offers the dow
 
 The status bar always says what is doing the work: "healing: LaMa" is the healing model, "healing: without the model" the simpler fill. "detection: CoreML (fast)" means the dust detector runs on the graphics processor; "detection: processor only (slower)" works the same way and takes longer. The Models panel gives the reason.
 
+### If macOS refuses to open the app
+
+TheUnduster isn't signed with a paid Apple developer certificate, so macOS blocks a downloaded copy the first time. Try to open it once, then go to System Settings > Privacy & Security, scroll down to the message about TheUnduster and click "Open Anyway". You only have to do this once for each version. TheUnduster needs macOS 13.4 or later on a Mac with Apple silicon.
+
 ## Opening your scans
 
 You can open a single scan or a whole roll (a folder of scans).
@@ -110,6 +114,8 @@ TheUnduster processes detection, healing, and export jobs in the background so y
 
 - **Queue** shows every job waiting to run or currently running, with a progress bar for whichever job is active.
 - **Log** shows a running history of what's happened — completions, errors, and other notable events, newest first.
+
+The app also keeps a log file, for finding out later what went wrong. Choose Help > Show Log in Finder to get it, for example to attach it to a bug report. It lists errors with the names of your files, but not the folders they are in, and it never leaves your computer unless you send it.
 
 Only one of these panels (or the keyboard shortcuts panel) is open at a time; opening one closes the others.
 

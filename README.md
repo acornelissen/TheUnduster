@@ -70,8 +70,16 @@ cd app && npm install && mise exec -- npm run tauri dev
 Release build:
 
 ```bash
-cd app && npm run tauri build
+cd app && npm install && mise exec -- npm run tauri build
 ```
+
+This makes `TheUnduster.app` and a `.dmg` in `target/release/bundle/`, for Apple
+silicon and macOS 13.4 or later, which is what the linked ONNX Runtime needs. CI
+tests on macOS 26 only. The app is signed ad hoc, so macOS blocks a downloaded
+copy until its user allows it under System Settings > Privacy & Security.
+
+The icon is a placeholder drawn in `app/src-tauri/icons/icon.svg`; `npm run icon`
+makes the other sizes from it.
 
 ## Tests and gates
 
@@ -155,6 +163,10 @@ for questions and ideas. To report a security problem, see
 [SECURITY.md](SECURITY.md).
 
 ## License
+
+The work of others that the app contains or downloads is listed, with its terms,
+under Help > Third-Party Notices
+([source](app/public/third-party-notices.html)).
 
 TheUnduster is free software licensed under the
 [GNU General Public License v3.0](LICENSE). You may use, study, share, and modify
