@@ -2,6 +2,7 @@
 //! Tauri commands drive.
 
 use std::collections::HashSet;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -86,6 +87,8 @@ struct SidecarEnvelope {
 pub struct Roll {
     pub dir: PathBuf,
     pub frames: Vec<Frame>,
+    /// What went wrong reading the remembered state, for the operator.
+    notice: Option<String>,
 }
 
 const IMAGE_EXTENSIONS: &[&str] = &["tif", "tiff", "png", "jpg", "jpeg"];
@@ -136,10 +139,9 @@ pub fn write_thumbnail(
         icc: None,
         exif: None,
     };
-    if let Some(parent) = out_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    }
-    fd_io::encode(out_path, &img).map_err(|e| e.to_string())
+    crate::cache::write_via_temp(out_path, |tmp, _| {
+        fd_io::encode(tmp, &img).map_err(|e| e.to_string())
+    })
 }
 
 /// Thumbnail path for a frame, keyed by its full file name (including
@@ -184,8 +186,12 @@ fn list_image_files(dir: &Path) -> Result<Vec<String>, String> {
             continue;
         };
         if IMAGE_EXTENSIONS.iter().any(|e| e.eq_ignore_ascii_case(ext)) {
+            // Dot files are not scans: macOS leaves '._scan.tif' companions on
+            // exFAT and network drives, and a crashed export its temp file.
             if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                names.push(name.to_string());
+                if !name.starts_with('.') {
+                    names.push(name.to_string());
+                }
             }
         }
     }
@@ -193,48 +199,121 @@ fn list_image_files(dir: &Path) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
-/// Reads and parses the sidecar envelope at `path`, if present. `Ok(None)`
-/// means the file does not exist; any other read/parse/version failure is an
-/// error.
-fn read_envelope(path: &Path) -> Result<Option<SidecarEnvelope>, String> {
-    let bytes = match std::fs::read(path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
-    };
-    let envelope: SidecarEnvelope =
-        serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-    if envelope.version != CURRENT_VERSION {
-        return Err(format!(
-            "{}: unsupported sidecar version {} (expected {CURRENT_VERSION})",
-            path.display(),
-            envelope.version
-        ));
+/// Refuses a roll whose data folders are symlinks: everything below them
+/// would be written, swept and deleted wherever the links point, and a roll
+/// folder can come from someone else.
+fn ensure_no_linked_dirs(dir: &Path) -> Result<(), String> {
+    for folder in [sidecar_dir(dir), cache_dir(dir), thumbs_dir(dir)] {
+        if std::fs::symlink_metadata(&folder).is_ok_and(|m| m.is_symlink()) {
+            return Err(format!(
+                "{} is a link to another folder. Remove it, then open the roll again.",
+                folder.display()
+            ));
+        }
     }
-    Ok(Some(envelope))
+    Ok(())
 }
 
-/// Loads the sidecar, recovering from `roll.json.bak` if `roll.json` itself
-/// is missing. `save()` writes in three steps -- rename current file to
-/// `.bak`, write `.tmp`, rename `.tmp` into place -- so a crash in that
-/// window can leave only the `.bak` behind. Without this fallback that
-/// crash silently drops all remembered frame state on next open.
-fn load_sidecar(dir: &Path) -> Result<Vec<Frame>, String> {
+/// What a sidecar file holds.
+enum Sidecar {
+    Missing,
+    Frames(Vec<Frame>),
+    Damaged,
+}
+
+/// Err means "leave the file alone": it cannot be read right now, or a newer
+/// app wrote it.
+fn read_sidecar(path: &Path) -> Result<Sidecar, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => {}
+        // A link or a device could hang the read or point anywhere.
+        Ok(_) => return Ok(Sidecar::Damaged),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Sidecar::Missing),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+
+    // The version on its own first: a newer one may have frames that do not
+    // parse here, and must not pass for damage.
+    #[derive(Deserialize)]
+    struct Version {
+        version: u32,
+    }
+    if let Ok(Version { version }) = serde_json::from_slice(&bytes) {
+        if version > CURRENT_VERSION {
+            return Err(format!(
+                "{} was saved by a newer version of the app (sidecar version {version}, this app \
+                 reads {CURRENT_VERSION}). Update the app to open this roll.",
+                path.display()
+            ));
+        }
+    }
+    match serde_json::from_slice::<SidecarEnvelope>(&bytes) {
+        Ok(envelope) if envelope.version == CURRENT_VERSION => Ok(Sidecar::Frames(envelope.frames)),
+        _ => Ok(Sidecar::Damaged),
+    }
+}
+
+/// Moves a damaged sidecar out of the way of the next save, under a name that
+/// is free. Best effort: where nothing can be renamed, nothing will be
+/// overwritten either.
+fn set_aside(path: &Path) {
+    let mut time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let target = loop {
+        let target = path.with_file_name(format!("{name}.unreadable-{time}"));
+        if std::fs::symlink_metadata(&target).is_err() {
+            break target;
+        }
+        time += 1;
+    };
+    let _ = std::fs::rename(path, target);
+}
+
+/// Loads the remembered frames, and a notice for the operator when some of
+/// them were lost. `roll.json.bak` steps in when `roll.json` is missing or
+/// damaged; missing is what a crash between a save's renames leaves behind,
+/// and costs nothing worth reporting.
+fn load_sidecar(dir: &Path) -> Result<(Vec<Frame>, Option<String>), String> {
     let path = sidecar_path(dir);
-    if let Some(envelope) = read_envelope(&path)? {
-        return Ok(envelope.frames);
+    let main = read_sidecar(&path)?;
+    if let Sidecar::Frames(frames) = main {
+        return Ok((frames, None));
     }
+    // Both are read before either is moved: a backup from a newer app stops
+    // the open with everything still in place.
     let bak = path.with_extension("json.bak");
-    if let Some(envelope) = read_envelope(&bak)? {
-        #[cfg(debug_assertions)]
-        eprintln!(
-            "{}: missing, recovered frame state from {}",
-            path.display(),
-            bak.display()
-        );
-        return Ok(envelope.frames);
+    let backup = read_sidecar(&bak)?;
+    let damaged = matches!(main, Sidecar::Damaged);
+    if damaged {
+        set_aside(&path);
     }
-    Ok(Vec::new())
+    match backup {
+        Sidecar::Frames(frames) => Ok((
+            frames,
+            damaged.then(|| {
+                "This roll's saved decisions were damaged, so the backup was used. The last \
+                 change may be missing. The damaged file is kept in .unduster."
+                    .to_string()
+            }),
+        )),
+        Sidecar::Missing if !damaged => Ok((Vec::new(), None)), // a roll never opened before
+        Sidecar::Missing | Sidecar::Damaged => {
+            if matches!(backup, Sidecar::Damaged) {
+                set_aside(&bak);
+            }
+            Ok((
+                Vec::new(),
+                Some(
+                    "This roll's saved decisions were damaged and there was no usable backup, so \
+                     every frame starts fresh. The damaged file is kept in .unduster."
+                        .to_string(),
+                ),
+            ))
+        }
+    }
 }
 
 /// Reconciles the sidecar's remembered frames with what is actually on disk:
@@ -253,13 +332,14 @@ fn merge(on_disk: Vec<String>, mut remembered: Vec<Frame>) -> Vec<Frame> {
 }
 
 impl Roll {
-    /// Lists image files in `dir`, loads and merges the sidecar (missing
-    /// sidecar = fresh roll), does no decoding. Files not in the sidecar are
+    /// Lists image files in `dir`, loads and merges the sidecar (missing or
+    /// damaged = fresh roll), does no decoding. Files not in the sidecar are
     /// appended as fresh frames; sidecar entries for files no longer on disk
     /// are dropped.
     pub fn open(dir: &Path) -> Result<Roll, String> {
+        ensure_no_linked_dirs(dir)?;
         let on_disk = list_image_files(dir)?;
-        let remembered = load_sidecar(dir)?;
+        let (remembered, notice) = load_sidecar(dir)?;
         let mut frames = merge(on_disk, remembered);
 
         // Validate strokes at frame materialization: invalid lists are replaced
@@ -284,11 +364,14 @@ impl Roll {
         // pyramid temp is hundreds of MB), and roll open is the natural
         // moment to reclaim the space. The hour age gate keeps a straggler
         // job's in-flight write safe -- see sweep_stale_temps.
-        crate::cache::sweep_stale_temps(&cache_dir(dir), std::time::Duration::from_secs(3600));
+        for folder in [sidecar_dir(dir), cache_dir(dir), thumbs_dir(dir)] {
+            crate::cache::sweep_stale_temps(&folder, std::time::Duration::from_secs(3600));
+        }
 
         Ok(Roll {
             dir: dir.to_path_buf(),
             frames,
+            notice,
         })
     }
 
@@ -303,8 +386,8 @@ impl Roll {
         serde_json::to_vec_pretty(&envelope).map_err(|e| e.to_string())
     }
 
-    /// Atomic sidecar write: previous file (if any) renamed to `.bak` first,
-    /// new content written to `.tmp`, then renamed into place. A crash
+    /// Atomic sidecar write: new content written to a temp file, the previous
+    /// file (if any) renamed to `.bak`, the temp renamed into place. A crash
     /// between these steps leaves either the old file, the `.bak`, or the
     /// new file intact -- never a half-written `roll.json`.
     ///
@@ -318,21 +401,23 @@ impl Roll {
     }
 }
 
-/// The out-of-lock half of a save: the `.bak`/`.tmp`/rename dance on
+/// The out-of-lock half of a save: the temp/`.bak`/rename dance on
 /// already-serialized bytes. Free function -- it must be callable without
 /// holding any reference into the roll.
 fn write_sidecar_bytes(roll_dir: &Path, bytes: &[u8]) -> Result<(), String> {
-    let dir = sidecar_dir(roll_dir);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    ensure_no_linked_dirs(roll_dir)?;
     let path = sidecar_path(roll_dir);
-    let tmp = path.with_extension("json.tmp");
     let bak = path.with_extension("json.bak");
-    std::fs::write(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    if path.exists() {
-        std::fs::rename(&path, &bak).map_err(|e| format!("{}: {e}", bak.display()))?;
-    }
-    std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(())
+    crate::cache::write_via_temp(&path, |tmp, file| {
+        file.write_all(bytes)
+            .map_err(|e| format!("{}: {e}", tmp.display()))?;
+        match std::fs::rename(&path, &bak) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(format!("{}: {e}", bak.display()))
+            }
+            _ => Ok(()), // NotFound: this is the first save
+        }
+    })
 }
 
 /// One serialized-but-unwritten sidecar state: the bytes, where they go, and
@@ -412,6 +497,9 @@ pub struct RollInfo {
     /// generation bump. The frontend threads this back on every job event so
     /// it can drop events from a roll that has since been swapped out.
     pub generation: u64,
+    /// Set when the remembered decisions could not (all) be read, for the
+    /// frontend to show until dismissed.
+    pub notice: Option<String>,
 }
 
 impl Roll {
@@ -428,6 +516,7 @@ impl Roll {
                 .map(|(i, f)| f.info(i))
                 .collect(),
             generation: 0,
+            notice: self.notice.clone(),
         }
     }
 }
@@ -2084,5 +2173,137 @@ mod tests {
             info.frames[0].strokes.is_empty(),
             "invalid strokes must be dropped, not wedge the frame"
         );
+    }
+    /// A roll saved twice, so roll.json and roll.json.bak both exist: the
+    /// first has frame 0 approved, the second (current) also has 0.9.
+    fn saved_twice(dir: &Path) {
+        touch(dir, "a.tif");
+        let mut roll = Roll::open(dir).unwrap();
+        roll.frames[0].approved = true;
+        roll.save().unwrap();
+        roll.frames[0].threshold = 0.9;
+        roll.save().unwrap();
+    }
+
+    fn set_aside(dir: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(sidecar_dir(dir))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.to_string_lossy().contains(".unreadable-"))
+            .collect()
+    }
+
+    #[test]
+    fn a_damaged_sidecar_is_set_aside_and_the_backup_used() {
+        let dir = tempfile::tempdir().unwrap();
+        saved_twice(dir.path());
+        let good = std::fs::read(sidecar_path(dir.path())).unwrap();
+        let cut = &good[..good.len() / 2];
+        std::fs::write(sidecar_path(dir.path()), cut).unwrap();
+
+        let mut roll = Roll::open(dir.path()).unwrap();
+        assert!(roll.frames[0].approved);
+        assert_eq!(roll.frames[0].threshold, 0.5); // the one save it is behind
+        let notice = roll.info().notice.unwrap();
+        assert!(notice.contains("backup"), "notice was: {notice}");
+        let kept = set_aside(dir.path());
+        assert_eq!(kept.len(), 1);
+        assert_eq!(std::fs::read(&kept[0]).unwrap(), cut);
+
+        // Saving works again, and the next open has nothing to report.
+        roll.frames[0].threshold = 0.7;
+        roll.save().unwrap();
+        let reopened = Roll::open(dir.path()).unwrap();
+        assert_eq!(reopened.frames[0].threshold, 0.7);
+        assert_eq!(reopened.info().notice, None);
+    }
+
+    #[test]
+    fn a_damaged_sidecar_and_backup_start_fresh_and_are_both_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        saved_twice(dir.path());
+        std::fs::write(sidecar_path(dir.path()), b"{").unwrap();
+        std::fs::write(sidecar_dir(dir.path()).join("roll.json.bak"), b"").unwrap();
+        let roll = Roll::open(dir.path()).unwrap();
+        assert!(!roll.frames[0].approved);
+        assert!(roll.info().notice.is_some());
+        assert_eq!(set_aside(dir.path()).len(), 2);
+    }
+
+    #[test]
+    fn a_newer_sidecar_or_backup_is_left_exactly_as_it_was() {
+        // Its frames may not even parse here, so the version decides alone.
+        let newer = br#"{"version": 2, "rolls": "unknown shape"}"#;
+        for name in ["roll.json", "roll.json.bak"] {
+            let dir = tempfile::tempdir().unwrap();
+            saved_twice(dir.path());
+            std::fs::write(sidecar_path(dir.path()), b"{").unwrap();
+            let path = sidecar_dir(dir.path()).join(name);
+            std::fs::write(&path, newer).unwrap();
+            let err = Roll::open(dir.path()).unwrap_err();
+            assert!(err.contains("newer version"), "error was: {err}");
+            assert_eq!(std::fs::read(&path).unwrap(), newer);
+            assert!(set_aside(dir.path()).is_empty());
+        }
+    }
+
+    #[test]
+    fn hidden_files_are_not_frames() {
+        // macOS writes '._' companions on exFAT and network drives, and a
+        // crashed export leaves '.unduster-tmp-' files.
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["a.tif", "._a.tif", ".unduster-tmp-1-0.tif"] {
+            touch(dir.path(), name);
+        }
+        assert_eq!(list_image_files(dir.path()).unwrap(), vec!["a.tif"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_never_writes_through_a_planted_link() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        touch(dir.path(), "a.tif");
+        let victim = dir.path().join("victim.txt");
+        std::fs::write(&victim, b"precious").unwrap();
+        std::fs::create_dir_all(thumbs_dir(dir.path())).unwrap();
+        let sidecar = sidecar_dir(dir.path());
+        for name in ["roll.json", "roll.json.tmp", "roll.json.bak"] {
+            symlink(&victim, sidecar.join(name)).unwrap();
+        }
+        let thumb = thumb_path(dir.path(), "a.tif");
+        symlink(&victim, &thumb).unwrap();
+
+        let mut roll = Roll::open(dir.path()).unwrap();
+        roll.frames[0].approved = true;
+        roll.save().unwrap();
+        roll.save().unwrap();
+        write_thumbnail(&[255; 4], 1, 1, &thumb).unwrap();
+        assert_eq!(std::fs::read(&victim).unwrap(), b"precious");
+        assert!(Roll::open(dir.path()).unwrap().frames[0].approved);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_data_folder_is_refused() {
+        // Everything below .unduster would be written, swept and deleted in
+        // a folder of the sender's choosing.
+        let elsewhere = tempfile::tempdir().unwrap();
+        for name in [".unduster", ".unduster/cache", ".unduster/thumbs"] {
+            let dir = tempfile::tempdir().unwrap();
+            touch(dir.path(), "a.tif");
+            let link = dir.path().join(name);
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(elsewhere.path(), &link).unwrap();
+            let err = Roll::open(dir.path()).unwrap_err();
+            assert!(err.contains("link"), "error was: {err}");
+        }
+        // Planted after the roll was opened: the save itself refuses.
+        let dir = tempfile::tempdir().unwrap();
+        touch(dir.path(), "a.tif");
+        let roll = Roll::open(dir.path()).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), sidecar_dir(dir.path())).unwrap();
+        assert!(roll.save().is_err());
+        assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
     }
 }

@@ -72,6 +72,8 @@
     dir: string;
     frames: FrameInfo[];
     generation: number;
+    /** Some of the remembered decisions could not be read. */
+    notice: string | null;
   }
 
   let info: ImageInfo | null = $state(null);
@@ -1027,6 +1029,8 @@
     // always consistent: the job listeners gate on this to drop events from
     // whatever roll was open before this call.
     rollGeneration = roll.generation;
+    // An error toast because it stays until dismissed: decisions were lost.
+    if (roll.notice) pushError(roll.notice);
     // Seed the stroke store from the sidecar-backed strokes each frame
     // already carries, so undo history and painted state survive a reopen.
     const seeded: Record<string, { strokes: StrokeData[]; redo: StrokeData[] }> = {};

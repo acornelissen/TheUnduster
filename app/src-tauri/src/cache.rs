@@ -10,6 +10,7 @@
 //! pyramid is a pure function of the source file, so the source stamp alone
 //! is enough provenance.
 
+use std::io::Write;
 use std::path::Path;
 
 use fd_tiles::{downsample_dims, Level, Pyramid, TILE_SIZE};
@@ -81,52 +82,63 @@ pub fn source_stamp(path: &Path) -> Result<SourceStamp, String> {
     })
 }
 
-/// Atomic write shared by all three cache codecs (probs/heal/pyramid):
-/// create the parent dir, write a temp file beside the destination, rename
-/// into place. The temp name carries the pid plus a process-wide counter so
-/// two concurrent writers of the SAME destination (e.g. activation and
-/// prefetch both freshly building the same frame's pyramid) each write
-/// their own temp file instead of interleaving into one -- a fixed temp
-/// name would let the loser's bytes tear the winner's mid-write, leaving a
-/// corrupt (self-healing on next read, but wasted) cache entry. The rename
-/// itself stays last-writer-wins, which is fine: both writers hold
-/// equivalent freshly-built content for the same stamp.
-fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+/// Creates `path` anew by way of a temp file beside it: `write` fills the
+/// temp (given both as a path and open), then a rename puts it in place.
+/// Readers see the old file or the whole new one, never half of either, and
+/// two writers of one path never share a temp. The rename stays
+/// last-writer-wins, which is fine for caches: both writers hold equivalent
+/// freshly-built content for the same stamp.
+///
+/// Roll folders come from other people. `create_new` opens no existing file
+/// and the rename replaces the name itself, so a symlink planted under
+/// either name is never written through.
+pub(crate) fn write_via_temp(
+    path: &Path,
+    write: impl FnOnce(&Path, &mut std::fs::File) -> Result<(), String>,
+) -> Result<(), String> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
 
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| format!("bad path: {}", path.display()))?;
-    let seq = WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = path.with_file_name(format!(
-        "{}.tmp-unduster-{}-{}",
-        file_name,
-        std::process::id(),
-        seq
-    ));
-
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    let (Some(file_name), Some(parent)) =
+        (path.file_name().and_then(|n| n.to_str()), path.parent())
+    else {
+        return Err(format!("bad path: {}", path.display()));
+    };
+    std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    // Kept on the temp because `fd_io::encode` picks the format from it.
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("bin");
+    let (tmp, mut file) = loop {
+        let tmp = path.with_file_name(format!(
+            "{file_name}.tmp-unduster-{}-{}.{ext}",
+            std::process::id(),
+            WRITE_SEQ.fetch_add(1, Ordering::Relaxed),
+        ));
+        match std::fs::File::create_new(&tmp) {
+            Ok(file) => break (tmp, file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("{}: {e}", tmp.display())),
+        }
+    };
+    let result = write(&tmp, &mut file).and_then(|()| {
+        drop(file);
+        std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+    });
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-
-    std::fs::write(&tmp_path, bytes).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp_path);
-        format!("write tmp failed: {e}")
-    })?;
-
-    std::fs::rename(&tmp_path, path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp_path);
-        format!("rename failed: {e}")
-    })?;
-
-    Ok(())
+    result
 }
 
-/// Removes `atomic_write` temps (`*.tmp-unduster-*`) in `dir` whose mtime
+fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    write_via_temp(path, |tmp, file| {
+        file.write_all(bytes)
+            .map_err(|e| format!("{}: {e}", tmp.display()))
+    })
+}
+
+/// Removes `write_via_temp` temps (`*.tmp-unduster-*`) in `dir` whose mtime
 /// is older than `max_age`, returning how many went. In-process failures
-/// clean up after themselves (see `atomic_write`); this catches the temps a
+/// clean up after themselves; this catches the temps a
 /// crash orphans -- a pyramid temp is hundreds of MB, too big to leave
 /// behind forever. The age gate makes the sweep safe to run at roll open
 /// while a straggler write finishes: anything actively being written is
