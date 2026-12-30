@@ -42,3 +42,18 @@ def test_export_graph_contract(tmp_path):
         imp.version for imp in graph.opset_import if imp.domain in ("", "ai.onnx")
     }
     assert 17 in opset_versions
+
+
+def test_export_writes_exactly_one_self_contained_file(tmp_path):
+    """The app hashes the .onnx alone, so weights must not live in a sidecar."""
+    torch.manual_seed(0)
+    model = UNet(in_ch=1, base=8, depth=2)
+    ckpt = tmp_path / "m.pt"
+    save_checkpoint(model, "bw", 1, ckpt)
+    out_dir = tmp_path / "not" / "yet" / "there"  # export creates missing folders
+    export_onnx(ckpt, out_dir / "m.onnx")
+
+    assert [p.name for p in out_dir.iterdir()] == ["m.onnx"]
+    graph = onnx.load(str(out_dir / "m.onnx"), load_external_data=False)
+    assert all(not t.external_data for t in graph.graph.initializer)
+    assert any(t.raw_data for t in graph.graph.initializer)

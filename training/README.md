@@ -32,7 +32,9 @@ exported .onnx files.
    seeds Python, NumPy and torch, so weight initialisation is repeatable.
    Training stops with an error if the defect library is empty.
 
-3. Export to ONNX (fails loudly if torch/ORT disagree):
+3. Export to ONNX (fails loudly if torch/ORT disagree). Each model is one
+   self-contained `.onnx` file, with no `.onnx.data` sidecar, because the app
+   hashes and loads that single file. The output folder is created if missing.
 
        uv run python -m unduster_training.export data/ckpt/colour.pt data/onnx/colour.onnx
        uv run python -m unduster_training.export data/ckpt/bw.pt data/onnx/bw.onnx

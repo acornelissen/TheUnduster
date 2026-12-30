@@ -13,6 +13,7 @@ from .train import load_checkpoint
 def export_onnx(ckpt_path: str | Path, onnx_path: str | Path) -> None:
     model, meta = load_checkpoint(ckpt_path)
     model.eval()
+    Path(onnx_path).parent.mkdir(parents=True, exist_ok=True)
     dummy = torch.zeros(1, meta["in_ch"], 512, 512)
     n = torch.export.Dim("n")
     h = torch.export.Dim("h")
@@ -26,6 +27,8 @@ def export_onnx(ckpt_path: str | Path, onnx_path: str | Path) -> None:
         dynamic_shapes={"x": {0: n, 2: h, 3: w}},
         opset_version=17,
         dynamo=True,
+        # the app hashes and loads the .onnx alone: no .onnx.data sidecar
+        external_data=False,
     )
 
 
