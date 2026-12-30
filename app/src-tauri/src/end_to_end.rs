@@ -1308,3 +1308,96 @@ fn a_detector_that_is_gone_does_not_undo_an_export_unasked() {
     session.look_at_heal(id);
     assert_eq!(session.export(), (1, 0));
 }
+
+/// Stands for the small picture of the unhealed scan in an EXIF block.
+const THUMBNAIL: &[u8] = b"the scan as it was, dust and all";
+
+/// An EXIF block with an orientation, a copyright line and, in a second
+/// directory, a thumbnail.
+fn exif_with_thumbnail(orientation: u16, copyright: &str) -> Vec<u8> {
+    let entry = |tag: u16, kind: u16, count: usize, value: usize| {
+        let mut entry = [tag.to_le_bytes(), kind.to_le_bytes()].concat();
+        entry.extend((count as u32).to_le_bytes());
+        entry.extend((value as u32).to_le_bytes());
+        entry
+    };
+    let (ascii, short, long) = (2, 3, 4);
+    let copyright = format!("{copyright}\0");
+    // Header, then the directories: 2 bytes, 12 for each entry, and 4.
+    let second = 8 + 2 + 2 * 12 + 4;
+    let text_at = second + 2 + 2 * 12 + 4;
+    let thumbnail_at = text_at + copyright.len();
+    [
+        b"II*\0\x08\0\0\0".to_vec(),
+        2u16.to_le_bytes().into(),
+        entry(0x112, short, 1, orientation.into()),
+        entry(0x8298, ascii, copyright.len(), text_at),
+        (second as u32).to_le_bytes().into(),
+        2u16.to_le_bytes().into(),
+        entry(0x201, long, 1, thumbnail_at),
+        entry(0x202, long, 1, THUMBNAIL.len()),
+        0u32.to_le_bytes().into(),
+        copyright.into_bytes(),
+        THUMBNAIL.to_vec(),
+    ]
+    .concat()
+}
+
+#[test]
+fn every_kind_of_scan_keeps_what_it_carried() {
+    let session = Session::with_detector();
+    session.add_jpeg("raw2.jpg");
+    let path = |name: &str| session.roll.path().join(name);
+    let holds_thumbnail = |path: &Path| {
+        let bytes = std::fs::read(path).unwrap();
+        bytes.windows(THUMBNAIL.len()).any(|w| w == THUMBNAIL)
+    };
+    let scans = [("raw0.tif", 6u8), ("raw1.png", 8), ("raw2.jpg", 3)];
+    let mut carried = Vec::new();
+    for (name, orientation) in scans {
+        let mut meta = tag_scan(&path(name), orientation);
+        let mut scan = fd_io::decode(&path(name)).unwrap();
+        let profile = match scan.channels {
+            1 => moxcms::ColorProfile::new_gray_with_gamma(1.8),
+            _ => moxcms::ColorProfile::new_adobe_rgb(),
+        };
+        scan.icc = Some(profile.encode().unwrap());
+        scan.exif = None;
+        if name != "raw0.tif" {
+            meta.exif = Some(exif_with_thumbnail(orientation.into(), &meta.text[0].1));
+        }
+        fd_io::encode_with(&path(name), &scan, &meta).unwrap();
+        assert_eq!(holds_thumbnail(&path(name)), name != "raw0.tif", "{name}");
+        carried.push((meta, scan.icc));
+    }
+    session.open();
+    session.approve_unseen(&[0, 1, 2]);
+
+    for (format, jpeg_name) in [
+        (ExportFormat::Tiff, "raw2.tif"),
+        (ExportFormat::Png, "raw2.png"),
+        (ExportFormat::KeepSource, "raw2.jpg"),
+    ] {
+        session.format.set(format);
+        session.export();
+        for ((name, _), (meta, icc)) in scans.iter().zip(&carried) {
+            let exported = if *name == "raw2.jpg" { jpeg_name } else { name };
+            let file = session.out.path().join(exported);
+            let back = fd_io::read_metadata(&file).unwrap();
+            assert_eq!(back.orientation, meta.orientation, "{exported}");
+            assert_eq!(back.text, meta.text, "{exported}");
+            // A PNG counts in whole pixels per metre.
+            let dpi = |m: &fd_io::Metadata| {
+                let density = m.density.unwrap();
+                let per_unit = f64::from(density.x.n) / f64::from(density.x.d);
+                match density.unit {
+                    fd_io::DensityUnit::Cm => per_unit * 2.54,
+                    _ => per_unit,
+                }
+            };
+            assert!((dpi(&back) - 2400.0).abs() < 0.05, "{exported}");
+            assert_eq!(&fd_io::decode(&file).unwrap().icc, icc, "{exported}");
+            assert!(!holds_thumbnail(&file), "{exported}");
+        }
+    }
+}

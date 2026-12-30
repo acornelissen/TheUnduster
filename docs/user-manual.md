@@ -155,6 +155,7 @@ Not everything fits every format. These are left out:
 - From a TIFF scan: the detailed camera data (EXIF), the GPS position, Photoshop's own data, further pages, and an infrared or alpha channel.
 - From a JPEG or PNG scan saved as TIFF: the EXIF details beyond the list above, such as exposure, lens, and GPS position. Saved as PNG or JPEG, they're kept.
 - From a JPEG scan: captions and keywords stored as IPTC only. Most programs store them as XMP too, which is kept.
+- From a PNG or JPEG scan: comments and text stored outside the EXIF and XMP data.
 - Always: the small preview picture inside the EXIF data, because it shows the scan before healing.
 
 ## Keyboard shortcuts
