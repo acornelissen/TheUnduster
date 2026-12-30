@@ -257,7 +257,8 @@ pub(crate) fn ensure_healed(
     // Right unless this heal ends up running a detector loaded since, which
     // brings its own hash.
     let detector_hash = models.detector.hash();
-    if detector_hash.is_none() && (models.detector_error.is_some() || inputs.strokes.is_empty()) {
+    let nothing_painted = inputs.strokes.iter().all(|s| s.erase);
+    if detector_hash.is_none() && (models.detector_error.is_some() || nothing_painted) {
         return Err(models
             .detector_problem()
             .unwrap_or_else(|| NO_DETECTOR.to_string()));
@@ -636,6 +637,13 @@ mod tests {
             .err()
         };
         assert_eq!(error(&setup, vec![]).as_deref(), Some(NO_DETECTOR));
+        // Erasing marks nothing: the scan would come back untouched and pass
+        // for healed.
+        let erased = Stroke {
+            erase: true,
+            ..dab(30.0, 20.0)
+        };
+        assert_eq!(error(&setup, vec![erased]).as_deref(), Some(NO_DETECTOR));
         // Installed but broken is a fault, strokes or not: healing only the
         // strokes would pass for a complete heal.
         setup.models.detector_error = Some("bad file".to_string());
