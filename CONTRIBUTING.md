@@ -67,8 +67,13 @@ advisory, take that one package early by exact version:
 ```bash
 CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow cargo update -p <crate> --precise <version>
 npm install <package>@<version> --min-release-age=0
-uv lock --upgrade-package <package>==<version> --exclude-newer-package <package>=0d
+uv lock --upgrade-package <package>==<version>
 ```
+
+uv needs the exception in `training/pyproject.toml` first, under `[tool.uv]`:
+`exclude-newer-package = { <package> = false }`. Given only on the command line,
+the next `uv run` would put the old version back. Remove it once the release is a
+week old.
 
 Guidelines:
 
