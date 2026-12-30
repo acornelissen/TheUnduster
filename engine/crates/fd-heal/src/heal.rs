@@ -143,12 +143,11 @@ pub fn heal(
     heal_with_progress(img, mask, inpainter, &mut |_, _| ControlFlow::Continue(()))
 }
 
-/// `heal` with a progress callback `(done, total)`, counted in steps of
-/// work: one per defect healed on its own, one per inpainter window. A real
-/// model costs over a second of CPU per window, so counting defects would
-/// leave one long scratch without any sign of life for half a minute. The
-/// total starts as the number of defects and changes once, when it is known
-/// how many windows the model needs.
+/// `heal` with a progress callback `(done, total)`. It counts the defects
+/// healed on their own, then starts again and counts inpainter windows. A
+/// window of a real model takes about a second, as long as thousands of
+/// specks: in one count the windows would all be the last percent. And one
+/// long scratch takes many, so counting its windows is a sign of life.
 ///
 /// The callback's return value is a cooperative stop signal: `Break` aborts
 /// the heal with `HealError::Cancelled` before anything is written back to
@@ -207,8 +206,7 @@ pub fn heal_with_progress(
             let crop = crop_around(window, size, src);
             let values = inpaint_crop(src, crop, &window.pixels, inpainter)?;
             filled.extend(window.pixels.iter().map(|&p| index(p)).zip(values));
-            let healed = report.tiny;
-            if progress(healed + i + 1, healed + windows.len()).is_break() {
+            if progress(i + 1, windows.len()).is_break() {
                 return Err(HealError::Cancelled);
             }
         }

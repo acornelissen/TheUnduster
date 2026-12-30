@@ -5,6 +5,7 @@
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use fd_io::ImageBuf;
 
@@ -222,6 +223,10 @@ fn run_detector(
     Ok((probs, key))
 }
 
+/// How often a heal reports and can be stopped. Specks take a fraction of a
+/// millisecond each, and the window cannot keep up with an event for each.
+const HEALED_EVERY: Duration = Duration::from_millis(50);
+
 /// Dust probabilities for `frame` and their key (`DetectorId::key`): from
 /// `cache` when it has them, else from a model run.
 pub(crate) fn detect_probs(
@@ -331,11 +336,18 @@ pub(crate) fn ensure_healed(
             return Err("heal cancelled".to_string());
         }
         let mut healed = (*frame.image).clone(); // the original stays pristine
+        let mut reported: Option<Instant> = None;
         let report = fd_heal::heal_with_progress(
             &mut healed,
             &mask,
             pair.map(|(inpainter, _)| inpainter),
-            &mut |done, total| progress(Step::Healed { done, total }),
+            &mut |done, total| {
+                if done < total && reported.is_some_and(|at| at.elapsed() < HEALED_EVERY) {
+                    return ControlFlow::Continue(());
+                }
+                reported = Some(Instant::now());
+                progress(Step::Healed { done, total })
+            },
         )
         .map_err(|e| e.to_string())?;
         if let Some((cache, provenance)) = cache.zip(provenance) {
@@ -592,6 +604,39 @@ mod tests {
             assert!(result.is_err());
             assert!(!cache.heal.exists());
         }
+    }
+
+    #[test]
+    fn many_quick_marks_do_not_flood_the_window_with_events() {
+        let mut setup = Setup::new();
+        setup.models.inpainter = InpainterState::default();
+        let strokes = (0..192)
+            .map(|i| Stroke {
+                radius: 1.0,
+                ..dab((i % 16) as f32 * 4.0 + 1.0, (i / 16) as f32 * 4.0 + 1.0)
+            })
+            .collect();
+        let mut steps = Vec::new();
+        let start = Instant::now();
+        let healed = ensure_healed(
+            &setup.images,
+            &setup.models,
+            &setup.decode(),
+            &inputs(strokes),
+            None,
+            &mut |step| {
+                if let Step::Healed { done, total } = step {
+                    steps.push((done, total));
+                }
+                ControlFlow::Continue(())
+            },
+        )
+        .unwrap();
+        let most = 2 + start.elapsed().as_millis() / HEALED_EVERY.as_millis();
+        assert!(healed.report.defects > 20, "{:?}", healed.report);
+        assert!(steps.len() as u128 <= most, "{} steps", steps.len());
+        let last = steps.last().unwrap();
+        assert_eq!(last.0, last.1);
     }
 
     #[test]

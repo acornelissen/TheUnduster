@@ -173,6 +173,36 @@ fn clustered_specks_are_one_step_of_progress() {
     assert_eq!(calls, vec![(1, 1)]);
 }
 
+/// A thousand specks take less time than one window of a real model, so a
+/// shared count would stand at 99% for nearly the whole heal.
+#[test]
+fn windows_are_counted_apart_from_the_quick_defects() {
+    let mut img = ImageBuf {
+        data: PixelData::U16(vec![20_000; 600 * 200 * 3]),
+        ..noisy_image(600, 200)
+    };
+    let mut mask = vec![false; 600 * 200];
+    for i in 0..10 {
+        mask[20 * 600 + 20 + i * 10] = true;
+    }
+    for x0 in [200, 400] {
+        for i in 0..40 * 40 {
+            mask[(80 + i / 40) * 600 + x0 + i % 40] = true;
+        }
+    }
+    let mut inp = fixed_inpainter();
+    let mut calls = Vec::new();
+    let report =
+        fd_heal::heal_with_progress(&mut img, &mask, Some(&mut inp), &mut |done, total| {
+            calls.push((done, total));
+            std::ops::ControlFlow::Continue(())
+        })
+        .unwrap();
+    assert_eq!((report.tiny, report.inpainted), (10, 2));
+    assert_eq!(calls[9], (10, 12));
+    assert_eq!(calls[10..], [(1, 2), (2, 2)]);
+}
+
 /// Two clusters of five specks each, further apart than a window reaches:
 /// two clusters, two inpainter calls.
 #[test]

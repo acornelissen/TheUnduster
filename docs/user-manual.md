@@ -80,6 +80,8 @@ When you change the film type, or a new version of the dust detector takes over,
 
 Click "Heal" (or press `h`) to repair the current frame — both the automatically detected defects and anything you painted by hand. Healing can take a little while, especially on a large scan, and shows its progress in the status bar.
 
+A frame with many large marks can take a few minutes. The status bar counts the quick marks first, then starts again for the parts of the picture that need the healing model, about one a second. You can keep looking around and painting meanwhile, or stop it in the Queue panel.
+
 Once a frame is healed, press `space` to flip between the original and the healed version, so you can check the repair before moving on.
 
 To see both at once, click "Compare" (or press `c`). A divider splits the image: before on its left, after on its right. Drag it, or press `tab` until it's highlighted and use the arrow keys. Shift makes bigger steps.

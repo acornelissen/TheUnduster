@@ -853,3 +853,178 @@ fn a_single_scan_forgets_what_was_found_as_another_film_type() {
     set_film(Film::Slide);
     assert!(!detected());
 }
+
+/// Times every step on a 24 megapixel scan with tens of thousands of specks.
+/// Needs the real models, so it only runs when asked:
+///
+/// UNDUSTER_DETECTOR=film-dust.onnx UNDUSTER_LAMA=lama.onnx cargo test \
+///   --release -p unduster-app many_marks -- --ignored --nocapture
+#[test]
+#[ignore = "needs the real models"]
+fn many_marks_keep_the_app_usable() {
+    let model = |variable: &str| {
+        let path = std::env::var_os(variable)?;
+        Some(models::ModelBytes::read(Path::new(&path)).unwrap())
+    };
+    let session = Session::new();
+    let detector = model("UNDUSTER_DETECTOR").expect("UNDUSTER_DETECTOR names the model");
+    let state = session.app.state::<detect::DetectorState>();
+    state.load(&detector, fd_infer::FILM_DUST).unwrap();
+    if let Some(lama) = model("UNDUSTER_LAMA") {
+        let state = session.app.state::<detect::InpainterState>();
+        state.load(&lama, fd_heal::OutputRange::ZeroTo255).unwrap();
+    }
+    for entry in std::fs::read_dir(session.roll.path()).unwrap() {
+        std::fs::remove_file(entry.unwrap().path()).unwrap();
+    }
+    let scan = dusty_scan(6000, 4000);
+    fd_io::encode(&session.roll.path().join("big.tif"), &scan).unwrap();
+    let progress = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let events = progress.clone();
+    session.app.listen("heal-progress", move |e| {
+        let event: Value = serde_json::from_str(e.payload()).unwrap();
+        let steps = ["done", "total"].map(|key| event[key].as_u64().unwrap());
+        events
+            .lock()
+            .unwrap()
+            .push((std::time::Instant::now(), steps));
+    });
+
+    let timed = |what: &str, step: &mut dyn FnMut()| {
+        let start = std::time::Instant::now();
+        step();
+        println!("{what:<28} {:>8.2} s", start.elapsed().as_secs_f32());
+    };
+    session.open();
+    timed("open the frame", &mut || {
+        session.activate(0);
+    });
+    timed("scan the roll", &mut || {
+        session.scan();
+    });
+    timed("load the marks", &mut || {
+        session.enqueue(JobKind::Detect, 0);
+        session.wait_for("job-done");
+    });
+    let id = session.app.state::<RollState>().image_id(0).unwrap();
+    let id = id.unwrap();
+    let list = |threshold| {
+        let images = session.app.state();
+        let marks = image_commands::components(images, id, threshold, 0);
+        tauri::async_runtime::block_on(marks).unwrap()
+    };
+    let mut total = 0;
+    timed("list the marks", &mut || total = list(0.5).total);
+    timed("list them after a slider", &mut || {
+        list(0.45);
+    });
+    assert!(total >= 20_000, "only {total} marks");
+
+    // Moving around and stepping on while the heal runs.
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let app = session.app.handle().clone();
+    std::thread::scope(|scope| {
+        let done = &done;
+        let viewer = scope.spawn(move || {
+            let mut slowest = Duration::ZERO;
+            let mut tiles = 0;
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                for layer in ["", "/probs"] {
+                    let images = app.state::<Mutex<Images>>();
+                    let start = std::time::Instant::now();
+                    let revs = images.lock().unwrap().tile_revs(id).unwrap();
+                    let path = match layer {
+                        "" => format!("/{id}/0/{}/3", tiles % 10),
+                        _ => format!("/probs/{id}/{}/0/{}/3", revs.probs, tiles % 10),
+                    };
+                    let roll = app.state::<RollState>();
+                    let tile = crate::protocol::tile_response(&images, &roll.roll, &path);
+                    assert_eq!(tile.status(), 200, "{path}");
+                    slowest = slowest.max(start.elapsed());
+                    tiles += 1;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            (tiles, slowest)
+        });
+        timed("heal", &mut || {
+            session.enqueue_heal(0);
+            // Minutes with a real model, more than `heal` waits for.
+            let start = std::time::Instant::now();
+            loop {
+                let event = session.events.recv_timeout(Duration::from_secs(1800));
+                match event {
+                    Ok(("job-done", _)) => break,
+                    Ok((name, _)) => println!("{name}"),
+                    Err(_) => break println!("no end after {:?}", start.elapsed()),
+                }
+            }
+        });
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        let (tiles, slowest) = viewer.join().unwrap();
+        println!("{tiles} tiles meanwhile, slowest {slowest:?}");
+    });
+    let progress = progress.lock().unwrap();
+    println!("{total} marks, {} progress events", progress.len());
+    // The count starts again when the model takes over.
+    for steps in progress.chunk_by(|a, b| a.1[1] == b.1[1]) {
+        let (first, last) = (steps[0], steps[steps.len() - 1]);
+        let took = last.0 - first.0;
+        println!("  {:?} to {:?} in {took:?}", first.1, last.1);
+    }
+}
+
+/// Film grain on a slow gradient, with a light speck in every 30 px square
+/// and a hair here and there.
+fn dusty_scan(width: usize, height: usize) -> ImageBuf {
+    let mut state = 1u32;
+    let mut random = move || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        state as f32 / u32::MAX as f32
+    };
+    let mut grey: Vec<f32> = (0..width * height)
+        .map(|i| {
+            let (x, y) = (i % width, i / width);
+            let tone = 0.2 + 0.2 * (x as f32 / 900.0).sin() * (y as f32 / 700.0).cos();
+            tone + 0.02 * (random() + random() - 1.0)
+        })
+        .collect();
+    let mut dab = |cx: f32, cy: f32, radius: f32| {
+        for y in (cy - radius - 1.0) as usize..=(cy + radius + 1.0) as usize {
+            for x in (cx - radius - 1.0) as usize..=(cx + radius + 1.0) as usize {
+                let distance = (x as f32 - cx).hypot(y as f32 - cy);
+                let cover = (radius + 0.5 - distance).clamp(0.0, 1.0);
+                if let Some(v) = grey.get_mut(y * width + x) {
+                    *v += (0.9 - *v) * cover;
+                }
+            }
+        }
+    };
+    for row in 0..height / 30 {
+        for column in 0..width / 30 {
+            let at = |cell: usize, r: f32| cell as f32 * 30.0 + 8.0 + 14.0 * r;
+            let (x, y) = (at(column, random()), at(row, random()));
+            dab(x, y, 1.0 + 2.0 * random());
+            if (row * 200 + column) % 400 == 0 {
+                for step in 0..40 {
+                    dab(
+                        x + step as f32,
+                        y + (step as f32 / 9.0).sin() * 6.0 + 8.0,
+                        1.5,
+                    );
+                }
+            }
+        }
+    }
+    let samples = grey.iter().map(|v| (v.clamp(0.0, 1.0) * 65535.0) as u16);
+    ImageBuf {
+        width: width as u32,
+        height: height as u32,
+        channels: 3,
+        data: PixelData::U16(samples.flat_map(|v| [v; 3]).collect()),
+        icc: None,
+        exif: None,
+    }
+}
