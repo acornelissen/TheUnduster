@@ -193,5 +193,5 @@ If you use speech input, single letters can set off shortcuts by accident. Turn 
 
 ## Current limits
 
-- The dust detector misses some dust, and takes some grain, stars, twigs or bright reflections for dust. Go through the marks with `z` before you approve a frame.
+- The dust detector misses some dust, most of all long, thin scratches that run across detail: paint over those. It also takes some grain, stars, twigs, lettering or bright edges for dust, and healing would remove them. Go through the marks with `z` before you approve a frame.
 - Healing needs the downloaded model to do its best work. Without it, TheUnduster falls back to a simpler fill that works fine for tiny specks but won't hold up on larger scratches or hairs.
