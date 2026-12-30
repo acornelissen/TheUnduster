@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
 
 use fd_io::{ImageBuf, PixelData};
 
@@ -154,11 +155,56 @@ impl SourceScans {
     }
 }
 
+fn temp_name(pid: u32, seq: u64, ext: &str) -> String {
+    format!(".unduster-tmp-{pid}-{seq}.{ext}")
+}
+
+/// Whether `name` is exactly what [`temp_name`] makes for a kind of file this
+/// app writes.
+fn is_temp_name(name: &str) -> bool {
+    let parts = || {
+        let (numbers, ext) = name.strip_prefix(".unduster-tmp-")?.split_once('.')?;
+        let (pid, seq) = numbers.split_once('-')?;
+        Some((pid.parse().ok()?, seq.parse().ok()?, ext))
+    };
+    parts().is_some_and(|(pid, seq, ext)| {
+        let written = ["tif", "tiff", "png", "jpg", "jpeg"];
+        written.iter().any(|w| ext.eq_ignore_ascii_case(w)) && temp_name(pid, seq, ext) == name
+    })
+}
+
+/// Long enough that no export can still be writing the file, also when the
+/// clock of a network drive is off.
+const STALE_TEMP_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Removes the temp files a crash left in `folder`, each as large as a scan
+/// and hidden in Finder. What cannot be read or removed stays: this must
+/// never be the reason an export fails.
+fn sweep_stale_temps(folder: &Path, now: SystemTime) {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_name().to_str().is_some_and(is_temp_name) {
+            continue;
+        }
+        let path = entry.path();
+        // Not following links: only a file we made ourselves is ours.
+        let is_stale = std::fs::symlink_metadata(&path).is_ok_and(|meta| {
+            let age = meta.modified().map(|modified| now.duration_since(modified));
+            meta.is_file() && matches!(age, Ok(Ok(age)) if age > STALE_TEMP_AGE)
+        });
+        if is_stale {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
 /// Creates an empty temp file beside `dest` that belongs to this call alone:
 /// pid plus counter in the name, and `create_new` so an existing file (or a
 /// symlink planted there) is never opened. A taken name is a crash leftover
-/// from an earlier process with this pid; it is left alone and the next
-/// number tried. `dest`'s extension is kept because `fd_io::encode` picks the
+/// from an earlier process with this pid; the next number is tried, and
+/// [`sweep_stale_temps`] removes the leftover once it is old enough. `dest`'s extension is kept because `fd_io::encode` picks the
 /// format from it.
 fn create_temp(dest: &Path) -> Result<(PathBuf, std::fs::File), String> {
     static WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -166,7 +212,7 @@ fn create_temp(dest: &Path) -> Result<(PathBuf, std::fs::File), String> {
     let ext = dest.extension().unwrap_or_default().to_string_lossy();
     loop {
         let seq = WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp = dest.with_file_name(format!(".unduster-tmp-{pid}-{seq}.{ext}"));
+        let tmp = dest.with_file_name(temp_name(pid, seq, &ext));
         match std::fs::File::create_new(&tmp) {
             Ok(file) => return Ok((tmp, file)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -264,6 +310,7 @@ pub fn export_healed_with(
         .and(dest.parent())
         .ok_or_else(|| format!("bad destination: {}", dest.display()))?;
     std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    sweep_stale_temps(folder, SystemTime::now());
     let (tmp, file) = create_temp(dest)?;
     let written = fd_io::encode_with(&tmp, healed, meta)
         .map_err(|e| e.to_string())
@@ -876,5 +923,76 @@ mod tests {
         assert_eq!(ask(&[]), ["foreign.png", "retouched.png"]);
         assert_eq!(ask(&["foreign.png"]), ["retouched.png"]);
         assert!(ask(&["foreign.png", "retouched.png"]).is_empty());
+    }
+
+    #[test]
+    fn a_crash_leaves_no_temp_files_for_good() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        let now = std::time::SystemTime::now();
+        let hour = std::time::Duration::from_secs(3600);
+        let put = |name: &str, age: u32| {
+            let file = std::fs::File::create_new(out.join(name)).unwrap();
+            file.set_modified(now - hour * age).unwrap();
+        };
+        put(".unduster-tmp-12-0.tif", 25);
+        put(".unduster-tmp-4294967295-18446744073709551615.JPEG", 9999);
+        // Perhaps still being written, by another copy of the app or from
+        // another machine.
+        put(".unduster-tmp-12-1.tif", 23);
+        // Close, but no name of ours.
+        let others = [
+            "unduster-tmp-1-0.tif",
+            ".unduster-tmp-1-0.tif.bak",
+            ".unduster-tmp-1-0.txt",
+            ".unduster-tmp-1-0",
+            ".unduster-tmp-1.tif",
+            ".unduster-tmp-+1-0.tif",
+            ".unduster-tmp-01-0.tif",
+            ".unduster-tmp-1-0-0.tif",
+            ".unduster-tmp-a-0.tif",
+            ".unduster-tmp-1-0.x.tif",
+            "scan.tif",
+        ];
+        for name in others {
+            put(name, 9999);
+        }
+        std::fs::create_dir(out.join(".unduster-tmp-1-7.tif")).unwrap();
+        let old = std::fs::File::open(out.join(".unduster-tmp-1-7.tif")).unwrap();
+        old.set_modified(now - hour * 9999).unwrap();
+
+        let scan = img(4, 4, 9);
+        let dest = out.join("new.png");
+        export_healed(&scan, &scan, &[false; 16], &dest, &[], Replace::Confirmed).unwrap();
+
+        assert!(!out.join(".unduster-tmp-12-0.tif").exists());
+        assert!(!out
+            .join(".unduster-tmp-4294967295-18446744073709551615.JPEG")
+            .exists());
+        for name in [".unduster-tmp-12-1.tif", ".unduster-tmp-1-7.tif", "new.png"] {
+            assert!(out.join(name).exists(), "{name}");
+        }
+        for name in others {
+            assert!(out.join(name).exists(), "{name}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_named_like_a_temp_file_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let precious = dir.path().join("precious.tif");
+        std::fs::write(&precious, b"x").unwrap();
+        let link = dir.path().join(".unduster-tmp-1-0.tif");
+        std::os::unix::fs::symlink(&precious, &link).unwrap();
+        let ours = dir.path().join(".unduster-tmp-1-1.tif");
+        std::fs::write(&ours, b"x").unwrap();
+        // A link cannot be made to look old, so look at it from next week.
+        let next_week = SystemTime::now() + STALE_TEMP_AGE * 7;
+        sweep_stale_temps(dir.path(), next_week);
+        assert!(!ours.exists());
+        assert!(precious.exists());
+        assert!(link.symlink_metadata().is_ok());
     }
 }
