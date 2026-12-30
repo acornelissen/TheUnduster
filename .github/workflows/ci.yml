@@ -26,6 +26,10 @@ jobs:
   rust:
     name: Rust (macOS arm64)
     # Pinned label: the app ships on Apple silicon, and CoreML only exists here.
+    # When no runner picks this job up within 15 minutes, GitHub is short of
+    # arm64 Macs: actions/runner-images#15291, open since November 2026. The
+    # other arm64 labels have the same trouble (macos-latest is this very
+    # image), so run the job again rather than change the label.
     runs-on: macos-26
     timeout-minutes: 45
     steps:
@@ -83,9 +87,6 @@ jobs:
       - name: Build
         run: mise exec -- npm run build
         working-directory: app
-      - name: Audit production dependencies
-        run: mise exec -- npm audit --omit=dev --audit-level=moderate
-        working-directory: app
 
   notices:
     name: Third-party notices
@@ -125,15 +126,3 @@ jobs:
       - name: Test
         run: mise exec -- uv run pytest
         working-directory: training
-
-  deny:
-    name: cargo-deny
-    runs-on: ubuntu-26.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
-        with:
-          command: check

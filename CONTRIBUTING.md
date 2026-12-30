@@ -55,8 +55,9 @@ npm run check
 uv run pytest
 ```
 
-CI also runs `npm run build`, `npm audit --omit=dev` and `cargo deny check`
-(licences, advisories, sources; see `deny.toml`). CI does not measure
+CI also runs `npm run build`, and `npm audit` and `cargo deny check` (licences,
+advisories, sources; see `deny.toml`), those two once a week as well. To get a
+built app, run the Bundle workflow by hand. CI does not measure
 performance or detector quality: there is no benchmark or frame-time job yet.
 
 After adding, removing or updating a Rust crate or npm package, run

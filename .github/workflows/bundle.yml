@@ -1,0 +1,45 @@
+name: Bundle
+
+# On demand: Actions > Bundle > Run workflow.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bundle:
+    name: App (macOS arm64)
+    runs-on: macos-26 # see ci.yml about the label
+    timeout-minutes: 60
+    env:
+      MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+      MISE_EXEC_AUTO_INSTALL: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # No build cache here: what people run is built from the sources alone.
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
+        with:
+          working_directory: app
+          install_args: node rust
+          cache: false
+      - name: Install
+        run: mise exec -- npm ci --ignore-scripts
+        working-directory: app
+      - name: Build
+        run: mise exec -- npm run tauri build -- --bundles app -- --locked
+        working-directory: app
+      - name: Verify
+        run: codesign --verify --deep --strict --verbose=2 target/release/bundle/macos/TheUnduster.app
+      # An artifact loses the permission to execute; a zip inside it does not.
+      - name: Pack
+        run: ditto -c -k --keepParent target/release/bundle/macos/TheUnduster.app TheUnduster.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # Signed ad hoc only: macOS asks before it opens a downloaded copy.
+          name: TheUnduster-not-notarised
+          path: TheUnduster.zip
+          if-no-files-found: error
+          retention-days: 14
