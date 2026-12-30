@@ -279,19 +279,27 @@ pub fn samples_of(img: &ImageBuf) -> Vec<u16> {
 /// A PNG holding `scanlines` (already filtered and at the claimed size, or
 /// not) under a header claiming width x height in 8-bit RGB.
 pub fn png(width: u32, height: u32, scanlines: &[u8]) -> Vec<u8> {
+    png_of(8, 2, width, height, scanlines)
+}
+
+/// The same with a bit depth and colour type of choice. The palette is black
+/// and white and only written for colour type 3, which needs one.
+pub fn png_of(depth: u8, colour_type: u8, width: u32, height: u32, scanlines: &[u8]) -> Vec<u8> {
     let mut header = Vec::new();
     header.extend(width.to_be_bytes());
     header.extend(height.to_be_bytes());
-    header.extend([8, 2, 0, 0, 0]); // 8 bits, RGB, no interlace
+    header.extend([depth, colour_type, 0, 0, 0]); // no interlace
     let mut z = flate2::write::ZlibEncoder::new(Vec::new(), Default::default());
     z.write_all(scanlines).unwrap();
 
     let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
-    for (kind, data) in [
-        (b"IHDR", header),
-        (b"IDAT", z.finish().unwrap()),
-        (b"IEND", Vec::new()),
-    ] {
+    let mut chunks = vec![(b"IHDR", header)];
+    if colour_type == 3 {
+        chunks.push((b"PLTE", vec![0, 0, 0, 255, 255, 255]));
+    }
+    chunks.push((b"IDAT", z.finish().unwrap()));
+    chunks.push((b"IEND", Vec::new()));
+    for (kind, data) in chunks {
         out.extend((data.len() as u32).to_be_bytes());
         out.extend(kind);
         out.extend(&data);

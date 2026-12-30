@@ -8,7 +8,7 @@ use tiff::decoder::Decoder;
 use tiff::tags::Tag;
 use tiff::TiffResult;
 
-use crate::limits::check_size;
+use crate::limits::{check_file_len, check_size};
 
 /// Writers store a small image as one full tile, so a tile may be larger than
 /// the image, but none is known to use tiles beyond this size.
@@ -93,8 +93,9 @@ impl Layout {
     pub fn check(&self, file_len: u64) -> Result<(), String> {
         let unsupported = |what| format!("unsupported TIFF layout: {what}");
         self.check_format().map_err(unsupported)?;
-        let bytes_per_pixel = u64::from(self.samples) * u64::from(self.bits / 8);
-        check_size(self.width, self.height, bytes_per_pixel, file_len)?;
+        let bits_per_pixel = u64::from(self.samples) * u64::from(self.bits);
+        check_size(self.width, self.height, bits_per_pixel / 8)?;
+        check_file_len(self.width, self.height, bits_per_pixel, file_len)?;
         self.check_tiles().map_err(unsupported)
     }
 

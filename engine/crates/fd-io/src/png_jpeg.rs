@@ -1,10 +1,10 @@
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufReader, Read};
 use std::path::Path;
 
 use image::{ColorType, DynamicImage, ImageDecoder, ImageEncoder, ImageFormat};
 
-use crate::limits::{check_size, MAX_DECODED_BYTES};
+use crate::limits::{check_file_len, check_size, MAX_DECODED_BYTES};
 use crate::{decode_err, encode_err, ImageBuf, IoError, PixelData};
 
 /// Bounds what the PNG decoder allocates besides the pixels: one row, and
@@ -28,12 +28,28 @@ fn jpeg_has_end(bytes: &[u8]) -> bool {
     false
 }
 
+/// Bits per pixel as the PNG at `path` stores them. The decoder expands small
+/// samples to a byte and a palette to RGB, and only reports the result.
+fn png_stored_bits(path: &Path) -> std::io::Result<u64> {
+    // The header chunk always comes first: bit depth at 24, colour type at 25.
+    let mut start = [0; 26];
+    File::open(path)?.read_exact(&mut start)?;
+    let channels = match start[25] {
+        2 => 3, // RGB
+        4 => 2, // grey and alpha
+        6 => 4, // RGB and alpha
+        _ => 1, // grey, palette
+    };
+    Ok(u64::from(start[24]) * channels)
+}
+
 pub fn decode(path: &Path) -> Result<ImageBuf, IoError> {
     let file = File::open(path).map_err(|e| decode_err(path, e))?;
     let file_len = file.metadata().map_err(|e| decode_err(path, e))?.len();
     let mut reader = image::ImageReader::new(BufReader::new(file))
         .with_guessed_format()
         .map_err(|e| decode_err(path, e))?;
+    let is_png = reader.format() == Some(ImageFormat::Png);
     // The JPEG decoder starts by reading the whole file into memory.
     if reader.format() == Some(ImageFormat::Jpeg) {
         if file_len > MAX_DECODED_BYTES {
@@ -54,7 +70,13 @@ pub fn decode(path: &Path) -> Result<ImageBuf, IoError> {
     // from_decoder allocates whatever the header claims, limits or not.
     let (width, height) = decoder.dimensions();
     let bytes_per_pixel = decoder.color_type().bytes_per_pixel().into();
-    check_size(width, height, bytes_per_pixel, file_len).map_err(|e| decode_err(path, e))?;
+    check_size(width, height, bytes_per_pixel).map_err(|e| decode_err(path, e))?;
+    let stored_bits = if is_png {
+        png_stored_bits(path).map_err(|e| decode_err(path, e))?
+    } else {
+        bytes_per_pixel * 8
+    };
+    check_file_len(width, height, stored_bits, file_len).map_err(|e| decode_err(path, e))?;
     let icc = decoder.icc_profile().ok().flatten();
     let exif = decoder.exif_metadata().ok().flatten();
     let dyn_img = DynamicImage::from_decoder(decoder).map_err(|e| decode_err(path, e))?;

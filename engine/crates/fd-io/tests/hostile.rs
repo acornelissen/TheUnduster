@@ -140,6 +140,19 @@ fn blank_frames_that_compress_extremely_well_still_open() {
 }
 
 #[test]
+fn a_blank_png_with_packed_pixels_still_opens() {
+    // Eight pixels to a byte before compression, so 24 times fewer bytes than
+    // the RGB the decoder expands a palette to. 0 = grey, 3 = palette.
+    let (w, h) = (4000u32, 4000u32);
+    let scanlines = vec![0; ((w / 8 + 1) * h) as usize];
+    for (colour_type, channels) in [(0, 1), (3, 3)] {
+        let file = common::png_of(1, colour_type, w, h, &scanlines);
+        let img = decode_bytes("png", &file).unwrap();
+        assert_eq!((img.width, img.height, img.channels), (w, h, channels));
+    }
+}
+
+#[test]
 fn a_panic_inside_a_decoder_becomes_an_error() {
     // The tiff crate multiplies these strip and plane counts in u32, which
     // panics on overflow in debug builds.
