@@ -305,7 +305,7 @@ fn bad_tags_are_dropped_and_good_ones_kept() {
         extra(700, 1, 0x7fff_ffff, Field::Offset(50)),
         extra(33723, 99, 4, Field::Data(vec![1, 2, 3, 4])),
         extra(306, 2, 12, Field::Data(b"yesterday\0\0\0".to_vec())),
-        // Control characters and non-ASCII are cleaned, not copied.
+        // Control characters are cleaned, not copied.
         text(315, b"Ren\xc3\xa9\x07 X\0"),
         text(305, b"Fine\0"),
     ]);
@@ -313,7 +313,7 @@ fn bad_tags_are_dropped_and_good_ones_kept() {
     let meta = read_metadata(&path).unwrap();
     assert_eq!(
         meta.text,
-        [(305, "Fine".to_string()), (315, "Ren? X".to_string())]
+        [(305, "Fine".to_string()), (315, "Ren\u{e9} X".to_string())]
     );
     assert_eq!(meta.orientation, None);
     assert_eq!(meta.density, None);
@@ -324,6 +324,27 @@ fn bad_tags_are_dropped_and_good_ones_kept() {
     let out = dir.path().join("out.tif");
     encode_with(&out, &img, &meta).unwrap();
     assert_eq!(read_metadata(&out).unwrap().text, meta.text);
+}
+
+#[test]
+fn names_and_copyright_signs_survive_in_every_format() {
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = tiff_with(vec![
+        text(315, "Ren\u{e9}\0".as_bytes()),
+        text(33432, b"\xa9 2024 X\0"), // one byte per character
+    ]);
+    let source = write(dir.path(), "scan.tif", &bytes);
+    let meta = read_metadata(&source).unwrap();
+    let kept = [
+        (315, "Ren\u{e9}".to_string()),
+        (33432, "\u{a9} 2024 X".to_string()),
+    ];
+    assert_eq!(meta.text, kept);
+    for ext in ["tif", "png", "jpg"] {
+        let out = dir.path().join(format!("out.{ext}"));
+        encode_with(&out, &pattern(8, 8, 1, 8), &meta).unwrap();
+        assert_eq!(read_metadata(&out).unwrap().text, kept, "{ext}");
+    }
 }
 
 #[test]

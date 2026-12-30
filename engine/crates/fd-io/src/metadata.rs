@@ -97,7 +97,7 @@ pub struct Metadata {
     /// viewer applies this and an export carries it.
     pub orientation: Option<u8>,
     pub density: Option<Density>,
-    /// Plain ASCII text by tag number: description, make, model, software,
+    /// Text by tag number: description, make, model, software,
     /// date and time, artist, copyright.
     pub text: Vec<(u16, String)>,
     /// The EXIF block of a JPEG or PNG source, without the "Exif\0\0" prefix,
@@ -306,13 +306,16 @@ fn density_of<R: Read + Seek>(ifd: &mut Ifd<R>) -> Option<Density> {
     Some(Density { x, y, unit })
 }
 
-/// Printable ASCII and line breaks. TIFF text is ASCII and the encoder
-/// refuses anything else, so other characters become '?'.
+/// Printable text and line breaks. The tags are ASCII by the letter, but
+/// names and copyright signs are in there anyway: as UTF-8, or one byte per
+/// character in files from older software.
 fn clean_text(raw: &[u8]) -> String {
-    String::from_utf8_lossy(raw)
-        .chars()
+    let text = match std::str::from_utf8(raw) {
+        Ok(text) => text.to_string(),
+        Err(_) => raw.iter().map(|&b| char::from(b)).collect(),
+    };
+    text.chars()
         .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
-        .map(|c| if c.is_ascii() { c } else { '?' })
         .collect::<String>()
         .trim()
         .to_string()

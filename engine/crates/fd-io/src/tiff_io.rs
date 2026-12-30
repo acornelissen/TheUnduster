@@ -1,10 +1,11 @@
+use std::borrow::Cow;
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, Write};
 use std::path::Path;
 
 use tiff::decoder::{Decoder, DecodingResult};
-use tiff::encoder::{colortype, DirectoryEncoder, Rational, TiffEncoder, TiffKind};
-use tiff::tags::Tag;
+use tiff::encoder::{colortype, DirectoryEncoder, Rational, TiffEncoder, TiffKind, TiffValue};
+use tiff::tags::{Tag, Type};
 use tiff::{ColorType, TiffFormatError, TiffResult};
 
 use crate::limits::MAX_DECODED_BYTES;
@@ -115,6 +116,24 @@ pub fn decode(path: &Path) -> Result<ImageBuf, IoError> {
         .map_err(|e| decode_err(path, e))
 }
 
+/// Text as TIFF stores it, ended by a zero. The encoder refuses a `str` that
+/// is not ASCII, which would lose names and copyright signs that the scan
+/// itself holds as UTF-8.
+struct Text<'a>(&'a str);
+
+impl TiffValue for Text<'_> {
+    const BYTE_LEN: u8 = 1;
+    const FIELD_TYPE: Type = Type::ASCII;
+
+    fn count(&self) -> usize {
+        self.0.len() + 1
+    }
+
+    fn data(&self) -> Cow<'_, [u8]> {
+        Cow::Owned([self.0.as_bytes(), &[0]].concat())
+    }
+}
+
 /// Writes the allowlisted tags into the directory of the image being
 /// encoded. Everything here has been checked on the way in, so a failure is
 /// the encoder refusing and is the export's error.
@@ -136,7 +155,7 @@ fn write_meta_tags<W: Write + Seek, K: TiffKind>(
         dir.write_tag(Tag::ResolutionUnit, unit)?;
     }
     for (tag, text) in &meta.text {
-        dir.write_tag(Tag::Unknown(*tag), text.as_str())?;
+        dir.write_tag(Tag::Unknown(*tag), Text(text))?;
     }
     if let Some(xmp) = &meta.xmp {
         dir.write_tag(Tag::Unknown(700), xmp.as_slice())?;
