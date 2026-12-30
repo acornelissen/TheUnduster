@@ -157,6 +157,20 @@ fn orientation_is_readable_without_decoding_and_pixels_are_not_rotated() {
     }
 }
 
+/// `decode` goes by what is in a file, so its metadata has to as well.
+#[test]
+fn a_wrong_extension_does_not_hide_the_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    for (is, named) in [("png", "jpg"), ("jpg", "png")] {
+        let path = dir.path().join(format!("a.{is}"));
+        encode_with(&path, &pattern(8, 8, 3, 8), &full_metadata()).unwrap();
+        let renamed = dir.path().join(format!("b.{named}"));
+        std::fs::rename(&path, &renamed).unwrap();
+        decode(&renamed).unwrap();
+        assert_eq!(probe_orientation(&renamed).unwrap(), Some(6), "{is}");
+    }
+}
+
 #[test]
 fn a_file_without_metadata_stays_without() {
     let dir = tempfile::tempdir().unwrap();

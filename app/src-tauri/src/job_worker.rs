@@ -494,8 +494,13 @@ async fn run_job<R: tauri::Runtime>(
                 }
                 stage("writing");
                 let (original, image, mask) = &healed.parts;
-                let report =
-                    export::export_healed(original, image, mask, &dest, &sources, replace)?;
+                let options = export::ExportOptions {
+                    meta: &frame.meta,
+                    format: fd_io::ExportFormat::KeepSource,
+                };
+                let report = export::export_healed_with(
+                    original, image, mask, &dest, &sources, replace, options,
+                )?;
                 Ok(Exported::Written(report, healed.provenance))
             })
             .await

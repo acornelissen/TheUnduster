@@ -33,10 +33,11 @@ pub(crate) async fn export_frame(
     strokes: Vec<masks::Stroke>,
 ) -> Result<SingleExport, String> {
     let dest = std::path::PathBuf::from(dest);
-    let source = {
+    let (source, meta) = {
         let images = images.lock().map_err(|e| e.to_string())?;
         images
             .source_path(id)
+            .zip(images.metadata(id))
             .ok_or_else(|| format!("no image {id}"))?
     };
     let sources = [source];
@@ -52,7 +53,11 @@ pub(crate) async fn export_frame(
         let (original, healed, mask) = &healed.parts;
         // The save dialog already asked about an existing file.
         let replace = export::Replace::Confirmed;
-        export::export_healed(original, healed, mask, &dest, &sources, replace)
+        let options = export::ExportOptions {
+            meta: &meta,
+            format: fd_io::ExportFormat::KeepSource,
+        };
+        export::export_healed_with(original, healed, mask, &dest, &sources, replace, options)
     })
     .await
     .map_err(|e| e.to_string())??;

@@ -1055,3 +1055,39 @@ fn dusty_scan(width: usize, height: usize) -> ImageBuf {
         exif: None,
     }
 }
+
+/// Writes `name` again with an orientation, a resolution and a copyright line.
+fn tag_scan(path: &Path, orientation: u8) -> fd_io::Metadata {
+    let r = fd_io::Rational { n: 2400, d: 1 };
+    let unit = fd_io::DensityUnit::Inch;
+    let meta = fd_io::Metadata {
+        orientation: Some(orientation),
+        density: Some(fd_io::Density { x: r, y: r, unit }),
+        text: vec![(33432, "\u{a9} 2026 Ren\u{e9}e".to_string())],
+        ..fd_io::Metadata::default()
+    };
+    let scan = fd_io::decode(path).unwrap();
+    fd_io::encode_with(path, &scan, &meta).unwrap();
+    meta
+}
+
+#[test]
+fn an_export_carries_the_metadata_read_with_its_pixels() {
+    let session = Session::with_detector();
+    let source = session.roll.path().join("raw0.tif");
+    let meta = tag_scan(&source, 6);
+    session.open();
+    let id = session.activate(0);
+    session.heal(0);
+    session.look_at_heal(id);
+    session.approve(0);
+    assert_eq!(session.export(), (1, 0));
+    let out = session.out.path().join("raw0.tif");
+    assert_eq!(fd_io::read_metadata(&out).unwrap(), meta);
+
+    // The drive is unplugged, and the frame on screen exported once more.
+    std::fs::remove_file(&out).unwrap();
+    std::fs::remove_file(&source).unwrap();
+    assert_eq!(session.export(), (1, 0));
+    assert_eq!(fd_io::read_metadata(&out).unwrap(), meta);
+}

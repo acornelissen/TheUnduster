@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use tauri::{Emitter, Manager, State};
 
-use crate::images::{build_prob_pyramid_u8, ImageInfo, Images, Prepared};
+use crate::images::{build_prob_pyramid_u8, Decoded, ImageInfo, Images, Prepared};
 use crate::{cache, emit_tiles_revised, jobs, models, roll, stamp_or_skip, Progress};
 
 const GB: usize = 1024 * 1024 * 1024;
@@ -186,7 +186,7 @@ pub(crate) async fn decode_and_insert(
     // never re-derives the cache path or re-stats the source.
     type FreshWrite = Option<(std::path::PathBuf, cache::SourceStamp)>;
     let source = path.clone();
-    let (image, pyramid, fresh_write, stamp): (_, _, FreshWrite, _) =
+    let ((image, meta), pyramid, fresh_write, stamp): (Decoded, _, FreshWrite, _) =
         tauri::async_runtime::spawn_blocking(move || {
             let cache_path = path.parent().map(|dir| {
                 let file_name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -198,7 +198,7 @@ pub(crate) async fn decode_and_insert(
             // stat failure skips the cache interaction entirely -- read AND
             // write -- and never fails activation; only a build is attempted.
             let stamp = stamp_or_skip(&path);
-            let image = Images::decode_stage(&path)?;
+            let (image, meta) = Images::decode_stage(&path)?;
             if let Some(on_decoded) = on_decoded {
                 on_decoded();
             }
@@ -220,7 +220,7 @@ pub(crate) async fn decode_and_insert(
                     // `stamp` is the if-let's shadowed &SourceStamp here;
                     // deref-copy it back into the Option shape the caller's
                     // registry insert takes.
-                    return Ok((image, Arc::new(pyramid), None, Some(*stamp)));
+                    return Ok(((image, meta), Arc::new(pyramid), None, Some(*stamp)));
                 }
             }
 
@@ -232,7 +232,7 @@ pub(crate) async fn decode_and_insert(
             // `stamp` rides out to the registry entry (SourceStamp is Copy,
             // so fresh_write holding one too costs nothing) -- cache writes
             // made later from these registry pixels reuse it.
-            Ok::<_, String>((image, pyramid, fresh_write, stamp))
+            Ok::<_, String>(((image, meta), pyramid, fresh_write, stamp))
         })
         .await
         .map_err(|e| e.to_string())??;
@@ -260,6 +260,7 @@ pub(crate) async fn decode_and_insert(
         image,
         pyramid,
         stamp,
+        meta,
         source,
     };
     let mut images = images.lock().map_err(|e| e.to_string())?;

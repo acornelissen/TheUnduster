@@ -191,6 +191,10 @@ struct Entry {
     stamp: Option<crate::cache::SourceStamp>,
     /// Of a scan opened by itself. The roll knows it for its frames.
     film: Option<Film>,
+    /// What an export of these pixels carries over from the scan, at most
+    /// about a megabyte. Read when they were: an export can come after the
+    /// scan's drive was unplugged, or after another scan took its name.
+    meta: Arc<fd_io::Metadata>,
     /// The scan these pixels were decoded from, which an export of this
     /// entry must never write over.
     source: PathBuf,
@@ -202,7 +206,26 @@ pub struct Prepared {
     pub(crate) pyramid: Arc<Pyramid>,
     /// Stamp taken BEFORE the decode -- see [`Entry`]'s field doc.
     pub(crate) stamp: Option<crate::cache::SourceStamp>,
+    /// Read together with the pixels -- see [`Entry`]'s field doc.
+    pub(crate) meta: Arc<fd_io::Metadata>,
     pub(crate) source: PathBuf,
+}
+
+/// A scan's pixels and its metadata, from [`Images::decode_stage`].
+pub type Decoded = (Arc<fd_io::ImageBuf>, Arc<fd_io::Metadata>);
+
+/// Runs `read`, which opens `path` more than once, and refuses the result
+/// when the file was replaced meanwhile: its parts would be of two scans.
+fn read_unchanged<T>(path: &Path, read: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let before = crate::cache::source_stamp(path).ok();
+    let result = read()?;
+    if crate::cache::source_stamp(path).ok() != before {
+        return Err(format!(
+            "{} changed while it was being read; try again",
+            path.display()
+        ));
+    }
+    Ok(result)
 }
 
 /// The marks in a frame's probabilities. Free function so the
@@ -274,9 +297,15 @@ impl Default for Images {
 }
 
 impl Images {
-    /// First heavy half of open: decode only. Blocking.
-    pub fn decode_stage(path: &Path) -> Result<Arc<fd_io::ImageBuf>, String> {
-        Ok(Arc::new(fd_io::decode(path).map_err(|e| e.to_string())?))
+    /// First heavy half of open: the pixels, and the metadata that belongs to
+    /// them. Blocking.
+    pub fn decode_stage(path: &Path) -> Result<Decoded, String> {
+        let (image, meta) = read_unchanged(path, || {
+            let image = fd_io::decode(path).map_err(|e| e.to_string())?;
+            let meta = fd_io::read_metadata(path).map_err(|e| e.to_string())?;
+            Ok((image, meta))
+        })?;
+        Ok((Arc::new(image), Arc::new(meta)))
     }
 
     /// Second heavy half of open: pyramid build. Blocking.
@@ -291,12 +320,13 @@ impl Images {
         // pairing a fresh stamp with stale pixels. A stat failure means no
         // stamp, which downstream treats as "skip the cache interaction".
         let stamp = crate::cache::source_stamp(path).ok();
-        let image = Self::decode_stage(path)?;
+        let (image, meta) = Self::decode_stage(path)?;
         let pyramid = Self::pyramid_stage(&image);
         Ok(Prepared {
             image,
             pyramid,
             stamp,
+            meta,
             source: path.to_path_buf(),
         })
     }
@@ -317,6 +347,7 @@ impl Images {
                 revs: TileRevs::default(),
                 stamp: prepared.stamp,
                 film: None,
+                meta: prepared.meta,
                 source: prepared.source,
             },
         );
@@ -347,6 +378,11 @@ impl Images {
     /// None for an unknown id or a failed stat at decode time.
     pub fn source_stamp(&self, id: u64) -> Option<crate::cache::SourceStamp> {
         self.entries.get(&id).and_then(|e| e.stamp)
+    }
+
+    /// The scan's metadata as it was when this entry was decoded.
+    pub fn metadata(&self, id: u64) -> Option<Arc<fd_io::Metadata>> {
+        self.entries.get(&id).map(|e| e.meta.clone())
     }
 
     /// The scan file this entry was decoded from.
@@ -772,6 +808,41 @@ mod tests {
         assert_eq!(images.source_stamp(info.id), Some(expected));
         // Unknown id: no stamp.
         assert_eq!(images.source_stamp(999), None);
+    }
+
+    #[test]
+    fn metadata_stays_with_the_pixels_it_was_read_with() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = temp_png(&dir, 64, 48);
+        let scan = fd_io::decode(&path).unwrap();
+        let rewrite = |orientation| {
+            let meta = fd_io::Metadata {
+                orientation: Some(orientation),
+                ..fd_io::Metadata::default()
+            };
+            fd_io::encode_with(&path, &scan, &meta).unwrap();
+        };
+        let mut images = Images::default();
+        rewrite(6);
+        let old = images.open(&path).unwrap().id;
+        rewrite(3);
+        let new = images.open(&path).unwrap().id;
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(images.metadata(old).unwrap().orientation, Some(6));
+        assert_eq!(images.metadata(new).unwrap().orientation, Some(3));
+        assert!(images.metadata(999).is_none());
+    }
+
+    #[test]
+    fn a_scan_replaced_while_it_is_read_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = temp_png(&dir, 64, 48);
+        assert_eq!(read_unchanged(&path, || Ok(1)), Ok(1));
+        let replaced = read_unchanged(&path, || {
+            std::fs::write(&path, b"another scan").unwrap();
+            Ok(1)
+        });
+        assert!(replaced.unwrap_err().contains("changed while"));
     }
 
     #[test]

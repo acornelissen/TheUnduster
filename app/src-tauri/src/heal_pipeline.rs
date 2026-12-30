@@ -31,6 +31,8 @@ pub(crate) struct SourceFrame {
     /// Taken before `image` was decoded. None when the stat failed, which
     /// skips every cache read and write but never the work itself.
     pub(crate) stamp: Option<SourceStamp>,
+    /// Read together with `image`, for an export to carry over.
+    pub(crate) meta: Arc<fd_io::Metadata>,
     /// The registry entry `image` belongs to, if it came from there.
     pub(crate) resident: Option<u64>,
 }
@@ -43,10 +45,12 @@ fn display_name(path: &Path) -> String {
 impl SourceFrame {
     pub(crate) fn decode(path: &Path) -> Result<SourceFrame, String> {
         let stamp = stamp_or_skip(path);
+        let (image, meta) = Images::decode_stage(path)?;
         Ok(SourceFrame {
             name: display_name(path),
-            image: Images::decode_stage(path)?,
+            image,
             stamp,
+            meta,
             resident: None,
         })
     }
@@ -57,6 +61,7 @@ impl SourceFrame {
             name: display_name(&images.source_path(id)?),
             image: images.image(id)?,
             stamp: images.source_stamp(id),
+            meta: images.metadata(id)?,
             resident: Some(id),
         })
     }
@@ -752,6 +757,7 @@ mod tests {
                 exif: None,
             }),
             stamp: None,
+            meta: Default::default(),
             resident: None,
         };
         let bomb = Stroke {

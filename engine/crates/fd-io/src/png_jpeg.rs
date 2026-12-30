@@ -111,15 +111,16 @@ pub fn decode(path: &Path) -> Result<ImageBuf, IoError> {
 }
 
 /// The EXIF block, XMP packet and pixel density of a JPEG or PNG file, found
-/// without decoding it. A file that is not what its name says, or is cut
-/// short, yields what was found before the damage.
+/// without decoding it. Goes by the content like `decode`, not by the name.
+/// A file that is cut short yields what was found before the damage.
 pub fn read_metadata(path: &Path) -> std::io::Result<Metadata> {
     let mut reader = BufReader::new(File::open(path)?);
     let len = reader.get_ref().metadata()?.len();
-    let found = match crate::ext_of(path).as_str() {
-        "png" => scan_png(&mut reader, len),
-        _ => scan_jpeg(&mut reader),
-    };
+    let mut found = scan_png(&mut reader, len);
+    if found.is_none() {
+        reader.rewind()?;
+        found = scan_jpeg(&mut reader);
+    }
     Ok(found.unwrap_or_default())
 }
 

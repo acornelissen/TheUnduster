@@ -28,7 +28,7 @@ pub(crate) async fn open_image(
         },
     );
     let source = std::path::PathBuf::from(&path);
-    let (image, stamp) = tauri::async_runtime::spawn_blocking(move || {
+    let ((image, meta), stamp) = tauri::async_runtime::spawn_blocking(move || {
         let path = std::path::Path::new(&path);
         // Stamp BEFORE decoding, same as Images::prepare: the entry's stamp
         // must describe the pixels actually decoded (TheUnduster-02y).
@@ -54,6 +54,7 @@ pub(crate) async fn open_image(
         image,
         pyramid,
         stamp,
+        meta,
         source,
     };
     let info = {

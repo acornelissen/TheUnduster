@@ -28,13 +28,12 @@ pub struct ExportReport {
 }
 
 /// What an export carries over from its scan and which kind of file it
-/// writes. The default is what `export_healed` does: no metadata beyond the
-/// buffer's own ICC profile and EXIF block, same kind of file.
-#[derive(Clone, Copy, Default)]
+/// writes.
+#[derive(Clone, Copy)]
 pub struct ExportOptions<'a> {
-    /// The scan this frame was decoded from. Its orientation, resolution,
-    /// text tags, EXIF, XMP and IPTC go into the export.
-    pub source: Option<&'a Path>,
+    /// What was read from the scan together with the pixels: orientation,
+    /// resolution, text tags, EXIF, XMP and IPTC.
+    pub meta: &'a fd_io::Metadata,
     /// For a JPEG scan: keep JPEG, or write a lossless file instead.
     pub format: fd_io::ExportFormat,
 }
@@ -180,27 +179,8 @@ fn sync_unsupported(e: &std::io::Error) -> bool {
 /// then writes it atomically to `dest` (temp sibling + rename). Any
 /// outside-mask difference aborts before `dest` is touched, and so does a
 /// `dest` that is one of `sources` or holds a file `replace` does not cover.
-pub fn export_healed(
-    original: &ImageBuf,
-    healed: &ImageBuf,
-    mask: &[bool],
-    dest: &Path,
-    sources: &[PathBuf],
-    replace: Replace,
-) -> Result<ExportReport, String> {
-    export_healed_with(
-        original,
-        healed,
-        mask,
-        dest,
-        sources,
-        replace,
-        ExportOptions::default(),
-    )
-}
-
-/// `export_healed` with the scan's metadata and a choice of file kind. A
-/// TIFF or PNG is decoded again after it is written and must match: pixels
+///
+/// A TIFF or PNG is decoded again after it is written and must match: pixels
 /// outside the mask the scan, pixels inside the heal, and the ICC profile.
 /// Otherwise the temp file is deleted and the export fails.
 ///
@@ -272,15 +252,12 @@ pub fn export_healed_with(
         .and(dest.parent())
         .ok_or_else(|| format!("bad destination: {}", dest.display()))?;
     std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    let meta = match options.source {
-        Some(source) => fd_io::read_metadata(source).map_err(|e| e.to_string())?,
-        None => fd_io::Metadata::from_image(healed),
-    };
+    let meta = options.meta;
     let (tmp, file) = create_temp(dest)?;
-    let written = fd_io::encode_with(&tmp, healed, &meta)
+    let written = fd_io::encode_with(&tmp, healed, meta)
         .map_err(|e| e.to_string())
         .and_then(|()| sync_file(&file).map_err(|e| format!("{}: {e}", tmp.display())))
-        .and_then(|()| verify_written(&tmp, original, healed, mask, &meta))
+        .and_then(|()| verify_written(&tmp, original, healed, mask, meta))
         // Checked here as well as at enqueue: minutes of healing can sit
         // between the two, and the rename below is the only step that can
         // destroy a file.
@@ -384,6 +361,22 @@ fn differs<T: PartialEq>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An export with nothing to carry over.
+    fn export_healed(
+        original: &ImageBuf,
+        healed: &ImageBuf,
+        mask: &[bool],
+        dest: &Path,
+        sources: &[PathBuf],
+        replace: Replace,
+    ) -> Result<ExportReport, String> {
+        let options = ExportOptions {
+            meta: &fd_io::Metadata::default(),
+            format: fd_io::ExportFormat::KeepSource,
+        };
+        export_healed_with(original, healed, mask, dest, sources, replace, options)
+    }
 
     fn img(w: u32, h: u32, fill: u8) -> ImageBuf {
         ImageBuf {
@@ -587,8 +580,8 @@ mod tests {
             let (original, healed, mask) = rich_scan(&source, depth);
             let dest = dir.path().join("out").join(format!("scan{depth}.{ext}"));
             let options = ExportOptions {
-                source: Some(&source),
-                ..ExportOptions::default()
+                meta: &fd_io::read_metadata(&source).unwrap(),
+                format: fd_io::ExportFormat::KeepSource,
             };
             let sources = [source.clone()];
             let report = export_healed_with(
@@ -634,7 +627,7 @@ mod tests {
         ] {
             let dest = dir.path().join("out").join("scan.jpg");
             let options = ExportOptions {
-                source: Some(&source),
+                meta: &fd_io::read_metadata(&source).unwrap(),
                 format,
             };
             let report = export_healed_with(
@@ -659,16 +652,8 @@ mod tests {
         }
         // Left alone, a JPEG scan is written as a JPEG.
         let dest = dir.path().join("out").join("kept.jpg");
-        let report = export_healed_with(
-            &original,
-            &healed,
-            &mask,
-            &dest,
-            &[],
-            Replace::Confirmed,
-            ExportOptions::default(),
-        )
-        .unwrap();
+        let replace = Replace::Confirmed;
+        let report = export_healed(&original, &healed, &mask, &dest, &[], replace).unwrap();
         assert_eq!(report.dest, dest);
     }
 
@@ -746,8 +731,8 @@ mod tests {
         std::fs::write(&stranger, b"someone else's work").unwrap();
         let (original, healed, mask) = rich_scan(&dir.path().join("source.png"), 8);
         let options = ExportOptions {
+            meta: &fd_io::Metadata::default(),
             format: fd_io::ExportFormat::Tiff,
-            ..ExportOptions::default()
         };
         let export = |dest: &Path| {
             let replace = Replace::Confirmed;

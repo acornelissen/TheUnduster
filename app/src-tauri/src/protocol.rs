@@ -268,6 +268,7 @@ mod tests {
             pyramid: Images::pyramid_stage(&image),
             image,
             stamp: None,
+            meta: Default::default(),
             source: "scan.png".into(),
         });
         assert_eq!(info.id, 1);
@@ -508,6 +509,7 @@ mod tests {
                     pyramid: Images::pyramid_stage(&image),
                     image: image.clone(),
                     stamp: None,
+                    meta: Default::default(),
                     source: "scan.tif".into(),
                 })
                 .id;
