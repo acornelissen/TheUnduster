@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/svelte";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import App from "./App.svelte";
 import { openRoll, press, settled } from "./test/app";
 import { frame, GENERATION, startBackend, type FakeBackend } from "./test/backend";
 
@@ -108,6 +109,62 @@ describe("a heal nobody looked at", () => {
     expect(panel()!.textContent).toContain("1 frame was not exported");
     await fireEvent.click(button("Not now"));
     expect(panel()).toBeNull();
+  });
+});
+
+describe("a single scan's heal nobody looked at", () => {
+  const scanPanel = () => screen.queryByRole("region", { name: "Heal to look at" });
+  const exportScan = async () => {
+    await fireEvent.click(screen.getByRole("button", { name: "Export" }));
+    await settled();
+  };
+
+  /** A healed scan whose export is held as heal `rev`. */
+  async function heldScan(rev: number) {
+    render(App);
+    backend.on("plugin:dialog|open", () => "/scans/one.tif");
+    backend.on("plugin:dialog|save", () => "/out/one.tif");
+    await fireEvent.click(screen.getAllByRole("button", { name: "Open scan" })[0]);
+    await screen.findByRole("application");
+    await backend.emit("tiles-revised", { id: 100, revs: { healed: 1, probs: 0 } });
+    backend.on("export_frame", () => ({ outcome: "held", rev }));
+    await exportScan();
+  }
+
+  it("is shown, and written after one yes", async () => {
+    // The event with the new revision can come later than the answer.
+    await heldScan(2);
+    expect(backend.callsTo("export_frame")[0]).toMatchObject({ dest: "/out/one.tif", seen: null });
+    expect(scanPanel()!.textContent).toContain("Not saved yet");
+    expect(
+      [...document.querySelectorAll("[aria-live=polite] p")].map((p) => p.textContent),
+    ).toContain("After healing");
+
+    backend.on("export_frame", () => ({ outcome: "written", changed_pixels: 5, rehealed: false }));
+    await fireEvent.click(screen.getByRole("button", { name: "Export anyway" }));
+    await settled();
+    // To the file chosen before, without another dialog.
+    expect(backend.callsTo("plugin:dialog|save")).toHaveLength(1);
+    expect(backend.callsTo("export_frame")[1]).toMatchObject({ dest: "/out/one.tif", seen: 2 });
+    expect(scanPanel()).toBeNull();
+  });
+
+  it("does not have to be agreed to once it was on screen", async () => {
+    await heldScan(1);
+    await fireEvent.click(within(scanPanel()!).getByRole("button", { name: "Not now" }));
+    expect(scanPanel()).toBeNull();
+    await exportScan();
+    expect(backend.callsTo("export_frame")[1].seen).toBe(1);
+  });
+
+  it("is forgotten with the scan", async () => {
+    await heldScan(1);
+    await fireEvent.click(screen.getByRole("button", { name: "Open scan" }));
+    await settled();
+    expect(scanPanel()).toBeNull();
+    await backend.emit("tiles-revised", { id: 101, revs: { healed: 1, probs: 0 } });
+    await exportScan();
+    expect(backend.callsTo("export_frame")[1]).toMatchObject({ id: 101, seen: null });
   });
 });
 

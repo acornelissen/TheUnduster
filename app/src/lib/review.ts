@@ -19,3 +19,7 @@ export function describeHeld(held: HeldFrames): string {
     ? "1 frame was not exported: nobody has looked at its heal yet."
     : `${unseen} frames were not exported: nobody has looked at their heals yet.`;
 }
+
+/** Said when the export of a single scan is held back. */
+export const HELD_SCAN =
+  "Not saved yet: you haven't seen this heal before. It's on screen now; press space to compare it with the scan.";

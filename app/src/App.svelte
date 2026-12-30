@@ -10,6 +10,7 @@
   import Toasts from "./lib/Toasts.svelte";
   import LogPanel from "./lib/LogPanel.svelte";
   import QueuePanel from "./lib/QueuePanel.svelte";
+  import HeldScan from "./lib/HeldScan.svelte";
   import JpegFormat from "./lib/JpegFormat.svelte";
   import ReviewPanel from "./lib/ReviewPanel.svelte";
   import FilmPanel from "./lib/FilmPanel.svelte";
@@ -34,7 +35,7 @@
     storedFormat,
     type ExportFormat,
   } from "./lib/export";
-  import { describeHeld, type HeldFrames } from "./lib/review";
+  import { describeHeld, HELD_SCAN, type HeldFrames } from "./lib/review";
   import { FILMS, foundAlmostNothing, rememberFilm, type Film } from "./lib/film";
   import { routeDrop, type PathKind } from "./lib/drop";
   import {
@@ -645,6 +646,10 @@
   }
   // Where the last export went, for exporting the held frames there too.
   let exportTarget: ExportTarget | null = null;
+  // The same two for a single scan: the heal that was last on screen, and the
+  // export that waits for the operator to have seen the one it would write.
+  let seenHeal: { id: number; rev: number } | null = null;
+  let heldScan: { dest: string; rev: number } | null = $state(null);
   // The frame to show healed as soon as its heal is there.
   let reviewing: number | null = null;
 
@@ -1072,6 +1077,7 @@
     healInputs = {};
     strokeStore = {};
     held = {};
+    heldScan = null;
     scanFailures = [];
     exportInputs = null;
     exportTarget = null;
@@ -1178,7 +1184,10 @@
 
   /** The viewer shows a heal: an export may write it from now on. */
   function healShown(id: number, rev: number) {
-    if (!roll) return;
+    if (!roll) {
+      seenHeal = { id, rev };
+      return;
+    }
     void saveDecision(ipc.healShown(id, rev));
     // An outdated heal is not the one that was held.
     if (displayedIndex in held && !healStale) held[displayedIndex] = true;
@@ -1232,12 +1241,55 @@
     }
   }
 
+  /** Exports the single scan to a file the operator has picked. */
+  async function writeScan(dest: string) {
+    if (!info) return;
+    const { id } = info;
+    const filter = markFilter();
+    const strokes = currentStrokes();
+    const key = strokeKey();
+    const seen = seenHeal?.id === id ? seenHeal.rev : null;
+    const result = await ipc.exportFrame(id, dest, filter, strokes, seen);
+    // What is in the registry now, and on disk if written, was healed from
+    // these.
+    if (key) healInputs[key] = { ...filter, strokeCount: strokes.length };
+    if (result.outcome === "held") {
+      if (info?.id !== id) return; // another scan was opened meanwhile
+      heldScan = { dest, rev: result.rev };
+      // Not left to the tiles-revised event, which may be behind this answer.
+      tileRevs[id] = latestRevs(tileRevs[id], { ...revs, healed: result.rev });
+      await tick();
+      viewer?.showHeal();
+      return;
+    }
+    heldScan = null;
+    const { changed_pixels, rehealed } = result;
+    const reason = rehealed ? "; healed again first because the settings had changed" : "";
+    pushInfo(`exported ${changed_pixels} changed pixel${changed_pixels === 1 ? "" : "s"}${reason}`);
+  }
+
+  /** "Export anyway" for the single scan. A heal made since is held again. */
+  async function exportHeldScan() {
+    if (!info || !heldScan || exportingSingle) return;
+    const { dest, rev } = heldScan;
+    if (seenHeal?.id !== info.id || seenHeal.rev < rev) seenHeal = { id: info.id, rev };
+    exportingSingle = true;
+    try {
+      await writeScan(dest);
+    } catch (e) {
+      pushError(String(e));
+    } finally {
+      exportingSingle = false;
+    }
+  }
+
   async function exportSingle() {
     if (!info || exportingSingle) return;
     // The guard brackets the WHOLE operation including the save dialog:
     // a second activation while the picker is open must not start a
     // parallel dialog/export pair.
     exportingSingle = true;
+    const { id } = info;
     try {
       const defaultPath = scanFileName ? healedFileName(scanFileName, jpegFormat) : undefined;
       // The kind of file is settled by now: no other extension in the dialog.
@@ -1248,15 +1300,8 @@
           ? [{ name: extension.toUpperCase(), extensions: [extension] }]
           : undefined,
       });
-      if (!dest) return;
-      const filter = markFilter();
-      const strokes = currentStrokes();
-      const key = strokeKey();
-      const { changed_pixels, rehealed } = await ipc.exportFrame(info.id, dest, filter, strokes);
-      // What is on disk, and now in the registry, was healed from these.
-      if (key) healInputs[key] = { ...filter, strokeCount: strokes.length };
-      const reason = rehealed ? "; healed again first because the settings had changed" : "";
-      pushInfo(`exported ${changed_pixels} changed pixel${changed_pixels === 1 ? "" : "s"}${reason}`);
+      // The answer was about this scan, not about one dropped meanwhile.
+      if (dest && info?.id === id) await writeScan(dest);
     } catch (e) {
       pushError(String(e));
     } finally {
@@ -1851,6 +1896,7 @@
   announceChanges(() => (filmShown && !filmOpen ? "Choose the film type to look for dust" : null));
   announceChanges(() => (filmHint ? "Almost nothing was found; the film type may be wrong" : null));
   announceChanges(() => (Object.keys(held).length > 0 ? describeHeld(held) : null));
+  announceChanges(() => (heldScan ? HELD_SCAN : null));
 
   $effect(() =>
     keepFocus(() => [
@@ -2256,6 +2302,13 @@
       onShow={showHeld}
       onExport={exportHeld}
       onDismiss={() => (held = {})}
+    />
+  {/if}
+  {#if heldScan}
+    <HeldScan
+      exporting={exportingSingle}
+      onExport={exportHeldScan}
+      onDismiss={() => (heldScan = null)}
     />
   {/if}
   {#if roll}

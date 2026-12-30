@@ -200,7 +200,7 @@ pub(crate) struct HealSummary {
 }
 
 /// The kind of film image `id` was scanned from, once the operator said so.
-fn film_of(app: &tauri::AppHandle, id: u64) -> Result<Option<Film>, String> {
+fn film_of<R: tauri::Runtime>(app: &tauri::AppHandle<R>, id: u64) -> Result<Option<Film>, String> {
     if let Some(film) = app.state::<roll::RollState>().film_for_image(id)? {
         return Ok(Some(film));
     }
@@ -236,8 +236,8 @@ pub(crate) fn set_image_film<R: tauri::Runtime>(
 /// guarantee a terminal "ready" emit on every exit path, mirroring
 /// `run_detect`/`detect`. Returns the healed pixels themselves, so
 /// `export_frame` writes exactly what it just healed.
-pub(crate) async fn run_heal(
-    app: &tauri::AppHandle,
+pub(crate) async fn run_heal<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     id: u64,
     filter: MarkFilter,
     strokes: Vec<masks::Stroke>,

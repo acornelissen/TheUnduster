@@ -12,7 +12,7 @@ use serde_json::Value;
 use tauri::{Listener, Manager};
 
 use crate::detect::Film;
-use crate::export_commands::{enqueue_exports, ExportEnqueueOutcome};
+use crate::export_commands::{enqueue_exports, export_frame, ExportEnqueueOutcome, SingleExport};
 use crate::heal_pipeline::HealInputs;
 use crate::images::{self, Images};
 use crate::jobs::{JobKind, JobQueue};
@@ -1211,4 +1211,57 @@ fn the_rolls_own_folder_takes_no_exports_under_any_name() {
     session.format.set(ExportFormat::Tiff);
     let outcome = session.enqueue_export(session.roll.path(), &[]).unwrap();
     assert!(matches!(outcome, ExportEnqueueOutcome::HoldsScans { .. }));
+}
+
+#[test]
+fn a_single_scan_is_not_written_before_its_heal_was_seen() {
+    let session = Session::with_detector();
+    let source = session.roll.path().join("raw1.png");
+    let id = {
+        let images = session.app.state::<Mutex<Images>>();
+        let id = images.lock().unwrap().open(&source).unwrap().id;
+        id
+    };
+    let app = session.app.handle().clone();
+    image_commands::set_image_film(app, session.app.state(), id, Film::Negative).unwrap();
+    let out = session.out.path().join("one.png");
+    let export = |threshold: f32, strokes: &[Stroke], seen: Option<u64>| {
+        let app = session.app.handle().clone();
+        let dest = out.display().to_string();
+        tauri::async_runtime::block_on(export_frame(
+            app,
+            id,
+            dest,
+            threshold,
+            0,
+            strokes.to_vec(),
+            seen,
+        ))
+        .unwrap()
+    };
+    let held = |outcome| match outcome {
+        SingleExport::Held { rev } => rev,
+        SingleExport::Written { .. } => panic!("written unseen"),
+    };
+    let written = |outcome| match outcome {
+        SingleExport::Written { changed_pixels, .. } => changed_pixels,
+        SingleExport::Held { .. } => panic!("held"),
+    };
+
+    // Healed just now, or before and never looked at.
+    assert_eq!(held(export(0.5, &[], None)), 1);
+    assert_eq!(held(export(0.5, &[], None)), 1);
+    assert!(!out.exists());
+    assert!(written(export(0.5, &[], Some(1))) > 0);
+    let first = std::fs::read(&out).unwrap();
+
+    // Another stroke makes another heal, which nobody has seen either.
+    let strokes = [dab([70.0, 50.0], false)];
+    assert_eq!(held(export(0.5, &strokes, Some(1))), 2);
+    assert_eq!(std::fs::read(&out).unwrap(), first);
+    assert!(written(export(0.5, &strokes, Some(2))) > 0);
+    assert_ne!(std::fs::read(&out).unwrap(), first);
+
+    // Nothing healed: nothing to look at.
+    assert_eq!(written(export(1.0, &[], None)), 0);
 }

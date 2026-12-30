@@ -117,6 +117,8 @@ Only one of these panels (or the keyboard shortcuts panel) is open at a time; op
 
 For a single scan, click "Export" once it's healed. You'll be asked where to save it; the file is saved in the same format you opened, except for a JPEG (see below). TheUnduster never writes over the scan you opened, so pick another name or folder. If you've changed the sensitivity or the brush strokes since the last heal, it heals again with your current settings before saving.
 
+A heal you haven't looked at isn't saved straight away. It's put on screen first, and a line below the image asks about it: compare it with `space` if you like, then click "Export anyway" to save it to the file you picked. "Not now" saves nothing.
+
 For a roll, click "Export approved" to export every frame you've approved so far, to a folder you choose. If a frame you approved hasn't been healed yet, or you've changed its settings or strokes since, TheUnduster heals it first.
 
 A heal you haven't looked at isn't exported straight away. Looking means having had the healed frame on screen, with `space` or with the compare divider. Frames you haven't seen healed are listed above the filmstrip when the export gets to them:

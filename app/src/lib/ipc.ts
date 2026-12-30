@@ -93,12 +93,16 @@ export interface JobId {
  * the plain fill that needs no model. */
 export type HealingEngine = "lama" | "placeholder" | "classical";
 
-export interface SingleExport {
-  changed_pixels: number;
-  /** The heal on screen no longer matched the settings, so the scan was
-   * healed again before writing. */
-  rehealed: boolean;
-}
+export type SingleExport =
+  | {
+      outcome: "written";
+      changed_pixels: number;
+      /** The heal on screen no longer matched the settings, so the scan was
+       * healed again before writing. */
+      rehealed: boolean;
+    }
+  /** Not written: nobody has looked at this heal, revision `rev`. */
+  | { outcome: "held"; rev: number };
 
 /** Every event the Rust side emits, and what it carries. */
 export interface AppEvents {
@@ -167,8 +171,15 @@ export const ipc = {
     invoke<MarkList>("components", { id, ...filter }),
   healFrame: (id: number, filter: MarkFilter, strokes: StrokeData[]) =>
     invoke<unknown>("heal_frame", { id, ...filter, strokes }),
-  exportFrame: (id: number, dest: string, filter: MarkFilter, strokes: StrokeData[]) =>
-    invoke<SingleExport>("export_frame", { id, dest, ...filter, strokes }),
+  /** `seen` is the revision of the heal the operator last looked at or agreed
+   * to; the scan is only written if that is the one it gets. */
+  exportFrame: (
+    id: number,
+    dest: string,
+    filter: MarkFilter,
+    strokes: StrokeData[],
+    seen: number | null,
+  ) => invoke<SingleExport>("export_frame", { id, dest, ...filter, strokes, seen }),
 
   openRoll: (dir: string) => invoke<RollInfo>("open_roll", { dir }),
   closeRoll: () => invoke<void>("close_roll"),

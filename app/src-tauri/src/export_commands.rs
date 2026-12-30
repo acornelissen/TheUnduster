@@ -2,7 +2,7 @@
 
 use std::sync::Mutex;
 
-use tauri::{Emitter, State};
+use tauri::{Emitter, Manager, State};
 
 use crate::heal_pipeline::{HealInputs, Models, Origin};
 use crate::image_commands::run_heal;
@@ -11,27 +11,37 @@ use crate::job_worker::{spawn_worker_if_idle, JobEvent};
 use crate::{export, jobs, masks, models, roll, stamp_or_skip};
 
 #[derive(serde::Serialize)]
-pub(crate) struct SingleExport {
-    changed_pixels: usize,
-    /// True when the heal on screen no longer matched the settings, so the
-    /// frame was healed again before writing.
-    rehealed: bool,
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub(crate) enum SingleExport {
+    Written {
+        changed_pixels: usize,
+        /// True when the heal on screen no longer matched the settings, so
+        /// the frame was healed again before writing.
+        rehealed: bool,
+    },
+    /// Nothing written: the operator has not seen the heal that would be,
+    /// which is revision `rev` in the registry now. The frontend shows it,
+    /// asks, and exports again with it as `seen`.
+    Held { rev: u64 },
 }
 
 /// Exports the single open image. `threshold`, `min_area` and `strokes` are
 /// its current inputs, which only the frontend holds in single-image mode; a
 /// resident heal made from anything else is replaced by a fresh one, the same
-/// rule the roll's Export job follows.
+/// rule the roll's Export job follows. `seen` is the revision of the last heal
+/// the operator looked at or agreed to; a roll keeps that itself, see
+/// `RollState::hold_unless_seen`.
 #[tauri::command]
-pub(crate) async fn export_frame(
-    app: tauri::AppHandle,
-    images: State<'_, Mutex<Images>>,
+pub(crate) async fn export_frame<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     id: u64,
     dest: String,
     threshold: f32,
     min_area: u32,
     strokes: Vec<masks::Stroke>,
+    seen: Option<u64>,
 ) -> Result<SingleExport, String> {
+    let images = app.state::<Mutex<Images>>();
     let dest = std::path::PathBuf::from(dest);
     let (source, meta) = {
         let images = images.lock().map_err(|e| e.to_string())?;
@@ -48,6 +58,16 @@ pub(crate) async fn export_frame(
         min_area,
     };
     let healed = run_heal(&app, id, filter, strokes).await?;
+    // The same two exceptions as in the Export job.
+    let changes_something = healed.parts.2.iter().any(|&healed| healed);
+    if let Some(heal) = healed.provenance.filter(|_| changes_something) {
+        let images = images.lock().map_err(|e| e.to_string())?;
+        let seen_heal = seen.and_then(|rev| images.healed_provenance(id, rev));
+        if seen_heal != Some(heal) {
+            let revs = images.tile_revs(id).ok_or("the scan was closed")?;
+            return Ok(SingleExport::Held { rev: revs.healed });
+        }
+    }
     let rehealed = healed.origin != Origin::Registry;
     let report = tauri::async_runtime::spawn_blocking(move || {
         let (original, healed, mask) = &healed.parts;
@@ -57,7 +77,7 @@ pub(crate) async fn export_frame(
     })
     .await
     .map_err(|e| e.to_string())??;
-    Ok(SingleExport {
+    Ok(SingleExport::Written {
         changed_pixels: report.changed_pixels,
         rehealed,
     })
