@@ -130,7 +130,7 @@ A heal you haven't looked at isn't exported straight away. Looking means having 
 
 A frame where nothing needed healing is exported without asking, unless it still has a "?" on its thumbnail.
 
-Exported files keep the names of your scans, so they can't go in the roll's own folder. If you choose the roll's own folder, TheUnduster offers to create an "Unduster export" folder inside it instead. If the folder already has files with the same names that this roll didn't export, or that you've edited since, you're asked once before any of them is replaced.
+Exported files keep the names of your scans, so they can't go in the roll's own folder. If you choose the roll's own folder, TheUnduster offers to create an "Unduster export" folder inside it instead. If the folder already has files with the same names that this roll didn't export, or that you've edited since, you're asked once before any of them is replaced. You're also asked before a file is replaced that was exported while a dust detector was installed, when there is none now: the new one would only have your painted marks repaired.
 
 If you approve more frames later, click "Export approved" again — it exports the frames that are new or changed since their last export and skips the rest. Hold Shift while clicking to export everything again.
 

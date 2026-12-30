@@ -1265,3 +1265,46 @@ fn a_single_scan_is_not_written_before_its_heal_was_seen() {
     // Nothing healed: nothing to look at.
     assert_eq!(written(export(1.0, &[], None)), 0);
 }
+
+#[test]
+fn a_detector_that_is_gone_does_not_undo_an_export_unasked() {
+    let before = Session::with_detector();
+    before.open();
+    before.paint(0, &[dab([70.0, 50.0], false)]);
+    before.approve_unseen(&[0, 1]);
+    assert_eq!(before.export(), (2, 0));
+    let fuller = std::fs::read(before.out.path().join("raw0.tif")).unwrap();
+
+    // The same roll on another day, without the detector.
+    let session = Session {
+        roll: before.roll,
+        out: before.out,
+        ..Session::new()
+    };
+    session.open();
+    let id = session.activate(0);
+    session.heal(0);
+    session.look_at_heal(id);
+    // The other frame has no strokes: it cannot be healed, so its file is safe.
+    match session.enqueue_export(session.out.path(), &[]).unwrap() {
+        ExportEnqueueOutcome::WithoutDetector { files } => assert_eq!(files, ["raw0.tif"]),
+        _ => panic!("not asked"),
+    }
+    let exported = || std::fs::read(session.out.path().join("raw0.tif")).unwrap();
+    assert!(exported() == fuller);
+
+    let roll = session.app.state::<RollState>();
+    roll.set_approved(roll.generation(), 1, false).unwrap();
+    session
+        .enqueue_export(session.out.path(), &["raw0.tif"])
+        .unwrap();
+    session.wait_for("job-done");
+    assert!(exported() != fuller);
+    assert!(!session.changed("raw0.tif", SPECK));
+
+    // Asked once: the file there now was made without a detector as well.
+    session.paint(0, &[dab([15.0, 50.0], false)]);
+    session.heal(0);
+    session.look_at_heal(id);
+    assert_eq!(session.export(), (1, 0));
+}

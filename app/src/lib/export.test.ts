@@ -64,6 +64,20 @@ describe("enqueueExport with files in the way", () => {
     expect(enqueue.mock.calls[2]).toEqual(["/roll/Unduster export", []]);
   });
 
+  it("asks again, in other words, before undoing what a detector found", async () => {
+    const poorer: ExportOutcome = { outcome: "without_detector", files: ["c.tif"] };
+    const enqueue = backend(conflicts, poorer, queued);
+    const ask = operator(true);
+    await enqueueExport("/out", enqueue, ask);
+    expect(ask.mock.calls[1][0].message).toContain("dust detector");
+    expect(ask.mock.calls[1][0].message).toContain("c.tif");
+    expect(enqueue.mock.calls[2][1]).toEqual(["a.tif", "b.tif", "c.tif"]);
+
+    const declined = backend(poorer, queued);
+    expect(await enqueueExport("/out", declined, operator(false))).toBeNull();
+    expect(declined).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps a long list short", async () => {
     const files = Array.from({ length: 30 }, (_, i) => `f${i}.tif`);
     const ask = operator(false);

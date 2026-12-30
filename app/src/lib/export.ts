@@ -21,7 +21,8 @@ export function isJpeg(fileName: string): boolean {
 export type ExportOutcome =
   | { outcome: "queued"; queued: number; skipped: number }
   | { outcome: "holds_scans"; subfolder: string }
-  | { outcome: "conflicts"; files: string[] };
+  | { outcome: "conflicts"; files: string[] }
+  | { outcome: "without_detector"; files: string[] };
 
 export interface Question {
   title: string;
@@ -32,13 +33,25 @@ export interface Question {
 /** How many names a question lists before it says "and N more". */
 const LISTED_FILES = 8;
 
-function conflictQuestion(files: string[]): Question {
-  const listed = files.slice(0, LISTED_FILES).join("\n");
+function listOf(files: string[]): string {
   const more = files.length > LISTED_FILES ? `\nand ${files.length - LISTED_FILES} more` : "";
+  return files.slice(0, LISTED_FILES).join("\n") + more;
+}
+
+function conflictQuestion(files: string[]): Question {
   const one = files.length === 1;
   return {
     title: one ? "Replace an existing file?" : `Replace ${files.length} existing files?`,
-    message: `${one ? "This file is" : "These files are"} already in the folder and did not come from this roll's last export, or changed since:\n\n${listed}${more}\n\nReplacing cannot be undone.`,
+    message: `${one ? "This file is" : "These files are"} already in the folder and did not come from this roll's last export, or changed since:\n\n${listOf(files)}\n\nReplacing cannot be undone.`,
+    okLabel: "Replace",
+  };
+}
+
+function withoutDetectorQuestion(files: string[]): Question {
+  const one = files.length === 1;
+  return {
+    title: one ? "Replace a more complete export?" : `Replace ${files.length} more complete exports?`,
+    message: `${one ? "This file was" : "These files were"} exported while a dust detector was installed. There is none now, so ${one ? "the new file" : "new files"} would only have your painted marks repaired:\n\n${listOf(files)}\n\nReplacing cannot be undone.`,
     okLabel: "Replace",
   };
 }
@@ -77,7 +90,8 @@ export async function enqueueExport(
       destDir = result.subfolder;
       replace = [];
     } else {
-      if (!(await ask(conflictQuestion(result.files)))) return null;
+      const question = result.outcome === "conflicts" ? conflictQuestion : withoutDetectorQuestion;
+      if (!(await ask(question(result.files)))) return null;
       replace = [...replace, ...result.files];
     }
   }

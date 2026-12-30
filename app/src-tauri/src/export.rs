@@ -58,6 +58,22 @@ pub fn unconfirmed_replacements(dest: &ExportDest, frames: &[ExportCandidate]) -
         .collect()
 }
 
+/// Names of the roll's own files at `dest` that were healed with a detector
+/// and that a heal of the strokes alone would replace, minus those the
+/// operator already agreed to. For frames that cannot be detected right now.
+pub fn poorer_replacements(dest: &ExportDest, frames: &[ExportCandidate]) -> Vec<String> {
+    frames
+        .iter()
+        .filter(|f| f.exported_with_detector)
+        // Without strokes there is nothing to heal, and the job says so.
+        .filter(|f| f.inputs.strokes.iter().any(|s| !s.erase))
+        .map(|f| (dest.name_for(&f.file_name), f.export_stamp))
+        .filter(|(name, _)| !dest.replace.contains(name))
+        .filter(|(name, last)| is_own_export(&dest.dir.join(name), *last))
+        .map(|(name, _)| name)
+        .collect()
+}
+
 /// An error when two of `frames` would be exported under one name, as a.jpg
 /// and a.tif are when JPEG scans become TIFF: the second would replace the
 /// first. Names that differ in letter case only are one name on most Macs.
@@ -808,6 +824,7 @@ mod tests {
             exported: export_stamp.is_some(),
             export_provenance: None,
             export_stamp,
+            exported_with_detector: false,
         }
     }
 

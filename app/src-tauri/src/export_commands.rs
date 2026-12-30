@@ -135,6 +135,10 @@ pub(crate) enum ExportEnqueueOutcome {
     /// write them. The frontend asks once, then retries with their names in
     /// `replace`.
     Conflicts { files: Vec<String> },
+    /// Nothing queued: these files are the roll's own, made when a detector
+    /// was installed. Without one the new files would have less repaired. The
+    /// frontend asks and retries, as for `Conflicts`.
+    WithoutDetector { files: Vec<String> },
 }
 
 #[tauri::command]
@@ -201,6 +205,19 @@ pub(crate) fn enqueue_exports<R: tauri::Runtime>(
     let files = export::unconfirmed_replacements(&dest, &to_export);
     if !files.is_empty() {
         return Ok(ExportEnqueueOutcome::Conflicts { files });
+    }
+    // A detector that is broken fails every heal, so it replaces nothing.
+    if models.detector_error.is_none() {
+        // No detector, or no film type to run it with: strokes alone heal.
+        let strokes_only: Vec<_> = to_export
+            .iter()
+            .filter(|c| models.detector.key(c.inputs.film).is_none())
+            .cloned()
+            .collect();
+        let files = export::poorer_replacements(&dest, &strokes_only);
+        if !files.is_empty() {
+            return Ok(ExportEnqueueOutcome::WithoutDetector { files });
+        }
     }
     roll.set_export_dest(dest)?;
     for candidate in &to_export {

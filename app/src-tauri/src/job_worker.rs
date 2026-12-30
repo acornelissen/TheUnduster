@@ -170,7 +170,8 @@ fn land_heal<R: tauri::Runtime>(
 
 /// What became of one frame's export.
 enum Exported {
-    Written(export::ExportReport, Option<[u8; 32]>),
+    /// With the heal's provenance, and whether a detector had a part in it.
+    Written(export::ExportReport, Option<[u8; 32]>, bool),
     /// Nobody has seen this heal; the pyramid is for showing it. None when it
     /// is in the registry already.
     Held(Option<(Healed, fd_tiles::Pyramid, Option<SourceStamp>)>),
@@ -504,12 +505,18 @@ async fn run_job<R: tauri::Runtime>(
                     replace,
                     &frame.meta,
                 )?;
-                Ok(Exported::Written(report, healed.provenance))
+                Ok(Exported::Written(
+                    report,
+                    healed.provenance,
+                    healed.with_detector,
+                ))
             })
             .await
             .map_err(|e| e.to_string())??;
-            let (report, provenance) = match exported {
-                Exported::Written(report, provenance) => (report, provenance),
+            let (report, provenance, with_detector) = match exported {
+                Exported::Written(report, provenance, with_detector) => {
+                    (report, provenance, with_detector)
+                }
                 Exported::Held(to_show) => {
                     // Said first: a viewer that is showing this frame healed
                     // reports the new heal as seen as soon as it lands.
@@ -544,6 +551,7 @@ async fn run_job<R: tauri::Runtime>(
                 index,
                 provenance.map(|digest| hex(&digest)),
                 report.stamp,
+                with_detector,
             ) {
                 #[cfg(debug_assertions)]
                 eprintln!("[export] exported flag not recorded for frame {index}: {_e}");

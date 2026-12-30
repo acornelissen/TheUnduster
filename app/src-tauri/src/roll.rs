@@ -71,6 +71,10 @@ pub struct Frame {
     /// shared roll folder never carries the operator's directory names.
     #[serde(default)]
     pub export_stamp: Option<SourceStamp>,
+    /// Whether that file has what a detector found repaired, not only what
+    /// was painted. An export without a detector asks before replacing it.
+    #[serde(default)]
+    pub exported_with_detector: bool,
     /// Hex provenance of the heal the operator last looked at, or chose to
     /// export without looking. An export writes no other; see
     /// `RollState::hold_unless_seen`.
@@ -142,6 +146,7 @@ impl Frame {
             redo_strokes: Vec::new(),
             export_provenance: None,
             export_stamp: None,
+            exported_with_detector: false,
             seen_heal: None,
             held_heal: None,
             image_id: None,
@@ -543,6 +548,7 @@ pub struct ExportCandidate {
     pub exported: bool,
     pub export_provenance: Option<String>,
     pub export_stamp: Option<SourceStamp>,
+    pub exported_with_detector: bool,
 }
 
 /// One roll scan's work, all of it from the same roll.
@@ -1328,6 +1334,7 @@ impl RollState {
                 exported: f.exported,
                 export_provenance: f.export_provenance.clone(),
                 export_stamp: f.export_stamp,
+                exported_with_detector: f.exported_with_detector,
             })
             .collect();
         Ok((
@@ -1443,13 +1450,15 @@ impl RollState {
     /// guards the write, so a frame exported against roll A never marks
     /// roll B's sidecar done. A `None` provenance overwrites any previous
     /// value: keeping a stale one would wrongly skip the frame next run.
-    /// `stamp` is the written file's, see `Frame::export_stamp`.
+    /// `stamp` is the written file's, see `Frame::export_stamp`, as is
+    /// `with_detector`, see `Frame::exported_with_detector`.
     pub fn set_exported(
         &self,
         generation: u64,
         index: usize,
         provenance: Option<String>,
         stamp: Option<SourceStamp>,
+        with_detector: bool,
     ) -> Result<(), String> {
         let mut guard = self.roll.lock().map_err(|e| e.to_string())?;
         if self.generation.load(Ordering::SeqCst) != generation {
@@ -1464,6 +1473,7 @@ impl RollState {
         frame.look_again = false;
         frame.export_provenance = provenance;
         frame.export_stamp = stamp;
+        frame.exported_with_detector = with_detector;
         let pending = self.snapshot_sidecar(roll)?;
         drop(guard); // the disk write below must not hold the roll lock
         self.commit_sidecar(pending)
@@ -1814,7 +1824,7 @@ mod state_tests {
 
         // Frames exported before anything recorded who looked.
         let shipped = Some(crate::export_commands::hex(&[5; 32]));
-        state.set_exported(gen, 1, shipped, None).unwrap();
+        state.set_exported(gen, 1, shipped, None, false).unwrap();
         assert!(!held(1, 5));
 
         // Unknown images, old generations.
@@ -2083,7 +2093,13 @@ mod state_tests {
         // exported frames stay included -- the skip decision is the
         // caller's, made against the provenance
         state
-            .set_exported(state.generation(), 1, Some("abc123".to_string()), None)
+            .set_exported(
+                state.generation(),
+                1,
+                Some("abc123".to_string()),
+                None,
+                false,
+            )
             .unwrap();
         let (returned_dir, candidates, generation) = state.approved_export_snapshot().unwrap();
         assert_eq!(returned_dir, dir.path());
@@ -2229,7 +2245,7 @@ mod state_tests {
         }
         state.set_approved(state.generation(), 0, true).unwrap();
         state
-            .set_exported(generation, 0, Some("cafe01".to_string()), Some(STAMP))
+            .set_exported(generation, 0, Some("cafe01".to_string()), Some(STAMP), true)
             .unwrap();
         let stroke = crate::masks::Stroke {
             erase: false,
@@ -2264,6 +2280,7 @@ mod state_tests {
         // ...but we still know which file is ours, so re-exporting over it
         // needs no question.
         assert_eq!(roll.frames[0].export_stamp, Some(STAMP));
+        assert!(roll.frames[0].exported_with_detector);
     }
 
     #[test]
@@ -2314,11 +2331,12 @@ mod state_tests {
                 0,
                 Some("cafe01".to_string()),
                 Some(STAMP),
+                true,
             )
             .unwrap();
         state.open(dir.path()).unwrap(); // bumps generation, reloads sidecar
         assert!(state
-            .set_exported(stale, 0, None, None)
+            .set_exported(stale, 0, None, None, false)
             .unwrap_err()
             .contains("roll changed"));
         // Flag AND provenance persisted across a reopen (the sidecar is the
@@ -2350,10 +2368,11 @@ mod state_tests {
                 0,
                 Some("cafe01".to_string()),
                 Some(STAMP),
+                true,
             )
             .unwrap();
         state
-            .set_exported(state.generation(), 0, None, None)
+            .set_exported(state.generation(), 0, None, None, false)
             .unwrap();
         let (_, candidates, _) = state.approved_export_snapshot().unwrap();
         assert_eq!(candidates[0].export_provenance, None);

@@ -192,6 +192,9 @@ pub(crate) struct Healed {
     /// Zeros unless `origin` is `Fresh`.
     pub(crate) report: fd_heal::HealReport,
     pub(crate) origin: Origin,
+    /// False when there was no detector and only the painted strokes were
+    /// healed.
+    pub(crate) with_detector: bool,
 }
 
 fn cached_probs(
@@ -287,6 +290,7 @@ pub(crate) fn ensure_healed(
                     provenance: Some(current),
                     report: fd_heal::HealReport::default(),
                     origin: Origin::Registry,
+                    with_detector: detection.is_some(),
                 });
             }
         }
@@ -311,6 +315,7 @@ pub(crate) fn ensure_healed(
                     provenance: Some(provenance),
                     report: fd_heal::HealReport::default(),
                     origin: Origin::Cache,
+                    with_detector: detection.is_some(),
                 });
             }
         }
@@ -371,6 +376,7 @@ pub(crate) fn ensure_healed(
             provenance,
             report,
             origin: Origin::Fresh,
+            with_detector: detection.is_some(),
         })
     })?
 }
