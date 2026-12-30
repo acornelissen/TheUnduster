@@ -78,6 +78,9 @@ silicon and macOS 13.4 or later, which is what the linked ONNX Runtime needs. CI
 tests on macOS 26 only. The app is signed ad hoc, so macOS blocks a downloaded
 copy until its user allows it under System Settings > Privacy & Security.
 
+The Finder lays out the disk image's window. When it does not answer ("Finder got
+an error"), put `CI=true` in front of the command: that skips the layout.
+
 The icon is a placeholder drawn in `app/src-tauri/icons/icon.svg`; `npm run icon`
 makes the other sizes from it.
 
