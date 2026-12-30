@@ -869,6 +869,7 @@ dependencies = [
  "flate2",
  "image",
  "img-parts",
+ "serde",
  "tempfile",
  "thiserror 2.0.24",
  "tiff",

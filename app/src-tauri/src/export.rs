@@ -1,14 +1,14 @@
 //! Healed-file export: the spec's untouched-pixel guarantee is enforced
 //! here, at write time, not merely trusted from the heal step.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use fd_io::{ImageBuf, PixelData};
 
 use crate::cache::{source_stamp, SourceStamp};
-use crate::roll::ExportCandidate;
+use crate::roll::{ExportCandidate, ExportDest};
 
 /// The folder offered inside the roll when the operator picks the roll
 /// folder itself, so refusing to write over the scans is not a dead end.
@@ -17,25 +17,9 @@ pub const EXPORT_SUBFOLDER: &str = "Unduster export";
 #[derive(Debug)]
 pub struct ExportReport {
     pub changed_pixels: usize,
-    /// Where the file went. Differs from the requested name only when a JPEG
-    /// scan was exported as TIFF or PNG.
-    // Unused until the export commands pass `ExportOptions`.
-    #[allow(dead_code)]
-    pub dest: PathBuf,
     /// Identifies the written file later as our own; see
     /// `Frame::export_stamp`.
     pub stamp: Option<SourceStamp>,
-}
-
-/// What an export carries over from its scan and which kind of file it
-/// writes.
-#[derive(Clone, Copy)]
-pub struct ExportOptions<'a> {
-    /// What was read from the scan together with the pixels: orientation,
-    /// resolution, text tags, EXIF, XMP and IPTC.
-    pub meta: &'a fd_io::Metadata,
-    /// For a JPEG scan: keep JPEG, or write a lossless file instead.
-    pub format: fd_io::ExportFormat,
 }
 
 /// What an export may do with a file already at its destination. Original
@@ -62,19 +46,38 @@ fn may_write(dest: &Path, replace: Replace) -> bool {
     }
 }
 
-/// Names of files in `dir` that exporting `frames` would replace without the
-/// roll having written them, minus those the operator already `confirmed`.
-pub fn unconfirmed_replacements(
-    dir: &Path,
-    frames: &[ExportCandidate],
-    confirmed: &HashSet<String>,
-) -> Vec<String> {
+/// Names of files at `dest` that exporting `frames` would replace without the
+/// roll having written them, minus those the operator already agreed to.
+pub fn unconfirmed_replacements(dest: &ExportDest, frames: &[ExportCandidate]) -> Vec<String> {
     frames
         .iter()
-        .filter(|f| !confirmed.contains(&f.file_name))
-        .filter(|f| !may_write(&dir.join(&f.file_name), Replace::OwnExport(f.export_stamp)))
-        .map(|f| f.file_name.clone())
+        .map(|f| (dest.name_for(&f.file_name), f.export_stamp))
+        .filter(|(name, _)| !dest.replace.contains(name))
+        .filter(|(name, last)| !may_write(&dest.dir.join(name), Replace::OwnExport(*last)))
+        .map(|(name, _)| name)
         .collect()
+}
+
+/// An error when two of `frames` would be exported under one name, as a.jpg
+/// and a.tif are when JPEG scans become TIFF: the second would replace the
+/// first. Names that differ in letter case only are one name on most Macs.
+pub fn ensure_own_names(dest: &ExportDest, frames: &[ExportCandidate]) -> Result<(), String> {
+    let mut taken: HashMap<String, &str> = HashMap::new();
+    for frame in frames {
+        let name = dest.name_for(&frame.file_name);
+        if let Some(other) = taken.insert(name.to_lowercase(), &frame.file_name) {
+            return Err(format!(
+                "{other} and {} would both be exported as {name}, so nothing was exported. Choose another format for JPEG scans, or export one of the two on its own to another folder.",
+                frame.file_name
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `a` and `b` are one folder, whatever links lead there.
+pub fn is_same_folder(a: &Path, b: &Path) -> bool {
+    file_id(a).is_some_and(|id| file_id(b) == Some(id))
 }
 
 /// The original scans an export must never replace, known both by path and
@@ -184,9 +187,8 @@ fn sync_unsupported(e: &std::io::Error) -> bool {
 /// outside the mask the scan, pixels inside the heal, and the ICC profile.
 /// Otherwise the temp file is deleted and the export fails.
 ///
-/// When `options.format` renames `dest`, a confirmed `replace` does not count
-/// for the new name, because the operator was asked about another file. Ask
-/// about `format.destination(dest)` and pass that as `dest` instead.
+/// `meta` is what was read from the scan together with its pixels. The kind
+/// of file follows from the extension of `dest`.
 pub fn export_healed_with(
     original: &ImageBuf,
     healed: &ImageBuf,
@@ -194,14 +196,8 @@ pub fn export_healed_with(
     dest: &Path,
     sources: &[PathBuf],
     replace: Replace,
-    options: ExportOptions,
+    meta: &fd_io::Metadata,
 ) -> Result<ExportReport, String> {
-    let requested = dest;
-    let dest = &options.format.destination(requested);
-    let replace = match replace {
-        Replace::Confirmed if dest != requested => Replace::OwnExport(None),
-        other => other,
-    };
     if original.width != healed.width
         || original.height != healed.height
         || original.channels != healed.channels
@@ -252,7 +248,6 @@ pub fn export_healed_with(
         .and(dest.parent())
         .ok_or_else(|| format!("bad destination: {}", dest.display()))?;
     std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    let meta = options.meta;
     let (tmp, file) = create_temp(dest)?;
     let written = fd_io::encode_with(&tmp, healed, meta)
         .map_err(|e| e.to_string())
@@ -288,7 +283,6 @@ pub fn export_healed_with(
     }
     Ok(ExportReport {
         changed_pixels: changed,
-        dest: dest.to_path_buf(),
         stamp,
     })
 }
@@ -371,11 +365,8 @@ mod tests {
         sources: &[PathBuf],
         replace: Replace,
     ) -> Result<ExportReport, String> {
-        let options = ExportOptions {
-            meta: &fd_io::Metadata::default(),
-            format: fd_io::ExportFormat::KeepSource,
-        };
-        export_healed_with(original, healed, mask, dest, sources, replace, options)
+        let meta = fd_io::Metadata::default();
+        export_healed_with(original, healed, mask, dest, sources, replace, &meta)
     }
 
     fn img(w: u32, h: u32, fill: u8) -> ImageBuf {
@@ -579,22 +570,18 @@ mod tests {
             let source = dir.path().join(format!("scan{depth}.{ext}"));
             let (original, healed, mask) = rich_scan(&source, depth);
             let dest = dir.path().join("out").join(format!("scan{depth}.{ext}"));
-            let options = ExportOptions {
-                meta: &fd_io::read_metadata(&source).unwrap(),
-                format: fd_io::ExportFormat::KeepSource,
-            };
+            let meta = fd_io::read_metadata(&source).unwrap();
             let sources = [source.clone()];
-            let report = export_healed_with(
+            export_healed_with(
                 &original,
                 &healed,
                 &mask,
                 &dest,
                 &sources,
                 Replace::Confirmed,
-                options,
+                &meta,
             )
             .unwrap();
-            assert_eq!(report.dest, dest);
             let meta = fd_io::read_metadata(&dest).unwrap();
             assert_eq!(meta.orientation, Some(6), "{ext} {depth}");
             let line = (33432, "Copyright test".to_string());
@@ -625,36 +612,22 @@ mod tests {
             (fd_io::ExportFormat::Tiff, "tif"),
             (fd_io::ExportFormat::Png, "png"),
         ] {
-            let dest = dir.path().join("out").join("scan.jpg");
-            let options = ExportOptions {
-                meta: &fd_io::read_metadata(&source).unwrap(),
-                format,
-            };
-            let report = export_healed_with(
+            let dest = format.destination(&dir.path().join("out").join("scan.jpg"));
+            assert_eq!(dest.extension().unwrap(), ext);
+            export_healed_with(
                 &original,
                 &healed,
                 &mask,
                 &dest,
                 std::slice::from_ref(&source),
                 Replace::Confirmed,
-                options,
+                &fd_io::read_metadata(&source).unwrap(),
             )
             .unwrap();
-            assert_eq!(report.dest, dest.with_extension(ext));
-            assert!(!dest.exists());
-            let back = fd_io::decode(&report.dest).unwrap();
+            let back = fd_io::decode(&dest).unwrap();
             assert_eq!(back.data, healed.data);
-            assert_eq!(
-                fd_io::probe_orientation(&report.dest).unwrap(),
-                Some(6),
-                "{ext}"
-            );
+            assert_eq!(fd_io::probe_orientation(&dest).unwrap(), Some(6), "{ext}");
         }
-        // Left alone, a JPEG scan is written as a JPEG.
-        let dest = dir.path().join("out").join("kept.jpg");
-        let replace = Replace::Confirmed;
-        let report = export_healed(&original, &healed, &mask, &dest, &[], replace).unwrap();
-        assert_eq!(report.dest, dest);
     }
 
     #[test]
@@ -721,31 +694,6 @@ mod tests {
             let replace = Replace::Confirmed;
             export_healed(&original, &original, &[false; 4], &dest, &[], replace).unwrap();
         }
-    }
-
-    #[test]
-    fn a_yes_for_the_jpeg_name_does_not_cover_the_lossless_one() {
-        let dir = tempfile::tempdir().unwrap();
-        let asked = dir.path().join("scan.jpg");
-        let stranger = dir.path().join("scan.tif");
-        std::fs::write(&stranger, b"someone else's work").unwrap();
-        let (original, healed, mask) = rich_scan(&dir.path().join("source.png"), 8);
-        let options = ExportOptions {
-            meta: &fd_io::Metadata::default(),
-            format: fd_io::ExportFormat::Tiff,
-        };
-        let export = |dest: &Path| {
-            let replace = Replace::Confirmed;
-            export_healed_with(&original, &healed, &mask, dest, &[], replace, options)
-        };
-        let err = export(&asked).unwrap_err();
-        assert!(err.contains("already exists"), "{err}");
-        assert_eq!(std::fs::read(&stranger).unwrap(), b"someone else's work");
-        assert_eq!(temp_files(dir.path()), 0);
-
-        // Asked about the real name, the yes counts.
-        export(&stranger).unwrap();
-        assert_eq!(fd_io::decode(&stranger).unwrap().data, healed.data);
     }
 
     /// Encodes a scan at `path` and returns an export of it with one healed
@@ -901,8 +849,12 @@ mod tests {
             candidate("new.png", None),
         ];
         let ask = |confirmed: &[&str]| {
-            let confirmed = confirmed.iter().map(|n| n.to_string()).collect();
-            unconfirmed_replacements(dir.path(), &frames, &confirmed)
+            let dest = ExportDest {
+                dir: dir.path().to_path_buf(),
+                replace: confirmed.iter().map(|n| n.to_string()).collect(),
+                format: fd_io::ExportFormat::KeepSource,
+            };
+            unconfirmed_replacements(&dest, &frames)
         };
         assert_eq!(ask(&[]), ["foreign.png", "retouched.png"]);
         assert_eq!(ask(&["foreign.png"]), ["retouched.png"]);

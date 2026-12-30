@@ -53,11 +53,7 @@ pub(crate) async fn export_frame(
         let (original, healed, mask) = &healed.parts;
         // The save dialog already asked about an existing file.
         let replace = export::Replace::Confirmed;
-        let options = export::ExportOptions {
-            meta: &meta,
-            format: fd_io::ExportFormat::KeepSource,
-        };
-        export::export_healed_with(original, healed, mask, &dest, &sources, replace, options)
+        export::export_healed_with(original, healed, mask, &dest, &sources, replace, &meta)
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -129,6 +125,7 @@ pub(crate) fn enqueue_exports<R: tauri::Runtime>(
     dest_dir: String,
     force: bool,
     replace: std::collections::HashSet<String>,
+    format: fd_io::ExportFormat,
 ) -> Result<ExportEnqueueOutcome, String> {
     // Validation before anything lands in the queue: errors when no roll is
     // open. Candidates and generation come from one lock acquisition rather
@@ -139,20 +136,31 @@ pub(crate) fn enqueue_exports<R: tauri::Runtime>(
     // deliberate full re-export): approving two more frames must not re-run
     // minutes of healing on the frames that already shipped.
     let (roll_dir, candidates, generation) = roll.approved_export_snapshot()?;
-    let dest_root = std::path::PathBuf::from(&dest_dir);
+    let dest = roll::ExportDest {
+        dir: dest_dir.into(),
+        replace,
+        format,
+    };
+    let path_for = |file_name: &str| dest.dir.join(dest.name_for(file_name));
     let sources = export::SourceScans::identify(&roll.source_paths(generation)?);
-    if candidates.iter().any(|c| {
-        sources
-            .ensure_not_source(&dest_root.join(&c.file_name))
-            .is_err()
-    }) {
+    // The roll's own folder also when no name is taken there: an export of a
+    // JPEG scan as TIFF would come back as one more scan.
+    if export::is_same_folder(&dest.dir, &roll_dir)
+        || candidates
+            .iter()
+            .any(|c| sources.ensure_not_source(&path_for(&c.file_name)).is_err())
+    {
         return Ok(ExportEnqueueOutcome::HoldsScans {
-            subfolder: dest_root
+            subfolder: dest
+                .dir
                 .join(export::EXPORT_SUBFOLDER)
                 .to_string_lossy()
                 .into_owned(),
         });
     }
+    // All of them, also those that turn out to be up to date: their files are
+    // the ones that would be replaced.
+    export::ensure_own_names(&dest, &candidates)?;
     let models = models(&app);
     let (up_to_date, to_export): (Vec<_>, Vec<_>) = candidates.into_iter().partition(|candidate| {
         let current = export_provenance_hex(
@@ -165,20 +173,16 @@ pub(crate) fn enqueue_exports<R: tauri::Runtime>(
             candidate.exported,
             candidate.export_provenance.as_deref(),
             current.as_deref(),
-            export::is_own_export(
-                &dest_root.join(&candidate.file_name),
-                candidate.export_stamp,
-            ),
+            // Another format for JPEG scans is another name, so an export
+            // made in the old one does not count.
+            export::is_own_export(&path_for(&candidate.file_name), candidate.export_stamp),
         )
     });
-    let files = export::unconfirmed_replacements(&dest_root, &to_export, &replace);
+    let files = export::unconfirmed_replacements(&dest, &to_export);
     if !files.is_empty() {
         return Ok(ExportEnqueueOutcome::Conflicts { files });
     }
-    roll.set_export_dest(roll::ExportDest {
-        dir: dest_root,
-        replace,
-    })?;
+    roll.set_export_dest(dest)?;
     for candidate in &to_export {
         // Said before queueing; see `enqueue_job`.
         let _ = app.emit(

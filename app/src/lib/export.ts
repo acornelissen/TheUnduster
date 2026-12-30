@@ -3,6 +3,10 @@
  * App.svelte (which supplies the real invoke and dialog) so every answer the
  * operator can give has direct test coverage. */
 
+/** What JPEG scans are written as. Mirrors `ExportFormat` in fd-io; other
+ * scans keep their format whatever this says. */
+export type ExportFormat = "tiff" | "png" | "keep_source";
+
 /** Mirrors `ExportEnqueueOutcome` in export_commands.rs. */
 export type ExportOutcome =
   | { outcome: "queued"; queued: number; skipped: number }

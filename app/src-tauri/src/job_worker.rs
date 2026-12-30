@@ -398,9 +398,10 @@ async fn run_job<R: tauri::Runtime>(
                 .state::<roll::RollState>()
                 .export_dest()?
                 .ok_or("no export destination set")?;
-            let dest = export_dest.dir.join(&file_name);
+            let dest_name = export_dest.name_for(&file_name);
+            let dest = export_dest.dir.join(&dest_name);
             let sources = app.state::<roll::RollState>().source_paths(generation)?;
-            let replace = if export_dest.replace.contains(&file_name) {
+            let replace = if export_dest.replace.contains(&dest_name) {
                 export::Replace::Confirmed
             } else {
                 export::Replace::OwnExport(app.state::<roll::RollState>().export_stamp(index)?)
@@ -494,12 +495,14 @@ async fn run_job<R: tauri::Runtime>(
                 }
                 stage("writing");
                 let (original, image, mask) = &healed.parts;
-                let options = export::ExportOptions {
-                    meta: &frame.meta,
-                    format: fd_io::ExportFormat::KeepSource,
-                };
                 let report = export::export_healed_with(
-                    original, image, mask, &dest, &sources, replace, options,
+                    original,
+                    image,
+                    mask,
+                    &dest,
+                    &sources,
+                    replace,
+                    &frame.meta,
                 )?;
                 Ok(Exported::Written(report, healed.provenance))
             })

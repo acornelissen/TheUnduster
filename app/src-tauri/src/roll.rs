@@ -569,8 +569,20 @@ pub struct ScanFrame {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExportDest {
     pub dir: PathBuf,
-    /// File names the operator agreed to replace when asked about this batch.
+    /// Names of files in `dir` the operator agreed to replace when asked
+    /// about this batch.
     pub replace: HashSet<String>,
+    /// What JPEG scans are written as.
+    pub format: fd_io::ExportFormat,
+}
+
+impl ExportDest {
+    /// The name the scan `file_name` is exported under. Every check on a
+    /// destination has to go by this one, not by the scan's own.
+    pub fn name_for(&self, file_name: &str) -> String {
+        let name = self.format.destination(Path::new(file_name));
+        name.to_string_lossy().into_owned()
+    }
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -2561,6 +2573,7 @@ mod state_tests {
         let dest = ExportDest {
             dir: std::path::PathBuf::from("/tmp/out"),
             replace: HashSet::from(["a.tif".to_string()]),
+            format: fd_io::ExportFormat::Tiff,
         };
         state.set_export_dest(dest.clone()).unwrap();
         assert_eq!(state.export_dest().unwrap(), Some(dest));

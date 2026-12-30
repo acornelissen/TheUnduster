@@ -7,7 +7,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { StrokeData } from "./brush";
 import type { PathKind } from "./drop";
-import type { ExportOutcome } from "./export";
+import type { ExportFormat, ExportOutcome } from "./export";
 import type { Film } from "./film";
 import type { ModelReport } from "./model";
 import type { TileRevs } from "./tilerevs";
@@ -210,8 +210,8 @@ export const ipc = {
   /** `front`: ahead of everything that is waiting. */
   enqueueJob: (kind: JobKind, index: number, front: boolean) =>
     invoke<void>("enqueue_job", { kind, index, front }),
-  enqueueExports: (destDir: string, force: boolean, replace: string[]) =>
-    invoke<ExportOutcome>("enqueue_exports", { destDir, force, replace }),
+  enqueueExports: (destDir: string, force: boolean, replace: string[], format: ExportFormat) =>
+    invoke<ExportOutcome>("enqueue_exports", { destDir, force, replace, format }),
   queueSnapshot: () => invoke<JobId[]>("queue_snapshot"),
   cancelJob: (kind: JobKind, index: number) => invoke<void>("cancel_job", { kind, index }),
   cancelAllJobs: () => invoke<void>("cancel_all_jobs"),

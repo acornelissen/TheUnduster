@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Mutex};
 use std::time::Duration;
 
-use fd_io::{ImageBuf, PixelData};
+use fd_io::{ExportFormat, ImageBuf, PixelData};
 use moxcms::ColorProfile;
 use serde_json::Value;
 use tauri::{Listener, Manager};
@@ -47,6 +47,8 @@ struct Session {
     events: mpsc::Receiver<(&'static str, Value)>,
     roll: tempfile::TempDir,
     out: tempfile::TempDir,
+    /// The choice for JPEG scans.
+    format: std::cell::Cell<ExportFormat>,
     strokes_seq: std::cell::Cell<u64>,
 }
 
@@ -104,6 +106,7 @@ impl Session {
             events,
             roll,
             out: tempfile::tempdir().unwrap(),
+            format: Default::default(),
             strokes_seq: Default::default(),
         }
     }
@@ -253,16 +256,25 @@ impl Session {
         (written, skipped)
     }
 
-    /// Like `export`, and also returns the frames held for review.
-    fn try_export(&self) -> (usize, usize, Vec<usize>) {
-        let outcome = enqueue_exports(
+    fn enqueue_export(
+        &self,
+        folder: &Path,
+        replace: &[&str],
+    ) -> Result<ExportEnqueueOutcome, String> {
+        enqueue_exports(
             self.app.handle().clone(),
             self.app.state(),
             self.app.state(),
-            self.out.path().display().to_string(),
+            folder.display().to_string(),
             false,
-            Default::default(),
-        );
+            replace.iter().map(|name| name.to_string()).collect(),
+            self.format.get(),
+        )
+    }
+
+    /// Like `export`, and also returns the frames held for review.
+    fn try_export(&self) -> (usize, usize, Vec<usize>) {
+        let outcome = self.enqueue_export(self.out.path(), &[]);
         let ExportEnqueueOutcome::Queued { queued, skipped } = outcome.unwrap() else {
             panic!("the export asked a question");
         };
@@ -295,6 +307,11 @@ impl Session {
     /// Checks the exported `name` against a heal made here from the source
     /// file with models of its own, and that nothing else moved.
     fn check_export(&self, name: &str, threshold: f32, strokes: &[Stroke]) {
+        self.check_export_as(name, name, threshold, strokes);
+    }
+
+    /// The same for a scan exported under another name.
+    fn check_export_as(&self, name: &str, exported: &str, threshold: f32, strokes: &[Stroke]) {
         let original = fd_io::decode(&self.roll.path().join(name)).unwrap();
         let detector = detect::DetectorState::default();
         detector
@@ -313,7 +330,7 @@ impl Session {
         .unwrap();
         fd_heal::heal(&mut expected, &mask, Some(&mut inpainter)).unwrap();
 
-        let exported = fd_io::decode(&self.out.path().join(name)).unwrap();
+        let exported = fd_io::decode(&self.out.path().join(exported)).unwrap();
         assert_eq!(
             exported.data, expected.data,
             "{name} is not the heal of its inputs"
@@ -1090,4 +1107,108 @@ fn an_export_carries_the_metadata_read_with_its_pixels() {
     std::fs::remove_file(&source).unwrap();
     assert_eq!(session.export(), (1, 0));
     assert_eq!(fd_io::read_metadata(&out).unwrap(), meta);
+}
+
+impl Session {
+    /// Adds a JPEG copy of the grey scan to the roll folder.
+    fn add_jpeg(&self, name: &str) {
+        let scan = fd_io::decode(&self.roll.path().join("raw1.png")).unwrap();
+        fd_io::encode(&self.roll.path().join(name), &scan).unwrap();
+    }
+
+    /// Approves these frames and accepts their heals unseen.
+    fn approve_unseen(&self, indices: &[usize]) {
+        for &index in indices {
+            let id = self.activate(index);
+            self.heal(index);
+            self.look_at_heal(id);
+            self.approve(index);
+        }
+    }
+
+    fn exported_names(&self) -> Vec<String> {
+        let entries = std::fs::read_dir(self.out.path()).unwrap();
+        let mut names: Vec<_> = entries
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+#[test]
+fn a_jpeg_scan_is_asked_about_and_kept_track_of_under_its_new_name() {
+    let session = Session::with_detector();
+    session.add_jpeg("raw2.jpg");
+    session.open();
+    session.approve_unseen(&[2]);
+    session.format.set(ExportFormat::Tiff);
+    let stranger = session.out.path().join("raw2.tif");
+    std::fs::write(&stranger, b"someone else's work").unwrap();
+    for agreed in [&[][..], &["raw2.jpg"]] {
+        match session.enqueue_export(session.out.path(), agreed).unwrap() {
+            ExportEnqueueOutcome::Conflicts { files } => assert_eq!(files, ["raw2.tif"]),
+            _ => panic!("not asked about the file that is there"),
+        }
+    }
+    let agreed = session.enqueue_export(session.out.path(), &["raw2.tif"]);
+    assert!(matches!(
+        agreed.unwrap(),
+        ExportEnqueueOutcome::Queued { queued: 1, .. }
+    ));
+    session.wait_for("job-done");
+    assert_eq!(session.exported_names(), ["raw2.tif"]);
+    session.check_export_as("raw2.jpg", "raw2.tif", 0.5, &[]);
+
+    // Up to date, until another kind of file is wanted.
+    assert_eq!(session.export(), (0, 1));
+    session.format.set(ExportFormat::Png);
+    assert_eq!(session.export(), (1, 0));
+    session.check_export_as("raw2.jpg", "raw2.png", 0.5, &[]);
+    assert_eq!(session.export(), (0, 1));
+    session.format.set(ExportFormat::KeepSource);
+    assert_eq!(session.export(), (1, 0));
+    assert_eq!(
+        session.exported_names(),
+        ["raw2.jpg", "raw2.png", "raw2.tif"]
+    );
+}
+
+#[test]
+fn two_frames_never_go_into_one_file() {
+    let session = Session::with_detector();
+    session.add_jpeg("RAW0.jpg");
+    let info = session.open();
+    let names: Vec<_> = info.frames.iter().map(|f| f.file_name.as_str()).collect();
+    assert_eq!(names, ["RAW0.jpg", "raw0.tif", "raw1.png"]);
+    session.approve_unseen(&[0, 1, 2]);
+    // One of the two went out before: that must not hide the other.
+    session.export();
+    std::fs::remove_file(session.out.path().join("RAW0.jpg")).unwrap();
+    let before = session.exported_names();
+
+    session.format.set(ExportFormat::Tiff);
+    let Err(error) = session.enqueue_export(session.out.path(), &["raw0.tif", "RAW0.tif"]) else {
+        panic!("accepted");
+    };
+    assert!(
+        error.contains("RAW0.jpg") && error.contains("raw0.tif"),
+        "{error}"
+    );
+    assert_eq!(session.exported_names(), before);
+
+    session.format.set(ExportFormat::Png);
+    assert_eq!(session.export(), (1, 2));
+}
+
+#[test]
+fn the_rolls_own_folder_takes_no_exports_under_any_name() {
+    let session = Session::with_detector();
+    session.add_jpeg("raw2.jpg");
+    session.open();
+    session.approve_unseen(&[2]);
+    // raw2.tif is not a scan, but it would be one the next time.
+    session.format.set(ExportFormat::Tiff);
+    let outcome = session.enqueue_export(session.roll.path(), &[]).unwrap();
+    assert!(matches!(outcome, ExportEnqueueOutcome::HoldsScans { .. }));
 }

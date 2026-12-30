@@ -101,7 +101,8 @@ pub fn is_lossless(path: &Path) -> bool {
 
 /// What to write when the scan is a JPEG. Re-compressing a JPEG changes
 /// every pixel, so lossless files are on offer.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ExportFormat {
     /// The same kind of file as the scan.
     #[default]

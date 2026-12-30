@@ -16,6 +16,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 # both fail on some valid LZW tiles at the right edge of an image.
 tiff = "0.9.1"
 img-parts = "0.3"
+serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
 tempfile = "3"

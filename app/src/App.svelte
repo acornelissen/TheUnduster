@@ -1150,7 +1150,7 @@
           // The dialogs leave time for a roll swap (a dropped folder, the
           // menu); the answers given were about the roll that is gone.
           if (generation !== rollGeneration) return Promise.reject("roll changed; nothing exported");
-          return ipc.enqueueExports(destDir, force, replace);
+          return ipc.enqueueExports(destDir, force, replace, "keep_source");
         },
         ({ title, message, okLabel }) => confirm(message, { title, okLabel, kind: "warning" }),
         agreed,
