@@ -101,6 +101,31 @@ fn one_endless_strip_decodes() {
 }
 
 #[test]
+fn chunks_larger_than_a_read_buffer_decode() {
+    // The small files above fit in one read; real strips take thousands.
+    let strip = Tiff {
+        rows_per_strip: 500,
+        ..Tiff::rgb(700, 500, 16)
+    };
+    let tiles = Tiff {
+        tile: Some((512, 512)),
+        samples: 4,
+        ..strip.clone()
+    };
+    for (compression, predictor) in [(LZW, true), (LZW, false), (DEFLATE, true)] {
+        for base in [&strip, &tiles] {
+            let file = Tiff {
+                compression,
+                predictor,
+                ..base.clone()
+            };
+            let img = decode_bytes("tif", &file.build()).unwrap();
+            assert_eq!(samples_of(&img), expected(&file));
+        }
+    }
+}
+
+#[test]
 fn a_tile_may_round_the_image_up() {
     let mut file = Tiff::gray(4100, 3, 8);
     file.tile = Some((4112, 16));

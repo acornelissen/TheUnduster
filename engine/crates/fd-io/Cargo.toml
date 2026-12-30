@@ -6,7 +6,11 @@ version.workspace = true
 [dependencies]
 thiserror.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
-tiff = "0.9"
+# Not newer: 0.10 and 0.11 fail tests/tiff_layouts.rs. 0.11.3 returns wrong
+# pixels, without an error, for RGB with an unspecified fourth sample (scanner
+# infrared) when it is tiled or uses a predictor (image-tiff issue 425), and
+# both fail on some valid LZW tiles at the right edge of an image.
+tiff = "0.9.1"
 img-parts = "0.3"
 
 [dev-dependencies]
