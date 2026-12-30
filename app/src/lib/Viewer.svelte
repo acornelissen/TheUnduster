@@ -14,6 +14,7 @@
     MAX_STROKES,
     type StrokeData,
   } from "./brush";
+  import { watchPixelRatio } from "./pixelratio";
   import { eraseStrokeForBbox, nextCurrentAfterRemoval } from "./detections";
 
   interface ImageInfo {
@@ -60,6 +61,8 @@
 
   let canvas: HTMLCanvasElement;
   let renderer: TileRenderer | undefined;
+  // Device px per CSS px. canvas.width is in device px, and so is zoom.
+  let dpr = window.devicePixelRatio || 1;
   let zoom = $state(1);
   let centerX = info.width / 2;
   let centerY = info.height / 2;
@@ -539,8 +542,12 @@
     centerY = Math.min(Math.max(centerY, 0), info.height);
   }
 
+  function clampZoom(z: number): number {
+    return Math.min(Math.max(z, 0.01), 8);
+  }
+
   function zoomAt(factor: number, sx: number, sy: number) {
-    const next = Math.min(Math.max(zoom * factor, 0.01), 8);
+    const next = clampZoom(zoom * factor);
     // keep the image point under (sx, sy) stationary
     const ix = centerX + (sx - canvas.width / 2) / zoom;
     const iy = centerY + (sy - canvas.height / 2) / zoom;
@@ -614,13 +621,11 @@
 
   function onWheel(e: WheelEvent) {
     e.preventDefault();
-    const dpr = window.devicePixelRatio || 1;
     zoomAt(wheelZoomFactor(e.deltaY, e.ctrlKey), e.offsetX * dpr, e.offsetY * dpr);
   }
 
   function onPointerMove(e: PointerEvent) {
     if (wipeDragging) {
-      const dpr = window.devicePixelRatio || 1;
       // Clamped a hair inside the edges so the divider can always be
       // grabbed again -- at exactly 0 or 1 half its grab zone is offscreen.
       wipeT = Math.min(0.99, Math.max(0.01, (e.offsetX * dpr) / canvas.width));
@@ -630,13 +635,11 @@
     // Cursor affordance: only meaningful when the wipe is on and the brush
     // isn't (the brush owns the cursor via its own class).
     if (wipeActive && brushMode === "off") {
-      const dpr = window.devicePixelRatio || 1;
       wipeHover = Math.abs(e.offsetX * dpr - canvas.width * wipeT) <= WIPE_GRAB * dpr;
     } else if (wipeHover) {
       wipeHover = false;
     }
     if (brushMode !== "off") {
-      const dpr = window.devicePixelRatio || 1;
       const [ix, iy] = screenToImage(
         e.offsetX * dpr,
         e.offsetY * dpr,
@@ -663,7 +666,6 @@
     // e.movementX/Y are CSS px but zoom relates image px to device px
     // (canvas.width is device px, see resize()), so convert to device px
     // here too or panning under-shoots by 1/dpr on HiDPI displays.
-    const dpr = window.devicePixelRatio || 1;
     centerX -= (e.movementX * dpr) / zoom;
     centerY -= (e.movementY * dpr) / zoom;
     clampCenter();
@@ -768,8 +770,11 @@
   let glError: string | null = $state(null);
 
   onMount(() => {
-    const dpr = window.devicePixelRatio || 1;
     const resize = () => {
+      const ratio = window.devicePixelRatio || 1;
+      // On a display with another ratio the scan keeps its size to the eye.
+      if (ratio !== dpr) zoom = clampZoom((zoom * ratio) / dpr);
+      dpr = ratio;
       canvas.width = canvas.clientWidth * dpr;
       canvas.height = canvas.clientHeight * dpr;
       requestFrame();
@@ -777,6 +782,7 @@
     resize();
     const ro = new ResizeObserver(resize);
     ro.observe(canvas);
+    const stopWatching = watchPixelRatio(window, resize);
     try {
       renderer = new TileRenderer(canvas);
     } catch (e) {
@@ -805,6 +811,7 @@
       running = false;
       cancelAnimationFrame(rafId);
       ro.disconnect();
+      stopWatching();
       renderer?.dispose();
       renderer = undefined;
     };
@@ -826,7 +833,6 @@
     onpointerdown={(e) => {
       canvas.setPointerCapture(e.pointerId);
       if (wipeActive) {
-        const dpr = window.devicePixelRatio || 1;
         const x = e.offsetX * dpr;
         // Grabbing at or near the divider drags it; anywhere else keeps the
         // normal pan, so the wipe never steals navigation.
@@ -840,7 +846,6 @@
         // pointerdown with no preceding pointermove over the canvas (the very
         // first click) would otherwise start the stroke at their stale (0,0)
         // init value instead of the actual click position.
-        const dpr = window.devicePixelRatio || 1;
         const [ix, iy] = screenToImage(
           e.offsetX * dpr,
           e.offsetY * dpr,
