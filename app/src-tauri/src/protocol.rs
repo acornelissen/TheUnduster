@@ -155,10 +155,10 @@ pub fn tile_response(
             }
         }
         Layer::Probs { rev } => {
-            let Ok(pyramid) = images.lock().map(|images| images.prob_pyramid(id, rev)) else {
+            let Ok(probs) = images.lock().map(|images| images.prob_layers(id, rev)) else {
                 return respond(500, Vec::new(), 0, 0);
             };
-            match pyramid.and_then(|p| prob_tile(&p, level, tx, ty)) {
+            match probs.and_then(|p| prob_tile(&p, level, tx, ty)) {
                 Some((w, h, bytes)) => respond(200, bytes, w, h),
                 None => {
                     // Expected when a re-detect just landed; still logged in dev so

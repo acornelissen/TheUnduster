@@ -10,15 +10,20 @@ pub const MAX_COMPONENTS: usize = 2000;
 
 pub use fd_tiles::{build_prob_pyramid_u8, quantize_prob, threshold_mask_u8, ProbPyramid};
 
+/// Native-res probabilities and their display pyramid, whose level 0 holds no
+/// data of its own: it would be a second copy of the first.
+pub type ProbLayers = (Arc<Vec<u8>>, Arc<ProbPyramid>);
+
 /// Single-channel probability tile, edge-sized like RGBA tiles; mirrors
 /// `Pyramid::tile`'s grid logic.
 pub fn prob_tile(
-    pyramid: &ProbPyramid,
+    (probs, pyramid): &ProbLayers,
     level: u8,
     tx: u32,
     ty: u32,
 ) -> Option<(u32, u32, Vec<u8>)> {
     let l = pyramid.levels.get(level as usize)?;
+    let data = if level == 0 { probs } else { &l.data };
     let (gx, gy) = (l.width.div_ceil(TILE_SIZE), l.height.div_ceil(TILE_SIZE));
     if tx >= gx || ty >= gy {
         return None;
@@ -30,7 +35,7 @@ pub fn prob_tile(
     let mut out = Vec::with_capacity((w * h) as usize);
     for y in y0..y0 + h {
         let start = y as usize * l.width as usize + x0 as usize;
-        out.extend_from_slice(&l.data[start..start + w as usize]);
+        out.extend_from_slice(&data[start..start + w as usize]);
     }
     Some((w, h, out))
 }
@@ -95,7 +100,7 @@ struct Entry {
     /// (see the `components` and `set_frame_threshold` commands) -- cloning the
     /// Arc is O(1) and shares the same backing buffer, so the lock is held
     /// only long enough to bump a refcount, not to copy 168MB.
-    probs: Option<(Arc<Vec<u8>>, Arc<ProbPyramid>)>,
+    probs: Option<ProbLayers>,
     /// File hash of the detector that made `probs`. Another one can be
     /// loaded while they stay resident; see [`Images::probs_from`].
     probs_detector: [u8; 32],
@@ -464,7 +469,7 @@ impl Images {
         &mut self,
         id: u64,
         probs: Vec<u8>,
-        pyramid: ProbPyramid,
+        mut pyramid: ProbPyramid,
         detector: [u8; 32],
     ) -> bool {
         let Some(entry) = self.entries.get_mut(&id) else {
@@ -481,6 +486,7 @@ impl Images {
                 return false;
             }
         }
+        pyramid.levels[0].data = Vec::new(); // see `ProbLayers`
         entry.probs = Some((Arc::new(probs), Arc::new(pyramid)));
         entry.probs_detector = detector;
         // Fresh probabilities invalidate any memoized component walk -- it
@@ -491,12 +497,12 @@ impl Images {
     }
 
     /// None unless `rev` is the detection that is resident now.
-    pub fn prob_pyramid(&self, id: u64, rev: u64) -> Option<Arc<ProbPyramid>> {
+    pub fn prob_layers(&self, id: u64, rev: u64) -> Option<ProbLayers> {
         let entry = self.entries.get(&id)?;
         if rev != entry.revs.probs {
             return None;
         }
-        Some(entry.probs.as_ref()?.1.clone())
+        entry.probs.clone()
     }
 
     /// Connected-component bounding boxes from the native-res thresholded
@@ -610,7 +616,7 @@ mod tests {
             tx: u32,
             ty: u32,
         ) -> Option<(u32, u32, Vec<u8>)> {
-            prob_tile(&*self.prob_pyramid(id, rev)?, level, tx, ty)
+            prob_tile(&self.prob_layers(id, rev)?, level, tx, ty)
         }
     }
 
@@ -1173,9 +1179,9 @@ mod tests {
         let probs = vec![0u8; 600 * 400];
         assert!(images.set_probs(info.id, probs));
 
-        // The probs term is len() x1 (u8), plus the prob pyramid's own u8
-        // levels: 600x400 base + 300x200 second level.
-        let expected_delta = 600 * 400 + (600 * 400 + 300 * 200);
+        // The probs themselves, which double as the 600x400 base level, plus
+        // the 300x200 second level.
+        let expected_delta = 600 * 400 + 300 * 200;
         assert_eq!(
             images.retained_bytes(info.id).unwrap(),
             base + expected_delta
@@ -1187,8 +1193,7 @@ mod tests {
         // u8 probs written to the disk codec, read back, and stored in the
         // registry must be the same bytes end-to-end: no
         // quantize-dequantize-requantize drift anywhere on the restore path.
-        // prob_tile serves the base pyramid level, which
-        // build_prob_pyramid_u8 copies verbatim from the stored probs.
+        // prob_tile serves the base level straight from the stored probs.
         let dir = tempfile::tempdir().unwrap();
         let path = temp_png(&dir, 64, 48);
         let mut images = Images::default();
