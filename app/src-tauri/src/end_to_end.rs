@@ -1217,6 +1217,7 @@ fn the_rolls_own_folder_takes_no_exports_under_any_name() {
 fn a_single_scan_is_not_written_before_its_heal_was_seen() {
     let session = Session::with_detector();
     let source = session.roll.path().join("raw1.png");
+    let meta = tag_scan(&source, 8);
     let id = {
         let images = session.app.state::<Mutex<Images>>();
         let id = images.lock().unwrap().open(&source).unwrap().id;
@@ -1224,6 +1225,8 @@ fn a_single_scan_is_not_written_before_its_heal_was_seen() {
     };
     let app = session.app.handle().clone();
     image_commands::set_image_film(app, session.app.state(), id, Film::Negative).unwrap();
+    // Its drive is unplugged: what an export needs was read with the pixels.
+    std::fs::remove_file(&source).unwrap();
     let out = session.out.path().join("one.png");
     let export = |threshold: f32, strokes: &[Stroke], seen: Option<u64>| {
         let app = session.app.handle().clone();
@@ -1254,6 +1257,11 @@ fn a_single_scan_is_not_written_before_its_heal_was_seen() {
     assert!(!out.exists());
     assert!(written(export(0.5, &[], Some(1))) > 0);
     let first = std::fs::read(&out).unwrap();
+    let carried = fd_io::read_metadata(&out).unwrap();
+    assert_eq!(
+        (carried.orientation, carried.text),
+        (meta.orientation, meta.text)
+    );
 
     // Another stroke makes another heal, which nobody has seen either.
     let strokes = [dab([70.0, 50.0], false)];

@@ -204,8 +204,8 @@ fn sweep_stale_temps(folder: &Path, now: SystemTime) {
 /// pid plus counter in the name, and `create_new` so an existing file (or a
 /// symlink planted there) is never opened. A taken name is a crash leftover
 /// from an earlier process with this pid; the next number is tried, and
-/// [`sweep_stale_temps`] removes the leftover once it is old enough. `dest`'s extension is kept because `fd_io::encode` picks the
-/// format from it.
+/// [`sweep_stale_temps`] removes the leftover once it is old enough. `dest`'s
+/// extension is kept because `fd_io::encode` picks the format from it.
 fn create_temp(dest: &Path) -> Result<(PathBuf, std::fs::File), String> {
     static WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
     let pid = std::process::id();
@@ -923,6 +923,33 @@ mod tests {
         assert_eq!(ask(&[]), ["foreign.png", "retouched.png"]);
         assert_eq!(ask(&["foreign.png"]), ["retouched.png"]);
         assert!(ask(&["foreign.png", "retouched.png"]).is_empty());
+    }
+
+    #[test]
+    fn only_a_fuller_export_that_would_be_replaced_is_asked_about() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.tif");
+        std::fs::write(&file, b"x").unwrap();
+        let painted = crate::masks::Stroke {
+            erase: false,
+            radius: 3.0,
+            points: vec![[1.0, 1.0]],
+            boxes: false,
+        };
+        let mut fuller = candidate("a.tif", source_stamp(&file).ok());
+        fuller.exported_with_detector = true;
+        fuller.inputs.strokes = vec![painted];
+        let ask = |folder: &Path, replace: &[&str]| {
+            let dest = ExportDest {
+                dir: folder.to_path_buf(),
+                replace: replace.iter().map(|n| n.to_string()).collect(),
+                format: fd_io::ExportFormat::KeepSource,
+            };
+            poorer_replacements(&dest, std::slice::from_ref(&fuller))
+        };
+        assert_eq!(ask(dir.path(), &[]), ["a.tif"]);
+        assert!(ask(dir.path(), &["a.tif"]).is_empty());
+        assert!(ask(&dir.path().join("elsewhere"), &[]).is_empty());
     }
 
     #[test]
