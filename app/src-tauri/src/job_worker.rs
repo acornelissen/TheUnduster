@@ -281,9 +281,8 @@ async fn run_job<R: tauri::Runtime>(
             // Re-resolve the resident id AFTER compute, not before: the frame
             // may have gone from non-resident to resident (the operator
             // activated it mid-job) since `image_id` was read at job start.
-            // The file is unchanged either way, so a pyramid built now still
-            // validates against whichever id is current; `set_probs_built`
-            // rejects it otherwise.
+            // A pyramid built now still validates against whichever id is
+            // current; `set_probs_built` rejects it otherwise.
             let current_id = app.state::<roll::RollState>().image_id(index)?;
             // A pyramid built off the early `level_dims` covers the common
             // case (already resident at job start); a late-resident frame
@@ -313,12 +312,20 @@ async fn run_job<R: tauri::Runtime>(
             // directory or is discarded there, never in the wrong roll.
             if job.generation == app.state::<roll::RollState>().generation() {
                 if let (Some(id), Some(pyramid)) = (current_id, pyramid) {
+                    let mut images = images_state.lock().map_err(|e| e.to_string())?;
+                    // Opening a frame decodes it again when its file was
+                    // replaced, and the marks of the old scan would then
+                    // decide what heals in the new one. An error, not
+                    // silence: the frame on screen is still undetected.
+                    if images.image(id).is_some() && images.source_stamp(id) != stamp {
+                        return Err("the scan was replaced while it was being checked; \
+                                    detect it again"
+                            .to_string());
+                    }
                     // A frame closed mid-job is benign for a background detect:
                     // the sidecar result below still lands.
-                    images_state
-                        .lock()
-                        .map_err(|e| e.to_string())?
-                        .set_probs_built(id, probs, pyramid, detector_hash);
+                    images.set_probs_built(id, probs, pyramid, detector_hash);
+                    drop(images); // emitting reads the new revision from it
                     emit_tiles_revised(app, id);
                 }
             }

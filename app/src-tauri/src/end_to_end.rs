@@ -173,16 +173,13 @@ impl Session {
     }
 
     fn enqueue_heal(&self, index: usize) {
+        self.enqueue(JobKind::Heal, index);
+    }
+
+    fn enqueue(&self, kind: JobKind, index: usize) {
         let app = self.app.handle().clone();
-        job_worker::enqueue_job(
-            app,
-            self.app.state(),
-            self.app.state(),
-            JobKind::Heal,
-            index,
-            true,
-        )
-        .unwrap();
+        job_worker::enqueue_job(app, self.app.state(), self.app.state(), kind, index, true)
+            .unwrap();
     }
 
     /// Runs a prefetch and returns whether the frame is resident after it.
@@ -576,6 +573,42 @@ fn the_last_of_many_rolls_opened_during_scans_is_scanned() {
         };
         assert_eq!(done["generation"], generation);
     }
+}
+
+#[test]
+fn a_detection_of_the_old_scan_does_not_land_on_the_one_that_replaced_it() {
+    let session = Session::with_detector();
+    session.open();
+    let old_id = session.activate(1);
+
+    // Replaced and opened again while the detector is working on the old one.
+    let source = session.roll.path().join("raw1.png");
+    let app = session.app.handle().clone();
+    let (tx, reopened) = mpsc::channel();
+    session.app.once_any("detect-progress", move |_| {
+        let mut image = fd_io::decode(&source).unwrap();
+        image.data = PixelData::U8(vec![120; W * H]);
+        fd_io::encode(&source, &image).unwrap();
+        let info = tauri::async_runtime::block_on(activation::activate_frame(
+            app.clone(),
+            app.state(),
+            app.state(),
+            app.state(),
+            1,
+            app.state::<RollState>().generation(),
+        ));
+        tx.send(info.unwrap().unwrap().id).unwrap();
+    });
+    session.enqueue(JobKind::Detect, 1);
+    // Said, because the frame on screen is still undetected.
+    let (error, _) = session.wait_for("job-error");
+    assert!(error["message"].as_str().unwrap().contains("replaced"));
+
+    let new_id = reopened.try_recv().unwrap();
+    assert_ne!(new_id, old_id);
+    let images = session.app.state::<Mutex<Images>>();
+    let images = images.lock().unwrap();
+    assert!(images.probs_snapshot(new_id).is_none());
 }
 
 #[test]
