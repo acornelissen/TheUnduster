@@ -17,6 +17,7 @@
   import { enqueueExport, healedFileName, type ExportOutcome } from "./lib/export";
   import { routeDrop, type PathKind } from "./lib/drop";
   import type { Level } from "./lib/viewport";
+  import { ThresholdSaver } from "./lib/threshold";
   import { latestRevs, type TileRevs } from "./lib/tilerevs";
   import { undoStroke, redoStroke, type StrokeData } from "./lib/brush";
   import {
@@ -274,7 +275,6 @@
   let exportingSingle = $state(false);
   let scanFileName: string | null = $state(null);
   let scanFileExt: string | null = $state(null);
-  let thresholdSaveTimer: ReturnType<typeof setTimeout> | undefined;
 
   // Per-frame brush stroke undo/redo stacks, keyed by roll index
   // (`roll:{index}`) or by the single-image's id (`single:{id}`). Roll
@@ -1433,52 +1433,46 @@
     }
   }
 
+  const thresholds = new ThresholdSaver(async ({ index, threshold, generation }) => {
+    // Set for a roll that is gone: nothing to write, and failing would make
+    // the saver retry it against the roll that replaced it.
+    if (generation !== rollGeneration) return;
+    let count: number | null;
+    try {
+      count = await invoke<number | null>("set_frame_threshold", { index, threshold, generation });
+    } catch (e) {
+      if (generation !== rollGeneration) return;
+      pushError(String(e));
+      throw e;
+    }
+    // Mirror-back guard, same shape as the job-event generation checks
+    // above: a stale generation means the roll was swapped while this
+    // sat debounced, so `roll.frames[index]` -- if it even exists --
+    // belongs to a different roll and must not be touched. Checked
+    // before `count === null`, which is ambiguous on its own: it means
+    // either "the write was discarded" (stale generation) or "the write
+    // landed but the frame has no resident probabilities to recompute a
+    // count from". `generation === rollGeneration` here proves the backend
+    // did not see a mismatch either (only this client's own roll swaps
+    // ever bump either side), so a null count under a matching
+    // generation is provably the second case: the threshold WAS
+    // persisted, just with nothing to recompute.
+    if (!roll || generation !== rollGeneration) return;
+    const frame = roll.frames[index];
+    if (frame === undefined) return;
+    if (count !== null) frame.defect_count = count;
+    // The persisted threshold is exactly what `heal_cached` reads for
+    // provenance -- same reasoning as the stroke-commit re-probe in
+    // `onStrokesChange`: this is the drift `healStale` already tracks
+    // for the live heal on screen, applied to the on-disk cache badge.
+    probeHealedCached(index);
+  });
+
   function onThresholdInput() {
-    if (!roll) return;
-    roll.frames[currentIndex].threshold = overlay.threshold;
-    clearTimeout(thresholdSaveTimer);
-    // Captured now, not read back out of `currentIndex`/`rollGeneration`
-    // after the debounce: the operator can navigate to a different frame, or
-    // close/open a roll, while this timer is pending, and the invoke below
-    // must save/mirror against the frame it was scheduled for, never
-    // whichever frame happens to sit at the same index in a roll opened
-    // afterward.
-    const index = currentIndex;
-    const generation = rollGeneration;
+    if (!roll || rollGeneration === null) return;
     const threshold = overlay.threshold;
-    thresholdSaveTimer = setTimeout(() => {
-      thresholdSaveTimer = undefined;
-      if (generation === null) return;
-      invoke<number | null>("set_frame_threshold", { index, threshold, generation })
-        .then((count) => {
-          // Mirror-back guard, same shape as the job-event generation checks
-          // above: a stale generation means the roll was swapped while this
-          // sat debounced, so `roll.frames[index]` -- if it even exists --
-          // belongs to a different roll and must not be touched. Checked
-          // BEFORE the `count === null` branch below (unlike the old shape):
-          // `count === null` is ambiguous on its own -- it means either "the
-          // write was discarded" (stale generation) or "the write landed but
-          // the frame has no resident probabilities to recompute a count
-          // from" -- and only the generation check actually distinguishes
-          // them. `generation === rollGeneration` here proves the backend
-          // did not see a mismatch either (only this client's own roll swaps
-          // ever bump either side), so a null count under a matching
-          // generation is provably the second case: the threshold WAS
-          // persisted, just with nothing to recompute.
-          if (!roll || generation !== rollGeneration) return;
-          const frame = roll.frames[index];
-          if (frame === undefined) return;
-          if (count !== null) frame.defect_count = count;
-          // The persisted threshold is exactly what `heal_cached` reads for
-          // provenance -- same reasoning as the stroke-commit re-probe in
-          // `onStrokesChange`: this is the drift `healStale` already tracks
-          // for the live heal on screen, applied to the on-disk cache badge.
-          probeHealedCached(index);
-        })
-        .catch((e) => {
-          pushError(String(e));
-        });
-    }, 300);
+    roll.frames[currentIndex].threshold = threshold;
+    thresholds.schedule({ index: currentIndex, threshold, generation: rollGeneration });
   }
 
   async function requestDetect() {
@@ -1542,24 +1536,19 @@
       // dispatch; see task-3-report.md for the deviation from the brief's
       // enqueue-detect-then-heal dance.
       //
-      // The threshold slider debounce-persists on a ~300ms timer
-      // (onThresholdInput); flush it now so the job heals at the threshold
-      // actually on screen instead of a stale persisted value.
-      if (thresholdSaveTimer !== undefined) {
-        clearTimeout(thresholdSaveTimer);
-        thresholdSaveTimer = undefined;
-        try {
-          await invoke("set_frame_threshold", {
-            index: currentIndex,
-            threshold: overlay.threshold,
-          });
-        } catch (e) {
-          pushError(String(e));
-          return;
-        }
-      }
+      // The job heals at the persisted threshold, so the one on screen has
+      // to be written first. Frame and roll are read before that wait: the
+      // operator can step on or swap rolls during it.
+      const index = currentIndex;
+      const generation = rollGeneration;
       try {
-        await invoke("enqueue_job", { kind: "heal", index: currentIndex, front: true });
+        await thresholds.flush();
+      } catch {
+        return; // already reported; healing at an older threshold would be wrong
+      }
+      if (generation !== rollGeneration) return;
+      try {
+        await invoke("enqueue_job", { kind: "heal", index, front: true });
       } catch (e) {
         pushError(String(e));
       }
