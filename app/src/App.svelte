@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { confirm, open, save } from "@tauri-apps/plugin-dialog";
   import Viewer from "./lib/Viewer.svelte";
@@ -20,7 +21,7 @@
   import { isHealStale } from "./lib/heal";
   import { enqueueExport, healedFileName } from "./lib/export";
   import { routeDrop, type PathKind } from "./lib/drop";
-  import { ipc, onEvent, type ImageInfo, type JobId, type RollInfo } from "./lib/ipc";
+  import { ipc, onEvent, type FrameInfo, type ImageInfo, type JobId, type RollInfo } from "./lib/ipc";
   import {
     downloadCancelling,
     downloadEnded,
@@ -280,7 +281,15 @@
   // up showing whichever activation was requested last, not whichever
   // happened to resolve last.
   let activationSeq = 0;
-  let activating = false;
+  let activating = $state(false);
+  // Why the frame the operator went to is not on the stage. The stage shows
+  // this instead of the frame before it, which would pass for the new one.
+  let activationError: string | null = $state(null);
+  // What the empty stage says about the last folder, when it had no scans.
+  let emptyNote: string | null = $state(null);
+  // Decisions about "this frame" are only taken while the operator is looking
+  // at it: not while it opens, and not when it could not be opened.
+  const frameOnScreen = $derived(info !== null && !activating && displayedIndex === currentIndex);
 
   $effect(() => {
     return onEvent("app-progress", (e) => {
@@ -295,10 +304,15 @@
     });
   });
 
+  /** The frame an event is about; undefined when its roll is gone. */
+  function frameOf(e: { index: number; generation: number }): FrameInfo | undefined {
+    return e.generation === rollGeneration ? roll?.frames[e.index] : undefined;
+  }
+
   $effect(() => {
     return onEvent("roll-progress", (e) => {
-      if (!roll || e.generation !== rollGeneration) return;
-      const frame = roll.frames[e.index];
+      const frame = frameOf(e);
+      if (!frame) return;
       frame.defect_count = e.count;
       frame.error = undefined;
       // Rings for a freshly scanned frame appear immediately; without this
@@ -311,8 +325,8 @@
 
   $effect(() => {
     return onEvent("roll-frame-error", (e) => {
-      if (!roll || e.generation !== rollGeneration) return;
-      const frame = roll.frames[e.index];
+      const frame = frameOf(e);
+      if (!frame) return;
       frame.defect_count = null;
       frame.error = e.message;
       pushError(`Frame ${frame.file_name}: ${e.message}`);
@@ -360,8 +374,8 @@
       // input drift during a minutes-long heal must not be recorded as the
       // heal's provenance. Keyed by the JOB's index (not currentIndex) so
       // Heal-approved batch frames get proper captures too.
-      if (e.kind === "heal" && roll) {
-        const frame = roll.frames[e.index];
+      const frame = frameOf(e);
+      if (e.kind === "heal" && frame) {
         healInputs[`roll:${e.index}`] = {
           threshold: frame.threshold,
           strokeCount: frame.strokes.length,
@@ -502,24 +516,18 @@
 
   $effect(() => {
     return onEvent("export-frame-stage", (e) => {
-      if (!roll) return;
-      // Same guard shape as the export-progress listener: a stale event
-      // from a roll swapped mid-export must not narrate against (or index
-      // past the end of) the new roll's frames.
-      if (e.generation !== rollGeneration) return;
-      if (e.index < 0 || e.index >= roll.frames.length) return;
-      exportDetail = `${roll.frames[e.index].file_name}: ${e.stage}`;
+      const frame = frameOf(e);
+      if (!frame) return;
+      exportDetail = `${frame.file_name}: ${e.stage}`;
       queueProgress = { stage: e.stage };
     });
   });
 
   $effect(() => {
     return onEvent("export-heal-progress", (e) => {
-      if (!roll) return;
-      // Same guard shape as export-frame-stage above.
-      if (e.generation !== rollGeneration) return;
-      if (e.index < 0 || e.index >= roll.frames.length) return;
-      exportDetail = `${roll.frames[e.index].file_name}: healing ${e.done}/${e.total}`;
+      const frame = frameOf(e);
+      if (!frame) return;
+      exportDetail = `${frame.file_name}: healing ${e.done}/${e.total}`;
       queueProgress = { done: e.done, total: e.total };
     });
   });
@@ -748,47 +756,29 @@
    * picker (`openScan`) and a dropped file (`onDragDropEvent`'s "drop"
    * handling): the picker only adds the dialog in front of this. */
   async function openScanPath(path: string) {
-    const previousId = info?.id;
-    // Null-first, like openRollPath: every successful open must be a real
-    // Viewer unmount/remount, because the Viewer's mount is what focuses
-    // the canvas so keys work immediately. Swapping `info` old->new
-    // directly (scan open while a scan is already open) would keep the
-    // same Viewer instance alive and skip that focus. Placed after the
-    // picker check so a cancelled dialog changes nothing.
-    info = null;
-    const hadRoll = roll !== null;
-    roll = null;
-    rollGeneration = null;
+    // Whatever is open stays on screen until the scan has opened: a file that
+    // cannot be read must not cost the operator their roll.
     loading = "Opening scan";
-    if (hadRoll) {
-      try {
-        await ipc.closeRoll();
-      } catch {
-        // best effort cleanup; any activated roll frames just linger in the
-        // registry rather than blocking the scan the operator asked to open
-      }
-      // The roll this queue state described is gone: without this, a stale
-      // entry surviving into single-image mode (or a future roll reusing the
-      // same index) could be mistaken for a live job by the guards in the
-      // job-started/job-done/job-error listeners below.
-      jobStates = {};
-      cancellingKey = null;
-      placeholderExportWarned = false;
-      // Same reason for the export narration: it described the closed
-      // roll's export, and nothing in single-image mode will clear it.
-      exportDetail = null;
-      // The filmstrip is gone in single-image mode so this is invisible
-      // either way, but a fresh roll opened later reuses index space -- stale
-      // entries from the closed roll must not paint a healed badge on an
-      // unrelated frame of the next one before its own probes land.
-      healedCached = {};
-    }
+    let opened: ImageInfo;
     try {
-      info = await ipc.openImage(path);
+      opened = await ipc.openImage(path);
     } catch (e) {
       pushError(String(e));
       loading = null;
       return;
+    }
+    const hadRoll = roll !== null;
+    const previousId = hadRoll ? undefined : info?.id;
+    forgetRoll();
+    // Taking the Viewer down first makes every open a real mount, which is
+    // what focuses the canvas so keys work immediately.
+    info = null;
+    await tick();
+    info = opened;
+    loading = null;
+    if (hadRoll) {
+      // Best effort: activated frames that stay behind only take up memory.
+      await ipc.closeRoll().catch(() => {});
     }
     // Only after a SUCCESSFUL open: a failed open falls back to the empty
     // stage (info was nulled above, matching openRollPath's failure path),
@@ -806,7 +796,7 @@
     // will normally miss (no cached probs to find) -- kept for symmetry with
     // `activateCurrentFrame` and to stay correct if the registry ever learns
     // to reuse ids for reopened files.
-    probeDetected(info.id);
+    probeDetected(opened.id);
     if (previousId !== undefined) {
       try {
         await ipc.closeImage(previousId);
@@ -814,6 +804,27 @@
         // best effort cleanup; the replaced image just lingers in the cache
       }
     }
+  }
+
+  /** Everything that described the roll until now, which the next one would
+   * otherwise take for its own: indices start at 0 in every roll. */
+  function forgetRoll() {
+    activationSeq++; // a frame of it that is still opening must not land
+    activating = false;
+    activationError = null;
+    emptyNote = null;
+    roll = null;
+    rollGeneration = null;
+    jobStates = {};
+    cancellingKey = null;
+    placeholderExportWarned = false;
+    exportDetail = null;
+    queueProgress = null;
+    healedCached = {};
+    healInputs = {};
+    strokeStore = {};
+    currentIndex = 0;
+    displayedIndex = 0;
   }
 
   async function openRoll() {
@@ -826,47 +837,40 @@
    * (`openRoll`) and a dropped directory (`onDragDropEvent`'s "drop"
    * handling): the picker only adds the dialog in front of this. */
   async function openRollPath(dir: string) {
-    info = null;
+    let opened: RollInfo;
     try {
-      roll = await ipc.openRoll(dir);
+      opened = await ipc.openRoll(dir);
     } catch (e) {
       pushError(String(e));
+      return;
+    }
+    // Opening a roll closes the one before it, frames included, but does not
+    // know about a scan opened on its own.
+    const scanId = roll === null ? info?.id : undefined;
+    forgetRoll();
+    info = null;
+    if (scanId !== undefined) void ipc.closeImage(scanId).catch(() => {});
+    // An error toast because it stays until dismissed: decisions were lost.
+    if (opened.notice) pushError(opened.notice);
+    if (opened.frames.length === 0) {
+      emptyNote = `No TIFF, PNG or JPEG scans in ${opened.dir.split(/[\\/]/).pop()}`;
+      void ipc.closeRoll().catch(() => {});
       return;
     }
     // Only now: after a failed open the previous roll is still the open one,
     // and no scan will come to end its "scanning" state.
     scanDone = false;
+    // Seed the stroke store from the sidecar-backed strokes each frame
+    // already carries, so undo history and painted state survive a reopen.
+    opened.frames.forEach((f, i) => {
+      strokeStore[`roll:${i}`] = { strokes: f.strokes, redo: f.redo_strokes };
+    });
+    roll = opened;
     // Captured from the SAME response as `roll` itself, so the two are
     // always consistent: the job listeners gate on this to drop events from
     // whatever roll was open before this call.
-    rollGeneration = roll.generation;
-    // An error toast because it stays until dismissed: decisions were lost.
-    if (roll.notice) pushError(roll.notice);
-    // Seed the stroke store from the sidecar-backed strokes each frame
-    // already carries, so undo history and painted state survive a reopen.
-    const seeded: Record<string, { strokes: StrokeData[]; redo: StrokeData[] }> = {};
-    roll.frames.forEach((f, i) => {
-      seeded[`roll:${i}`] = { strokes: f.strokes, redo: f.redo_strokes };
-    });
-    strokeStore = seeded;
-    // A new roll starts with an empty queue session: any entries left over
-    // from the previous roll (or single-image mode) describe jobs against
-    // frames that no longer exist in this roll's index space, and must not
-    // be mistaken for this roll's own in-flight work by the job listeners.
-    jobStates = {};
-    cancellingKey = null;
-    placeholderExportWarned = false;
-    // Likewise the export narration: a stale line from the previous roll's
-    // export would otherwise linger until this roll's first export event.
-    exportDetail = null;
-    // Same reason: the previous roll's healed badges must not paint over
-    // this one's frames before its own probes (below, plus per-frame probes
-    // on activation) land.
-    healedCached = {};
-    currentIndex = 0;
-    if (roll.frames.length > 0) {
-      await activateCurrentFrame();
-    }
+    rollGeneration = opened.generation;
+    await activateCurrentFrame();
     // Frames healed in a PREVIOUS session must show their badge without the
     // operator having to revisit each one (activation is the only other
     // place healedCached gets filled in) -- one batch probe covers the
@@ -1110,13 +1114,16 @@
     // roll's same-index frame.
     const generation = rollGeneration;
     activating = true;
+    activationError = null;
     let result: ImageInfo | null;
     try {
       result = await ipc.activateFrame(index, generation);
     } catch (e) {
       if (seq !== activationSeq) return; // stale: a newer activation is in flight
       activating = false;
-      pushError(String(e));
+      activationError = String(e);
+      info = null;
+      logOnly("error", activationError);
       loading = null;
       return;
     }
@@ -1215,14 +1222,14 @@
   // Approves in place. This used to auto-advance to the next unapproved
   // frame; the operator asked for it back out -- moving on is , and .'s job.
   function approveCurrent() {
-    if (!roll) return;
+    if (!roll || !frameOnScreen) return;
     roll.frames[currentIndex].approved = true;
     void saveDecision(ipc.approveFrame(currentIndex, true, roll.generation));
   }
 
   // Inverse of approveCurrent: un-marks the current frame.
   function unapproveCurrent() {
-    if (!roll) return;
+    if (!roll || !frameOnScreen) return;
     roll.frames[currentIndex].approved = false;
     void saveDecision(ipc.unapproveFrame(currentIndex, roll.generation));
   }
@@ -1746,11 +1753,11 @@
     {#if roll}
       <div class="toolbar-group">
         {#if roll.frames[currentIndex].approved}
-          <button class="btn" title="Unapprove (shift-a)" onclick={unapproveCurrent}>
+          <button class="btn" title="Unapprove (shift-a)" onclick={unapproveCurrent} disabled={!frameOnScreen}>
             <Icon name="unapprove" /> Unapprove
           </button>
         {:else}
-          <button class="btn" title="Approve (a)" onclick={approveCurrent}>
+          <button class="btn" title="Approve (a)" onclick={approveCurrent} disabled={!frameOnScreen}>
             <Icon name="approve" /> Approve
           </button>
         {/if}
@@ -1862,6 +1869,16 @@
         onBrushLimit={(message) => pushError(message)}
         onDetectionsChange={(count) => (liveDefectCount = count)}
       />
+    {:else if roll}
+      {#if activationError}
+        <div class="empty-state">
+          <p class="empty-title">{roll.frames[currentIndex].file_name} did not open</p>
+          <p class="hint" role="alert">{activationError}</p>
+          <div class="empty-actions">
+            <button class="btn" onclick={activateCurrentFrame}>Try again</button>
+          </div>
+        </div>
+      {/if}
     {:else if !showLoader}
       <div class="empty-state">
         <svg class="empty-art" viewBox="0 0 96 64" aria-hidden="true">
@@ -1872,7 +1889,7 @@
           <rect x="4" y="6" width="4" height="4" fill="var(--bg-3)" /><rect x="4" y="14" width="4" height="4" fill="var(--bg-3)" /><rect x="4" y="22" width="4" height="4" fill="var(--bg-3)" /><rect x="4" y="30" width="4" height="4" fill="var(--bg-3)" /><rect x="4" y="38" width="4" height="4" fill="var(--bg-3)" /><rect x="4" y="46" width="4" height="4" fill="var(--bg-3)" /><rect x="4" y="54" width="4" height="4" fill="var(--bg-3)" />
           <rect x="88" y="6" width="4" height="4" fill="var(--bg-3)" /><rect x="88" y="14" width="4" height="4" fill="var(--bg-3)" /><rect x="88" y="22" width="4" height="4" fill="var(--bg-3)" /><rect x="88" y="30" width="4" height="4" fill="var(--bg-3)" /><rect x="88" y="38" width="4" height="4" fill="var(--bg-3)" /><rect x="88" y="46" width="4" height="4" fill="var(--bg-3)" /><rect x="88" y="54" width="4" height="4" fill="var(--bg-3)" />
         </svg>
-        <p class="empty-title">no scan open</p>
+        <p class="empty-title" role="status">{emptyNote ?? "No scan open"}</p>
         <div class="empty-actions">
           <button class="btn" onclick={openScan}><Icon name="scan" /> Open scan</button>
           <button class="btn" onclick={openRoll}><Icon name="roll" /> Open roll</button>
@@ -1885,7 +1902,7 @@
            and during a long decode the previous frame stays visible under a
            dimmed preview of what is coming. -->
       <div class="stage-overlay" role="status" aria-busy="true">
-        {#if roll}
+        {#if roll && activating}
           <img
             src={`tiles://localhost/thumb/${currentIndex}?v=${thumbVersions[currentIndex] ?? 0}`}
             alt=""

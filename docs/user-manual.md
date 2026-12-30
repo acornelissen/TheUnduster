@@ -18,6 +18,8 @@ You can open a single scan or a whole roll (a folder of scans).
 
 When nothing is open, the window shows an empty state with a hint to drop a scan or folder in.
 
+If a scan can't be opened, whatever you had open stays on screen. If one frame of a roll can't be opened, the window shows the reason and a "Try again" button; you can move on to other frames as usual, and you can only approve a frame while you are looking at it.
+
 ## Finding the dust
 
 Click "Detect" (or press `d`) to scan the current frame for defects. Once detection has run, red circles appear over anything it found, and a light red tint washes over the whole image.

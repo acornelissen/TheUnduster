@@ -127,3 +127,62 @@ describe("brush strokes", () => {
     expect(heals()).toHaveLength(1);
   });
 });
+
+describe("frames and folders that do not open", () => {
+  const approve = () => screen.getByRole<HTMLButtonElement>("button", { name: "Approve" });
+
+  it("says so when a folder has no scans in it", async () => {
+    backend.on("open_roll", ({ dir }) => ({ dir, frames: [], generation: GENERATION, notice: null }));
+    render(App);
+    await fireEvent.click(screen.getAllByRole("button", { name: "Open roll" })[0]);
+    expect(await screen.findByText(/no TIFF, PNG or JPEG scans/i)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+  });
+
+  it("shows the reason instead of the frame before it, and tries again", async () => {
+    await openRoll();
+    const opened = backend.callsTo("activate_frame").length;
+    backend.on("activate_frame", () => Promise.reject("raw1.tif: truncated file"));
+    await fireEvent.click(screen.getAllByRole("option")[1]);
+    expect((await screen.findByRole("alert")).textContent).toContain("truncated file");
+    expect(screen.queryByRole("application")).toBeNull();
+    expect(approve().disabled).toBe(true);
+    await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await settled();
+    expect(backend.callsTo("activate_frame").slice(opened)).toEqual([
+      { index: 1, generation: GENERATION },
+      { index: 1, generation: GENERATION },
+    ]);
+  });
+
+  it("does not approve a frame that is not on screen yet", async () => {
+    await openRoll();
+    backend.on("activate_frame", () => new Promise(() => {}));
+    await fireEvent.keyDown(document.body, { key: "." });
+    await fireEvent.keyDown(document.body, { key: "a" });
+    expect(backend.callsTo("approve_frame")).toEqual([]);
+  });
+
+  it("lets go of a single scan when a roll replaces it", async () => {
+    render(App);
+    backend.on("plugin:dialog|open", () => "/scans/one.tif");
+    await fireEvent.click(screen.getAllByRole("button", { name: "Open scan" })[0]);
+    await screen.findByRole("application");
+    backend.on("plugin:dialog|open", () => "/scans/roll");
+    await fireEvent.click(screen.getByRole("button", { name: "Open roll" }));
+    await screen.findAllByRole("option");
+    await settled();
+    expect(backend.callsTo("close_image")).toEqual([{ id: 100 }]);
+  });
+
+  it("keeps the roll on screen when a scan does not open", async () => {
+    await openRoll();
+    backend.on("open_image", () => Promise.reject("one.tif: not a TIFF"));
+    backend.on("plugin:dialog|open", () => "/scans/one.tif");
+    await fireEvent.click(screen.getByRole("button", { name: "Open scan" }));
+    await screen.findByRole("alert");
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+    expect(screen.getByRole("application")).toBeTruthy();
+    expect(backend.callsTo("close_roll")).toEqual([]);
+  });
+});
