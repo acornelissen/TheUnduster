@@ -7,7 +7,7 @@ mod common;
 use std::sync::Mutex;
 
 use common::{Tiff, DEFLATE, LZW};
-use fd_io::{decode, encode, ImageBuf, PixelData};
+use fd_io::{decode, encode_with, read_metadata, ImageBuf, Metadata, PixelData};
 
 /// Xorshift: the same damage on every run, so a failure can be repeated.
 struct Rng(u64);
@@ -43,6 +43,10 @@ fn damaged(original: &[u8], rng: &mut Rng) -> Vec<u8> {
 }
 
 fn encoded(ext: &str, sixteen: bool) -> Vec<u8> {
+    encoded_with(ext, sixteen, &Metadata::default())
+}
+
+fn encoded_with(ext: &str, sixteen: bool, meta: &Metadata) -> Vec<u8> {
     let n = 40 * 30 * 3;
     let data = if sixteen {
         PixelData::U16((0..n).map(|i| (i * 40503 % 65521) as u16).collect())
@@ -52,13 +56,19 @@ fn encoded(ext: &str, sixteen: bool) -> Vec<u8> {
     let img = ImageBuf::new(40, 30, 3, data, Some(vec![7; 300]), None).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(format!("out.{ext}"));
-    encode(&path, &img).unwrap();
+    encode_with(&path, &img, meta).unwrap();
     std::fs::read(&path).unwrap()
 }
 
 #[test]
 fn damaged_files_never_panic() {
     let rgb = Tiff::rgb(37, 21, 16);
+    let meta = Metadata {
+        orientation: Some(6),
+        text: vec![(271, "Scanner Maker".into()), (315, "A. Name".into())],
+        xmp: Some(b"<x:xmpmeta/>".to_vec()),
+        ..Metadata::default()
+    };
     let files = [
         ("8-bit PNG", "png", encoded("png", false)),
         ("16-bit PNG", "png", encoded("png", true)),
@@ -99,6 +109,21 @@ fn damaged_files_never_panic() {
             .build(),
         ),
         ("grey TIFF", "tif", Tiff::gray(37, 21, 8).build()),
+        (
+            "PNG with metadata",
+            "png",
+            encoded_with("png", false, &meta),
+        ),
+        (
+            "JPEG with metadata",
+            "jpg",
+            encoded_with("jpg", false, &meta),
+        ),
+        (
+            "TIFF with metadata",
+            "tif",
+            encoded_with("tif", false, &meta),
+        ),
     ];
 
     // decode turns a panic into an error, so listen for them here instead.
@@ -113,6 +138,8 @@ fn damaged_files_never_panic() {
         let path = dir.path().join(format!("in.{ext}"));
         for case in 0..1_000 {
             std::fs::write(&path, damaged(original, &mut rng)).unwrap();
+            // Any answer will do; a panic is caught below.
+            let _ = read_metadata(&path);
             if let Ok(img) = decode(&path) {
                 if common::samples_of(&img).len() != img.pixel_count() {
                     wrong.push(format!("{name}, case {case}: buffer size"));

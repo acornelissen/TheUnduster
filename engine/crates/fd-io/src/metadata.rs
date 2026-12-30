@@ -110,7 +110,9 @@ pub struct Metadata {
 impl Metadata {
     /// What `encode` carries: the EXIF block of the buffer, as given.
     pub fn from_image(img: &crate::ImageBuf) -> Metadata {
-        let Some(block) = img.exif.as_deref() else {
+        // Over this size the block would not be found again in the file.
+        let block = img.exif.as_deref().filter(|b| b.len() <= MAX_EXIF_READ);
+        let Some(block) = block else {
             return Metadata::default();
         };
         Metadata {
@@ -277,7 +279,7 @@ impl Metadata {
         }
         out.extend([0; 4]); // no next directory
         out.extend(data);
-        (out.len() <= MAX_EXIF).then_some(out)
+        Some(out)
     }
 }
 

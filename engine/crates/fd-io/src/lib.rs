@@ -66,7 +66,8 @@ pub fn encode(path: &Path, img: &ImageBuf) -> Result<(), IoError> {
 
 /// Writes `img` with its ICC profile and the metadata in `meta`, normally
 /// read from the scan it came from by `read_metadata`. Metadata that cannot
-/// be written is an error, never silently left out.
+/// be written is an error, never silently left out. The exception is IPTC,
+/// which has no place of its own in a PNG or JPEG and goes into a TIFF only.
 pub fn encode_with(path: &Path, img: &ImageBuf, meta: &Metadata) -> Result<(), IoError> {
     match ext_of(path).as_str() {
         "png" | "jpg" | "jpeg" => png_jpeg::encode(path, img, meta),

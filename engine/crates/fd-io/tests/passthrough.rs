@@ -3,8 +3,8 @@
 //! cost nothing and lose only the bad tags.
 
 use fd_io::{
-    decode, encode_with, probe_orientation, read_metadata, Density, DensityUnit, ExportFormat,
-    ImageBuf, Metadata, PixelData, Rational,
+    decode, encode, encode_with, probe_orientation, read_metadata, Density, DensityUnit,
+    ExportFormat, ImageBuf, Metadata, PixelData, Rational,
 };
 use std::path::Path;
 
@@ -397,6 +397,41 @@ fn layout_tags_and_photoshop_resources_are_never_copied() {
     assert_eq!(
         read_metadata(&out).unwrap().text,
         [(271, "Maker".to_string())]
+    );
+}
+
+/// The first directory of a big-endian file, as most camera EXIF blocks are.
+#[test]
+fn big_endian_values_are_read_the_right_way_round() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut bytes = b"MM\0*\0\0\0\x08\0\x03".to_vec();
+    bytes.extend(b"\x01\x12\0\x03\0\0\0\x01\0\x06\0\0"); // orientation 6
+    bytes.extend(b"\x01\x1a\0\x05\0\0\0\x01\0\0\0\x32"); // XResolution at 50
+    bytes.extend(b"\x01\x28\0\x03\0\0\0\x01\0\x03\0\0"); // per centimetre
+    bytes.extend([0; 4]);
+    assert_eq!(bytes.len(), 50);
+    bytes.extend(b"\0\0\x04\xec\0\0\0\x01"); // 1260 / 1
+    let meta = read_metadata(&write(dir.path(), "mm.tif", &bytes)).unwrap();
+    assert_eq!(meta.orientation, Some(6));
+    let r = Rational { n: 1260, d: 1 };
+    let unit = DensityUnit::Cm;
+    assert_eq!(meta.density, Some(Density { x: r, y: r, unit }));
+}
+
+/// `read_metadata` skips an EXIF block over its limit, so an export that wrote
+/// one would fail its own check for a lost orientation.
+#[test]
+fn an_oversized_exif_block_is_left_out_of_a_plain_encode() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("big.png");
+    let mut img = pattern(8, 8, 3, 8);
+    let mut block = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0".to_vec();
+    block.resize(2 * 1024 * 1024, 0);
+    img.exif = Some(block);
+    encode(&path, &img).unwrap();
+    assert_eq!(
+        Metadata::from_image(&img).orientation,
+        probe_orientation(&path).unwrap()
     );
 }
 
