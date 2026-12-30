@@ -3,8 +3,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use fd_heal::OutputRange;
 use fd_infer::{Detector, Environment, Ep};
 use fd_io::ImageBuf;
+
+use crate::models::ModelBytes;
 
 /// What the loaded detector runs on, for the UI to show.
 #[derive(serde::Serialize, Clone, Debug, PartialEq)]
@@ -250,35 +253,35 @@ impl InpainterState {
         }
     }
 
-    pub fn load(&self, path: &Path) -> Result<(), String> {
-        self.load_internal(path)?;
+    pub fn load(&self, model: &ModelBytes, output: OutputRange) -> Result<(), String> {
+        self.load_internal(model, output)?;
         self.fixture.store(false, Ordering::SeqCst);
         *self.load_error.lock().map_err(|e| e.to_string())? = None;
         Ok(())
     }
 
-    /// Loads `path` exactly like `load`, but marks the result as the dev
-    /// fixture inpainter rather than real LaMa (see the `fixture` field doc
+    /// Loads the dev fixture inpainter at `path` and marks it as such, rather
+    /// than as real LaMa (see the `fixture` field doc
     /// comment for why this is a separate entry point rather than a bool
     /// parameter on `load`: the distinct name makes every call site's intent
     /// readable without checking an argument).
     #[cfg(any(test, debug_assertions))]
     pub fn load_fixture(&self, path: &Path) -> Result<(), String> {
-        self.load_internal(path)?;
+        self.load_internal(&ModelBytes::read(path)?, OutputRange::ZeroToOne)?;
         self.fixture.store(true, Ordering::SeqCst);
         Ok(())
     }
 
-    fn load_internal(&self, path: &Path) -> Result<(), String> {
+    fn load_internal(&self, model: &ModelBytes, output: OutputRange) -> Result<(), String> {
         // CPU on purpose, with measurements (2026-07-10 benchmark): LaMa's
         // FFC/Fourier blocks are not CoreML-convertible -- the CoreML EP
         // shatters the graph into 621 partitions (46% node coverage), runs
         // ~3x SLOWER than CPU (4.0s vs 1.3s per 512px window), and diverges
         // up to ~44/255 inside the healed region. Do not "upgrade" this to
         // CoreML-first like the detector without re-measuring.
-        let inp = fd_heal::Inpainter::load(&self.env, path, fd_infer::Ep::Cpu)
+        let inp = fd_heal::Inpainter::load(&self.env, model.bytes(), output)
             .map_err(|e| e.to_string())?;
-        let hash = crate::models::file_sha256(path)?;
+        let hash = model.hash();
         // Mirror the hash into its own lock BEFORE taking `inner`, so a
         // standalone `hash()` read is never even briefly stale against the
         // model that's about to become current, and never has to wait on
@@ -553,12 +556,7 @@ mod tests {
     #[test]
     fn inpainter_state_loads_fixture_and_runs() {
         let state = InpainterState::default();
-        state
-            .load(
-                &std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../engine/fixtures/tiny-inpaint.onnx"),
-            )
-            .unwrap();
+        load_as_real(&state);
         let has = state.with_inpainter(|i| i.is_some()).unwrap();
         assert!(has);
     }
@@ -567,12 +565,20 @@ mod tests {
     fn inpainter_state_defaults_to_none() {
         let state = InpainterState::default();
         assert!(!state.with_inpainter(|i| i.is_some()).unwrap());
-        assert!(state.load(Path::new("/nonexistent/x.onnx")).is_err());
+        assert!(state
+            .load_fixture(Path::new("/nonexistent/x.onnx"))
+            .is_err());
     }
 
     fn inpaint_fixture() -> std::path::PathBuf {
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../engine/fixtures/tiny-inpaint.onnx")
+    }
+
+    /// Loads the fixture the way downloaded LaMa is loaded.
+    fn load_as_real(state: &InpainterState) {
+        let model = ModelBytes::read(&inpaint_fixture()).unwrap();
+        state.load(&model, OutputRange::ZeroToOne).unwrap();
     }
 
     #[test]
@@ -594,7 +600,7 @@ mod tests {
             state.is_loaded(),
             state.with_inpainter(|i| i.is_some()).unwrap()
         );
-        state.load(&inpaint_fixture()).unwrap();
+        load_as_real(&state);
         assert!(state.is_loaded());
         assert_eq!(
             state.is_loaded(),
@@ -611,7 +617,7 @@ mod tests {
         use std::time::Duration;
 
         let state = InpainterState::default();
-        state.load(&inpaint_fixture()).unwrap();
+        load_as_real(&state);
 
         let (release_tx, release_rx) = mpsc::channel::<()>();
         let (entered_tx, entered_rx) = mpsc::channel::<()>();
@@ -686,10 +692,10 @@ mod tests {
     fn loaded_inpainter_exposes_file_hash() {
         let state = InpainterState::default();
         assert!(state.hash().is_none());
-        state.load(&inpaint_fixture()).unwrap();
+        load_as_real(&state);
         let h = state.hash().expect("hash after load");
         // stable across loads of the same file
-        state.load(&inpaint_fixture()).unwrap();
+        load_as_real(&state);
         assert_eq!(state.hash().unwrap(), h);
     }
 
@@ -699,7 +705,7 @@ mod tests {
         // No model loaded: the closure sees None.
         assert!(state.with_inpainter_hashed(|pair| pair.is_none()).unwrap());
 
-        state.load(&inpaint_fixture()).unwrap();
+        load_as_real(&state);
         // Capture the expected hash BEFORE entering the closure: calling
         // state.hash() from inside would try to lock the same non-reentrant
         // mutex that with_inpainter_hashed already holds, and deadlock.
@@ -723,7 +729,7 @@ mod tests {
         use std::time::Duration;
 
         let state = InpainterState::default();
-        state.load(&inpaint_fixture()).unwrap();
+        load_as_real(&state);
 
         // Stand-in for a long-running heal: hold `inner` inside the closure
         // until the test explicitly releases it.
@@ -787,7 +793,7 @@ mod tests {
         // `download_inpaint_model` does) must not be mistaken for the dev
         // autoload.
         let state = InpainterState::default();
-        state.load(&inpaint_fixture()).unwrap();
+        load_as_real(&state);
         assert!(!state.is_fixture());
     }
 
@@ -796,7 +802,7 @@ mod tests {
         let state = InpainterState::default();
         state.load_fixture(&inpaint_fixture()).unwrap();
         assert!(state.is_fixture());
-        state.load(&inpaint_fixture()).unwrap();
+        load_as_real(&state);
         assert!(!state.is_fixture());
     }
 
@@ -817,7 +823,7 @@ mod tests {
     fn a_later_successful_load_clears_a_recorded_load_error() {
         let state = InpainterState::default();
         state.record_load_error("corrupt onnx header".to_string());
-        state.load(&inpaint_fixture()).unwrap();
+        load_as_real(&state);
         assert!(state.load_error().is_none());
     }
 }

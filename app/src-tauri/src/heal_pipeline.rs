@@ -399,7 +399,7 @@ mod tests {
                 .unwrap();
             models
                 .inpainter
-                .load(&fixture("tiny-inpaint.onnx"))
+                .load_fixture(&fixture("tiny-inpaint.onnx"))
                 .unwrap();
             Setup {
                 dir,

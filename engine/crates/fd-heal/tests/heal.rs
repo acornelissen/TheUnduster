@@ -1,7 +1,7 @@
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 
-use fd_heal::{heal, Inpainter};
+use fd_heal::{heal, Inpainter, OutputRange};
 use fd_io::{ImageBuf, PixelData};
 
 fn fixtures() -> PathBuf {
@@ -46,8 +46,8 @@ fn unmasked_pixels_are_bit_identical_after_heal() {
     let mask = blob_mask(200, 160, 100, 80, 12); // big blob -> inpaint tier
     let mut inp = Inpainter::load(
         ort::test_util::test_env(),
-        &fixtures().join("tiny-inpaint.onnx"),
-        fd_infer::Ep::Cpu,
+        &std::fs::read(fixtures().join("tiny-inpaint.onnx")).unwrap(),
+        OutputRange::ZeroToOne,
     )
     .unwrap();
     let report = heal(&mut img, &mask, Some(&mut inp)).unwrap();
@@ -77,8 +77,8 @@ fn tiny_defects_are_filled_without_the_model() {
     let mask = blob_mask(64, 64, 32, 32, 2);
     let mut inp = Inpainter::load(
         ort::test_util::test_env(),
-        &fixtures().join("tiny-inpaint.onnx"),
-        fd_infer::Ep::Cpu,
+        &std::fs::read(fixtures().join("tiny-inpaint.onnx")).unwrap(),
+        OutputRange::ZeroToOne,
     )
     .unwrap();
     let report = heal(&mut img, &mask, Some(&mut inp)).unwrap();
@@ -116,8 +116,8 @@ fn healed_region_carries_grain() {
     let mask = blob_mask(200, 160, 100, 80, 12);
     let mut inp = Inpainter::load(
         ort::test_util::test_env(),
-        &fixtures().join("tiny-inpaint.onnx"),
-        fd_infer::Ep::Cpu,
+        &std::fs::read(fixtures().join("tiny-inpaint.onnx")).unwrap(),
+        OutputRange::ZeroToOne,
     )
     .unwrap();
     heal(&mut img, &mask, Some(&mut inp)).unwrap();
@@ -158,8 +158,8 @@ fn edge_hugging_inpaint_defect_does_not_panic() {
     }
     let mut inpainter = Inpainter::load(
         ort::test_util::test_env(),
-        &fixtures().join("tiny-inpaint.onnx"),
-        fd_infer::Ep::Cpu,
+        &std::fs::read(fixtures().join("tiny-inpaint.onnx")).unwrap(),
+        OutputRange::ZeroToOne,
     )
     .expect("fixture inpainter loads");
     let report = heal(&mut img, &mask, Some(&mut inpainter)).expect("heal succeeds");
@@ -192,8 +192,8 @@ fn full_width_defect_is_filled_to_both_edges() {
     }
     let mut inpainter = Inpainter::load(
         ort::test_util::test_env(),
-        &fixtures().join("tiny-inpaint.onnx"),
-        fd_infer::Ep::Cpu,
+        &std::fs::read(fixtures().join("tiny-inpaint.onnx")).unwrap(),
+        OutputRange::ZeroToOne,
     )
     .expect("fixture inpainter loads");
     heal(&mut img, &mask, Some(&mut inpainter)).expect("heal succeeds");

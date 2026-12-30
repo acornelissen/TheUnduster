@@ -5,6 +5,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use fd_heal::OutputRange;
 use sha2::{Digest, Sha256};
 use tauri::{Emitter, Manager, State};
 
@@ -18,6 +19,9 @@ pub const LAMA_URL: &str = "https://huggingface.co/Carve/LaMa-ONNX/resolve/c3c0c
 /// SHA-256 of `lama_fp32.onnx` at revision c3c0c9e468934d62e79c329e35d82dd09ff8c444,
 /// computed locally with `shasum -a 256` after downloading LAMA_URL.
 pub const LAMA_SHA256: &str = "1faef5301d78db7dda502fe59966957ec4b79dd64e16f03ed96913c7a4eb68d6";
+
+/// LaMa writes 0 to 255, although it reads 0 to 1.
+pub const LAMA_OUTPUT: OutputRange = OutputRange::ZeroTo255;
 
 /// Generous ceiling above the model's actual size (~207MB); guards against a
 /// misbehaving/compromised host streaming an unbounded response.
@@ -153,6 +157,33 @@ pub fn sweep_stale_temps(dir: &Path, max_age: std::time::Duration) -> usize {
         }
     }
     removed
+}
+
+/// A model file's content and its SHA-256. Hashing and loading both use these
+/// bytes, so the hash cannot describe a file that was swapped in between.
+///
+/// Reading the whole file costs LaMa 140 MB more at its peak than loading it
+/// by path (514 against 373 MB while loading), which its first heal passes
+/// either way (960 MB).
+pub struct ModelBytes {
+    bytes: Vec<u8>,
+    hash: [u8; 32],
+}
+
+impl ModelBytes {
+    pub fn read(path: &Path) -> Result<ModelBytes, String> {
+        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let hash = Sha256::digest(&bytes).into();
+        Ok(ModelBytes { bytes, hash })
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub fn hash(&self) -> [u8; 32] {
+        self.hash
+    }
 }
 
 /// Streams `path` through SHA-256 in 1MB chunks, returning the raw digest.
@@ -324,10 +355,11 @@ async fn run_download(app: &tauri::AppHandle, inpainter: &InpainterState) -> Res
     std::fs::rename(&tmp, &final_path).map_err(|e| e.to_string())?;
 
     let inpainter = inpainter.clone();
-    let load_path = final_path.clone();
-    tauri::async_runtime::spawn_blocking(move || inpainter.load(&load_path))
-        .await
-        .map_err(|e| e.to_string())??;
+    tauri::async_runtime::spawn_blocking(move || {
+        inpainter.load(&ModelBytes::read(&final_path)?, LAMA_OUTPUT)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
 
     Ok(())
 }

@@ -1,6 +1,6 @@
 //! Scores healing on synthetic film and draws a contact sheet to look at.
 //!
-//! cargo run --release -p fd-heal --example heal_bench -- <sheet.png> [model.onnx]
+//! cargo run --release -p fd-heal --example heal_bench -- <sheet.png> [lama.onnx]
 //!
 //! Without a model everything takes the no-model path. The sheet has one row
 //! per scene and shape and one block per grain size, in the order of the
@@ -13,7 +13,7 @@ use std::ops::ControlFlow;
 use std::path::Path;
 use std::time::Instant;
 
-use fd_heal::{heal, heal_with_progress, Inpainter};
+use fd_heal::{heal, heal_with_progress, Inpainter, OutputRange};
 use fd_io::{ImageBuf, PixelData};
 use synthetic::{film, pixels, Film, GRAINS, SCENES, SHAPES, SIZE};
 
@@ -25,7 +25,8 @@ fn main() {
     let sheet_path = args.next().expect("usage: heal_bench <sheet.png> [model]");
     let env = fd_infer::environment().expect("ONNX Runtime starts");
     let mut inpainter = args.next().map(|model| {
-        Inpainter::load(&env, Path::new(&model), fd_infer::Ep::Cpu).expect("the model loads")
+        let model = std::fs::read(model).expect("the model can be read");
+        Inpainter::load(&env, &model, OutputRange::ZeroTo255).expect("the model loads")
     });
 
     let (cols, rows) = (GRAINS.len() * 3, SCENES.len() * SHAPES.len());

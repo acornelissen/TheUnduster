@@ -1,53 +1,100 @@
-use std::path::Path;
-
 use ndarray::Array4;
 use ort::session::Session;
+use ort::value::{Outlet, TensorElementType, ValueType};
 
 use crate::HealError;
 
-/// The two ONNX inpainting contracts in the wild:
-/// - Dynamic: our dev fixture -- any HxW, output in [0,1].
-/// - Fixed(n): LaMa-style exports -- static nxn dims (Fourier layers cannot
-///   export dynamically), output scaled 0-255. Callers window their crops
-///   to exactly nxn (see heal.rs) and the adapter unscales the output.
-enum Contract {
-    Dynamic,
-    Fixed(usize),
+/// The scale a model writes its colours in. Nothing in an ONNX file says so,
+/// and a wrong guess heals to near black or to white, so whoever picks the
+/// model has to state it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OutputRange {
+    ZeroToOne,
+    ZeroTo255,
 }
 
 pub struct Inpainter {
     session: Session,
-    contract: Contract,
+    window: Option<usize>,
+    output: OutputRange,
     calls: usize,
 }
 
+/// Checks that a model takes an "image" and a "mask" and returns an image,
+/// and reads its window size: `None` for one that takes any size, or the side
+/// of the only square it takes. LaMa is of the second kind, because its
+/// Fourier layers cannot be exported for any size.
+///
+/// The model's own description decides, so that a wrong file is refused when
+/// it loads and not in the middle of a heal.
+fn check_contract(inputs: &[Outlet], outputs: &[Outlet]) -> Result<Option<usize>, String> {
+    let named = |name: &str| inputs.iter().find(|input| input.name() == name);
+    let (Some(image), Some(mask), 2) = (named("image"), named("mask"), inputs.len()) else {
+        let names: Vec<&str> = inputs.iter().map(Outlet::name).collect();
+        return Err(format!(
+            "expected the inputs \"image\" and \"mask\", found {names:?}"
+        ));
+    };
+    let output = outputs.first().ok_or("the model has no output")?;
+    let size = planes_size(image, 3)?;
+    let window = match size {
+        [-1, -1] => None,
+        [h, w] if h == w && h > 0 => Some(h as usize),
+        [h, w] => return Err(format!("the window must be a square, not {w}x{h}")),
+    };
+    if planes_size(mask, 1)? != size {
+        return Err("the mask and the image differ in size".to_string());
+    }
+    // LaMa leaves its output size open; `inpaint` checks what really comes out.
+    let [h, w] = planes_size(output, 3)?;
+    if ![-1, size[0]].contains(&h) || ![-1, size[1]].contains(&w) {
+        return Err("the output and the image differ in size".to_string());
+    }
+    Ok(window)
+}
+
+/// Height and width of a batch of one f32 image with `channels` planes; -1
+/// for a size the model leaves open.
+fn planes_size(value: &Outlet, channels: i64) -> Result<[i64; 2], String> {
+    let ValueType::Tensor { ty, shape, .. } = value.dtype() else {
+        return Err(format!("\"{}\" is not a tensor", value.name()));
+    };
+    match shape[..] {
+        [batch, c, h, w]
+            if *ty == TensorElementType::Float32
+                && [-1, 1].contains(&batch)
+                && [-1, channels].contains(&c) =>
+        {
+            Ok([h, w])
+        }
+        _ => Err(format!(
+            "\"{}\" must hold {channels} planes of f32, not {ty} {shape}",
+            value.name()
+        )),
+    }
+}
+
 impl Inpainter {
-    /// Always runs on the CPU, whatever `_ep` says: LaMa is slower and less
-    /// exact on CoreML (measurements at `InpainterState::load_internal`).
+    /// `model` is the content of an ONNX file. Taking bytes and not a path
+    /// lets the caller check exactly what gets loaded.
+    ///
+    /// Always runs on the CPU: LaMa is slower and less exact on CoreML
+    /// (measurements at the app's `InpainterState`).
     pub fn load(
         env: &fd_infer::Environment,
-        path: &Path,
-        _ep: fd_infer::Ep,
+        model: &[u8],
+        output: OutputRange,
     ) -> Result<Inpainter, HealError> {
         let session = fd_infer::session_builder(env)
             .map_err(HealError::Model)?
-            .commit_from_file(path)
+            .commit_from_memory(model)
             .map_err(|e| HealError::Model(e.to_string()))?;
-
-        // Detect the contract by inspecting the input shape.
-        let contract = if let Some(dims) = session.inputs()[0].dtype().tensor_shape() {
-            if dims.len() == 4 && dims[2] > 0 && dims[3] > 0 && dims[2] == dims[3] {
-                Contract::Fixed(dims[2] as usize)
-            } else {
-                Contract::Dynamic
-            }
-        } else {
-            Contract::Dynamic
-        };
-
+        let window =
+            check_contract(session.inputs(), session.outputs()).map_err(HealError::Model)?;
         Ok(Inpainter {
             session,
-            contract,
+            window,
+            output,
             calls: 0,
         })
     }
@@ -55,10 +102,7 @@ impl Inpainter {
     /// Returns the fixed window size if the model uses a fixed-size contract,
     /// or None if it accepts arbitrary dimensions.
     pub fn window_size(&self) -> Option<usize> {
-        match self.contract {
-            Contract::Fixed(n) => Some(n),
-            Contract::Dynamic => None,
-        }
+        self.window
     }
 
     /// Number of forward passes run so far. Test-facing: lets heal-window
@@ -77,7 +121,7 @@ impl Inpainter {
         height: usize,
     ) -> Result<[Vec<f32>; 3], HealError> {
         // Validate contract for fixed-size models.
-        if let Contract::Fixed(n) = self.contract {
+        if let Some(n) = self.window {
             if width != n || height != n {
                 return Err(HealError::Model(format!(
                     "model expects {n}x{n} crops, got {width}x{height}"
@@ -107,16 +151,27 @@ impl Inpainter {
         let out = outputs[0]
             .try_extract_array::<f32>()
             .map_err(|e| HealError::Model(e.to_string()))?;
+        if out.shape() != [1, 3, height, width] {
+            return Err(HealError::Model(format!(
+                "the output of a {width}x{height} crop has the shape {:?}",
+                out.shape()
+            )));
+        }
+        // Converted to pixels, these would come out black.
+        if out.iter().any(|v| !v.is_finite()) {
+            return Err(HealError::Model(
+                "the model returned a value that is not a number".to_string(),
+            ));
+        }
         let mut result = [
             vec![0f32; width * height],
             vec![0f32; width * height],
             vec![0f32; width * height],
         ];
 
-        // Extract and unscale output if using fixed-size contract.
-        let divisor = match self.contract {
-            Contract::Fixed(_) => 255.0,
-            Contract::Dynamic => 1.0,
+        let divisor = match self.output {
+            OutputRange::ZeroTo255 => 255.0,
+            OutputRange::ZeroToOne => 1.0,
         };
 
         for (c, plane) in result.iter_mut().enumerate() {
@@ -127,5 +182,85 @@ impl Inpainter {
             }
         }
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ort::value::{Shape, SymbolicDimensions};
+
+    fn value(name: &str, ty: TensorElementType, dims: &[i64]) -> Outlet {
+        let dtype = ValueType::Tensor {
+            ty,
+            shape: Shape::from(dims),
+            dimension_symbols: SymbolicDimensions::empty(dims.len()),
+        };
+        Outlet::new(name, dtype)
+    }
+
+    fn check(image: &[i64], mask: &[i64], output: &[i64]) -> Result<Option<usize>, String> {
+        let f32 = TensorElementType::Float32;
+        check_contract(
+            &[value("image", f32, image), value("mask", f32, mask)],
+            &[value("output", f32, output)],
+        )
+    }
+
+    #[test]
+    fn the_window_comes_from_a_valid_contract() {
+        // LaMa, as its file describes itself.
+        assert_eq!(
+            check(&[-1, 3, 512, 512], &[-1, 1, 512, 512], &[-1, 3, -1, -1]),
+            Ok(Some(512))
+        );
+        assert_eq!(
+            check(&[1, 3, -1, -1], &[1, 1, -1, -1], &[1, 3, -1, -1]),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn shapes_that_cannot_heal_are_refused() {
+        for (image, mask, output) in [
+            // Channels, rank, batch.
+            ([1, 1, 64, 64], &[1, 1, 64, 64][..], &[1, 3, 64, 64][..]),
+            ([1, 3, 64, 64], &[1, 3, 64, 64], &[1, 3, 64, 64]),
+            ([1, 3, 64, 64], &[1, 1, 64, 64], &[1, 1, 64, 64]),
+            ([1, 3, 64, 64], &[1, 1, 64, 64], &[1, 3, 64]),
+            ([1, 3, 64, 64], &[1, 1, 64, 64], &[]),
+            ([2, 3, 64, 64], &[2, 1, 64, 64], &[2, 3, 64, 64]),
+            // Sizes that do not fit each other.
+            ([1, 3, 64, 32], &[1, 1, 64, 32], &[1, 3, 64, 32]),
+            ([1, 3, 64, -1], &[1, 1, 64, -1], &[1, 3, 64, -1]),
+            ([1, 3, 0, 0], &[1, 1, 0, 0], &[1, 3, 0, 0]),
+            ([1, 3, 64, 64], &[1, 1, 32, 32], &[1, 3, 64, 64]),
+            ([1, 3, 64, 64], &[1, 1, 64, 64], &[1, 3, 32, 32]),
+            ([1, 3, -1, -1], &[1, 1, -1, -1], &[1, 3, 64, 64]),
+        ] {
+            assert!(
+                check(&image, mask, output).is_err(),
+                "{image:?} {mask:?} {output:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn inputs_and_outputs_must_be_the_expected_ones() {
+        let (f32, dims) = (TensorElementType::Float32, [1, 3, 64, 64]);
+        let image = || value("image", f32, &dims);
+        let mask = |name, ty| value(name, ty, &[1, 1, 64, 64]);
+        let output = || value("output", f32, &dims);
+        assert!(check_contract(&[mask("mask", f32), image()], &[output()]).is_ok());
+        for inputs in [
+            vec![],
+            vec![image()],
+            vec![image(), mask("hole", f32)],
+            vec![image(), mask("mask", TensorElementType::Bool)],
+            vec![image(), mask("mask", f32), mask("strength", f32)],
+        ] {
+            assert!(check_contract(&inputs, &[output()]).is_err());
+        }
+        assert!(check_contract(&[image(), mask("mask", f32)], &[]).is_err());
     }
 }

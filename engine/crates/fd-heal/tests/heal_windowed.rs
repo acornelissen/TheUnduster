@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use fd_heal::{heal, Inpainter};
+use fd_heal::{heal, Inpainter, OutputRange};
 use fd_io::{ImageBuf, PixelData};
 
 fn fixtures() -> PathBuf {
@@ -31,8 +31,8 @@ fn noisy_image(width: u32, height: u32) -> ImageBuf {
 fn fixed_inpainter() -> Inpainter {
     Inpainter::load(
         ort::test_util::test_env(),
-        &fixtures().join("tiny-inpaint-fixed.onnx"),
-        fd_infer::Ep::Cpu,
+        &std::fs::read(fixtures().join("tiny-inpaint-fixed.onnx")).unwrap(),
+        OutputRange::ZeroTo255,
     )
     .unwrap()
 }

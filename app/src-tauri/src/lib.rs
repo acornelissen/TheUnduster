@@ -256,7 +256,9 @@ pub fn run() {
                     let _ = models::sweep_stale_temps(dir, std::time::Duration::from_secs(3600));
                 }
                 if lama.exists() {
-                    match inpainter.load(&lama) {
+                    let result = models::ModelBytes::read(&lama)
+                        .and_then(|model| inpainter.load(&model, models::LAMA_OUTPUT));
+                    match result {
                         Ok(()) => loaded = true,
                         Err(e) => {
                             eprintln!("[models] lama load failed, falling back: {e}");

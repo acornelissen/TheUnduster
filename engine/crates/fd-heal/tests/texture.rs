@@ -1,6 +1,6 @@
 //! What a fill without a model must get right on film with known values.
 
-use fd_heal::{heal, Inpainter};
+use fd_heal::{heal, Inpainter, OutputRange};
 use fd_io::{ImageBuf, PixelData};
 
 fn grey(width: u32, height: u32, value: impl Fn(u32, u32) -> f32) -> ImageBuf {
@@ -122,8 +122,12 @@ fn grain_added_to_a_model_fill_is_real_and_neutral() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../fixtures/tiny-inpaint-fixed.onnx"
     );
-    let mut model =
-        Inpainter::load(ort::test_util::test_env(), path.as_ref(), fd_infer::Ep::Cpu).unwrap();
+    let mut model = Inpainter::load(
+        ort::test_util::test_env(),
+        &std::fs::read(path).unwrap(),
+        OutputRange::ZeroTo255,
+    )
+    .unwrap();
     let mut state = 7u32;
     let data: Vec<u16> = (0..160 * 160)
         .flat_map(|_| {
@@ -196,8 +200,12 @@ fn a_hole_next_to_a_clipped_area_still_gets_grain() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../fixtures/tiny-inpaint-fixed.onnx"
     );
-    let mut model =
-        Inpainter::load(ort::test_util::test_env(), path.as_ref(), fd_infer::Ep::Cpu).unwrap();
+    let mut model = Inpainter::load(
+        ort::test_util::test_env(),
+        &std::fs::read(path).unwrap(),
+        OutputRange::ZeroTo255,
+    )
+    .unwrap();
     let mut state = 7u32;
     let noise: Vec<f32> = (0..400 * 400)
         .map(|_| {

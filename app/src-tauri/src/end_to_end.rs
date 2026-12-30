@@ -76,7 +76,7 @@ impl Session {
         app.manage(RollState::default());
         app.manage(JobQueue::default());
         app.state::<detect::InpainterState>()
-            .load(&fixture("tiny-inpaint.onnx"))
+            .load_fixture(&fixture("tiny-inpaint.onnx"))
             .unwrap();
         let (tx, events) = mpsc::channel();
         for name in [
@@ -227,8 +227,8 @@ impl Session {
         let mut expected = original.clone();
         let mut inpainter = fd_heal::Inpainter::load(
             &detect::test_env(),
-            &fixture("tiny-inpaint.onnx"),
-            fd_infer::Ep::Cpu,
+            &std::fs::read(fixture("tiny-inpaint.onnx")).unwrap(),
+            fd_heal::OutputRange::ZeroToOne,
         )
         .unwrap();
         fd_heal::heal(&mut expected, &mask, Some(&mut inpainter)).unwrap();

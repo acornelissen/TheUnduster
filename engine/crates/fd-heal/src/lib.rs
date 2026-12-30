@@ -12,7 +12,7 @@ mod windows;
 pub use components::{components, components_up_to, Bbox, Defect};
 pub use dilate::dilate;
 pub use heal::{heal, heal_with_progress, HealReport};
-pub use inpaint::Inpainter;
+pub use inpaint::{Inpainter, OutputRange};
 
 #[derive(Debug, thiserror::Error)]
 pub enum HealError {
