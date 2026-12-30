@@ -1,6 +1,7 @@
 //! Image I/O: native-depth pixel buffers, decode/encode, metadata passthrough.
 
 mod buf;
+mod ifd;
 mod limits;
 mod metadata;
 mod png_jpeg;
@@ -8,6 +9,7 @@ mod tiff_io;
 mod tiff_layout;
 
 pub use buf::{ImageBuf, PixelData};
+pub use metadata::{Density, DensityUnit, Metadata, Rational};
 pub use tiff_layout::ExtraSample;
 
 use std::path::Path;
@@ -57,11 +59,65 @@ pub fn probe_extra_sample(path: &Path) -> Result<Option<ExtraSample>, IoError> {
     })
 }
 
+/// Writes `img` with its ICC profile and EXIF block, and nothing else.
 pub fn encode(path: &Path, img: &ImageBuf) -> Result<(), IoError> {
+    encode_with(path, img, &Metadata::from_image(img))
+}
+
+/// Writes `img` with its ICC profile and the metadata in `meta`, normally
+/// read from the scan it came from by `read_metadata`. Metadata that cannot
+/// be written is an error, never silently left out.
+pub fn encode_with(path: &Path, img: &ImageBuf, meta: &Metadata) -> Result<(), IoError> {
     match ext_of(path).as_str() {
-        "png" | "jpg" | "jpeg" => png_jpeg::encode(path, img),
-        "tif" | "tiff" => tiff_io::encode(path, img),
+        "png" | "jpg" | "jpeg" => png_jpeg::encode(path, img, meta),
+        "tif" | "tiff" => tiff_io::encode(path, img, meta),
         other => Err(IoError::Unsupported(other.to_string())),
+    }
+}
+
+/// The metadata an export carries from the file at `path`: orientation,
+/// resolution, common text tags, EXIF (JPEG and PNG), XMP and IPTC. Bad
+/// values are left out; only a file that cannot be opened is an error.
+pub fn read_metadata(path: &Path) -> Result<Metadata, IoError> {
+    no_panic(path, || match ext_of(path).as_str() {
+        "png" | "jpg" | "jpeg" => png_jpeg::read_metadata(path).map_err(|e| decode_err(path, e)),
+        "tif" | "tiff" => tiff_io::read_metadata(path),
+        other => Err(IoError::Unsupported(other.to_string())),
+    })
+}
+
+/// The orientation (1 to 8, as in EXIF) a viewer should apply to the pixels
+/// of the file at `path`, if it states one. `decode` never rotates.
+pub fn probe_orientation(path: &Path) -> Result<Option<u8>, IoError> {
+    Ok(read_metadata(path)?.orientation)
+}
+
+/// Whether writing and reading back a file of this name gives the same
+/// pixels. False for JPEG.
+pub fn is_lossless(path: &Path) -> bool {
+    matches!(ext_of(path).as_str(), "png" | "tif" | "tiff")
+}
+
+/// What to write when the scan is a JPEG. Re-compressing a JPEG changes
+/// every pixel, so lossless files are on offer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ExportFormat {
+    /// The same kind of file as the scan.
+    #[default]
+    KeepSource,
+    Tiff,
+    Png,
+}
+
+impl ExportFormat {
+    /// `dest` as it should be named for this choice. Only a JPEG name
+    /// changes, and only its extension.
+    pub fn destination(self, dest: &Path) -> std::path::PathBuf {
+        match (self, ext_of(dest).as_str()) {
+            (ExportFormat::Tiff, "jpg" | "jpeg") => dest.with_extension("tif"),
+            (ExportFormat::Png, "jpg" | "jpeg") => dest.with_extension("png"),
+            _ => dest.to_path_buf(),
+        }
     }
 }
 

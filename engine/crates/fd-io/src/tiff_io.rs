@@ -1,12 +1,14 @@
 use std::fs::File;
-use std::io::{BufReader, Read, Seek};
+use std::io::{BufReader, Read, Seek, Write};
 use std::path::Path;
 
 use tiff::decoder::{Decoder, DecodingResult};
-use tiff::encoder::{colortype, TiffEncoder};
+use tiff::encoder::{colortype, DirectoryEncoder, Rational, TiffEncoder, TiffKind};
+use tiff::tags::Tag;
 use tiff::{ColorType, TiffFormatError, TiffResult};
 
 use crate::limits::MAX_DECODED_BYTES;
+use crate::metadata::{DensityUnit, Metadata, ORIENTATION};
 use crate::tiff_layout::{ExtraSample, Layout};
 use crate::{decode_err, encode_err, ImageBuf, IoError, PixelData};
 
@@ -113,37 +115,76 @@ pub fn decode(path: &Path) -> Result<ImageBuf, IoError> {
         .map_err(|e| decode_err(path, e))
 }
 
-fn write_with_icc<C: colortype::ColorType>(
+/// Writes the allowlisted tags into the directory of the image being
+/// encoded. Everything here has been checked on the way in, so a failure is
+/// the encoder refusing and is the export's error.
+fn write_meta_tags<W: Write + Seek, K: TiffKind>(
+    dir: &mut DirectoryEncoder<'_, W, K>,
+    meta: &Metadata,
+) -> TiffResult<()> {
+    if let Some(o) = meta.orientation {
+        dir.write_tag(Tag::Unknown(ORIENTATION), u16::from(o))?;
+    }
+    if let Some(d) = &meta.density {
+        let unit = match d.unit {
+            DensityUnit::None => 1u16,
+            DensityUnit::Inch => 2,
+            DensityUnit::Cm => 3,
+        };
+        dir.write_tag(Tag::XResolution, Rational { n: d.x.n, d: d.x.d })?;
+        dir.write_tag(Tag::YResolution, Rational { n: d.y.n, d: d.y.d })?;
+        dir.write_tag(Tag::ResolutionUnit, unit)?;
+    }
+    for (tag, text) in &meta.text {
+        dir.write_tag(Tag::Unknown(*tag), text.as_str())?;
+    }
+    if let Some(xmp) = &meta.xmp {
+        dir.write_tag(Tag::Unknown(700), xmp.as_slice())?;
+    }
+    if let Some(iptc) = &meta.iptc {
+        dir.write_tag(Tag::Unknown(33723), iptc.as_slice())?;
+    }
+    Ok(())
+}
+
+fn write_image<C: colortype::ColorType>(
     t: &mut TiffEncoder<File>,
     path: &Path,
-    w: u32,
-    h: u32,
+    img: &ImageBuf,
     data: &[C::Inner],
-    icc: Option<&[u8]>,
+    meta: &Metadata,
 ) -> Result<(), IoError>
 where
     [C::Inner]: tiff::encoder::TiffValue,
 {
-    let mut image = t.new_image::<C>(w, h).map_err(|e| encode_err(path, e))?;
-    if let Some(icc) = icc {
+    let mut image = t
+        .new_image::<C>(img.width, img.height)
+        .map_err(|e| encode_err(path, e))?;
+    if let Some(icc) = &img.icc {
         image
             .encoder()
-            .write_tag(tiff::tags::Tag::Unknown(34675), icc)
+            .write_tag(Tag::Unknown(34675), icc.as_slice())
             .map_err(|e| encode_err(path, e))?;
     }
+    write_meta_tags(image.encoder(), meta).map_err(|e| encode_err(path, e))?;
     image.write_data(data).map_err(|e| encode_err(path, e))
 }
 
-pub fn encode(path: &Path, img: &ImageBuf) -> Result<(), IoError> {
+pub fn encode(path: &Path, img: &ImageBuf, meta: &Metadata) -> Result<(), IoError> {
     let file = File::create(path).map_err(|e| encode_err(path, e))?;
     let mut t = TiffEncoder::new(file).map_err(|e| encode_err(path, e))?;
-    let (w, h) = (img.width, img.height);
-    let icc = img.icc.as_deref();
     match (img.channels, &img.data) {
-        (1, PixelData::U8(v)) => write_with_icc::<colortype::Gray8>(&mut t, path, w, h, v, icc),
-        (1, PixelData::U16(v)) => write_with_icc::<colortype::Gray16>(&mut t, path, w, h, v, icc),
-        (3, PixelData::U8(v)) => write_with_icc::<colortype::RGB8>(&mut t, path, w, h, v, icc),
-        (3, PixelData::U16(v)) => write_with_icc::<colortype::RGB16>(&mut t, path, w, h, v, icc),
+        (1, PixelData::U8(v)) => write_image::<colortype::Gray8>(&mut t, path, img, v, meta),
+        (1, PixelData::U16(v)) => write_image::<colortype::Gray16>(&mut t, path, img, v, meta),
+        (3, PixelData::U8(v)) => write_image::<colortype::RGB8>(&mut t, path, img, v, meta),
+        (3, PixelData::U16(v)) => write_image::<colortype::RGB16>(&mut t, path, img, v, meta),
         _ => Err(IoError::Unsupported(format!("{} channels", img.channels))),
     }
+}
+
+/// The allowlisted tags of a TIFF file's first directory.
+pub fn read_metadata(path: &Path) -> Result<Metadata, IoError> {
+    let file = File::open(path).map_err(|e| decode_err(path, e))?;
+    let len = file.metadata().map_err(|e| decode_err(path, e))?.len();
+    Ok(Metadata::from_tiff(&mut BufReader::new(file), len))
 }
