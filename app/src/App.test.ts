@@ -3,7 +3,7 @@ import { fireEvent, render, screen } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App.svelte";
 import { openRoll, settled } from "./test/app";
-import { GENERATION, startBackend, type FakeBackend } from "./test/backend";
+import { GENERATION, image, startBackend, type FakeBackend } from "./test/backend";
 
 vi.mock("./lib/renderer");
 
@@ -153,6 +153,30 @@ describe("frames and folders that do not open", () => {
     await fireEvent.keyDown(document.body, { key: "." });
     await fireEvent.keyDown(document.body, { key: "a" });
     expect(backend.callsTo("approve_frame")).toEqual([]);
+  });
+
+  it("shows the frame stepped to last, whichever opens first", async () => {
+    await openRoll();
+    const open: Record<number, () => void> = {};
+    backend.on("activate_frame", ({ index }) =>
+      new Promise((resolve) => {
+        open[index as number] = () => resolve(image(100 + (index as number)));
+      }),
+    );
+    await fireEvent.keyDown(document.body, { key: "." });
+    await fireEvent.keyDown(document.body, { key: "." });
+    open[2]();
+    await settled();
+    expect(approve().disabled).toBe(false);
+    open[1]();
+    await settled();
+    expect(approve().disabled).toBe(false);
+    await fireEvent.keyDown(document.body, { key: "h" });
+    await fireEvent.keyDown(document.body, { key: "a" });
+    await settled();
+    expect(backend.callsTo("components").at(-1)!.id).toBe(102);
+    expect(backend.callsTo("enqueue_job").at(-1)).toMatchObject({ kind: "heal", index: 2 });
+    expect(backend.callsTo("approve_frame").at(-1)).toMatchObject({ index: 2 });
   });
 
   it("lets go of a single scan when a roll replaces it", async () => {

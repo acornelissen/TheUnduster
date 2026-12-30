@@ -62,12 +62,10 @@ export function modelReport(states: Record<string, object> = {}) {
   };
 }
 
-/** Answers like a freshly opened roll of three frames with a real healing
- * model and no detections yet. */
-function defaults(): Record<string, Handler> {
-  let images = 100;
-  const image = () => ({
-    id: images++,
+/** What the backend says about an image it opened. */
+export function image(id: number) {
+  return {
+    id,
     width: 4000,
     height: 3000,
     levels: [
@@ -77,7 +75,14 @@ function defaults(): Record<string, Handler> {
     revs: { healed: 0, probs: 0 },
     orientation: 1,
     profile_ignored: false,
-  });
+  };
+}
+
+/** Answers like a freshly opened roll of three frames with a real healing
+ * model and no detections yet. */
+function defaults(): Record<string, Handler> {
+  let images = 100;
+  const next = () => image(images++);
   return {
     model_status: () => modelReport(),
     open_roll: ({ dir }) => ({
@@ -87,8 +92,8 @@ function defaults(): Record<string, Handler> {
       generation: GENERATION,
       notice: null,
     }),
-    open_image: image,
-    activate_frame: image,
+    open_image: next,
+    activate_frame: next,
     components: () => Promise.reject("no detection"),
     heal_cached: () => false,
     healed_cached_all: () => [],
