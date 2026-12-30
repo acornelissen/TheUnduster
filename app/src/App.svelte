@@ -1079,11 +1079,11 @@
     try {
       const summary = await enqueueExport(
         dir,
-        (destDir) => {
+        (destDir, replace) => {
           // The dialogs leave time for a roll swap (a dropped folder, the
           // menu); the answers given were about the roll that is gone.
           if (generation !== rollGeneration) return Promise.reject("roll changed; nothing exported");
-          return invoke<ExportOutcome>("enqueue_exports", { destDir, force });
+          return invoke<ExportOutcome>("enqueue_exports", { destDir, force, replace });
         },
         ({ title, message, okLabel }) => confirm(message, { title, okLabel, kind: "warning" }),
       );

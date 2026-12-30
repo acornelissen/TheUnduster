@@ -23,7 +23,7 @@ pub const PROBS_MAGIC: &[u8; 8] = b"UNDPROB1";
 /// least one of these, so a stale cache entry can never be resurrected by
 /// simply re-reading the same path -- collision requires the same size AND
 /// the same nanosecond mtime, which is good enough against rescans/edits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SourceStamp {
     pub size: u64,
     pub mtime_nanos: u64,

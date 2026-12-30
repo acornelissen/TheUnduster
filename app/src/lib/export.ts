@@ -6,7 +6,8 @@
 /** Mirrors `ExportEnqueueOutcome` in lib.rs. */
 export type ExportOutcome =
   | { outcome: "queued"; queued: number; skipped: number }
-  | { outcome: "holds_scans"; subfolder: string };
+  | { outcome: "holds_scans"; subfolder: string }
+  | { outcome: "conflicts"; files: string[] };
 
 export interface Question {
   title: string;
@@ -14,22 +15,45 @@ export interface Question {
   okLabel: string;
 }
 
+/** How many names a question lists before it says "and N more". */
+const LISTED_FILES = 8;
+
+function conflictQuestion(files: string[]): Question {
+  const listed = files.slice(0, LISTED_FILES).join("\n");
+  const more = files.length > LISTED_FILES ? `\nand ${files.length - LISTED_FILES} more` : "";
+  const one = files.length === 1;
+  return {
+    title: one ? "Replace an existing file?" : `Replace ${files.length} existing files?`,
+    message: `${one ? "This file is" : "These files are"} already in the folder and did not come from this roll's last export, or changed since:\n\n${listed}${more}\n\nReplacing cannot be undone.`,
+    okLabel: "Replace",
+  };
+}
+
 /** Resolves to what was queued, or null when the operator declined. */
 export async function enqueueExport(
   destDir: string,
-  enqueue: (destDir: string) => Promise<ExportOutcome>,
+  enqueue: (destDir: string, replace: string[]) => Promise<ExportOutcome>,
   ask: (question: Question) => Promise<boolean>,
 ): Promise<{ queued: number; skipped: number } | null> {
+  // Exactly the names the operator was shown. A file that turns up after the
+  // question is not in the list, so the backend asks again.
+  let replace: string[] = [];
   for (;;) {
-    const result = await enqueue(destDir);
+    const result = await enqueue(destDir, replace);
     if (result.outcome === "queued") return result;
-    const agreed = await ask({
-      title: "This folder holds your original scans",
-      message: `TheUnduster never replaces an original. Export to this folder instead?\n\n${result.subfolder}`,
-      okLabel: "Export there",
-    });
-    if (!agreed) return null;
-    destDir = result.subfolder;
+    if (result.outcome === "holds_scans") {
+      const agreed = await ask({
+        title: "This folder holds your original scans",
+        message: `TheUnduster never replaces an original. Export to this folder instead?\n\n${result.subfolder}`,
+        okLabel: "Export there",
+      });
+      if (!agreed) return null;
+      destDir = result.subfolder;
+      replace = [];
+    } else {
+      if (!(await ask(conflictQuestion(result.files)))) return null;
+      replace = [...replace, ...result.files];
+    }
   }
 }
 

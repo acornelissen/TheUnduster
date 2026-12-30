@@ -79,9 +79,9 @@ For a single scan, click "Export" once it's healed. You'll be asked where to sav
 
 For a roll, click "Export approved" to export every frame you've approved so far, to a folder you choose. If a frame you approved hasn't been healed yet, TheUnduster heals it automatically as part of the export.
 
-Exported files keep the names of your scans, so they can't go in the same folder. If you choose the roll's own folder, TheUnduster offers to create an "Unduster export" folder inside it instead.
+Exported files keep the names of your scans, so they can't go in the same folder. If you choose the roll's own folder, TheUnduster offers to create an "Unduster export" folder inside it instead. If the folder already has files with the same names that this roll didn't export, or that you've edited since, you're asked once before any of them is replaced.
 
-If you approve more frames later, click "Export approved" again — it re-exports everything currently approved, including frames you exported before, so anything that changed is brought up to date.
+If you approve more frames later, click "Export approved" again — it exports the frames that are new or changed since their last export and skips the rest. Hold Shift while clicking to export everything again.
 
 ## Keyboard shortcuts
 

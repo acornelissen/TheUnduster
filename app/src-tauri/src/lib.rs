@@ -1191,7 +1191,9 @@ async fn export_frame(
     };
     let report = tauri::async_runtime::spawn_blocking(move || {
         let dest = std::path::Path::new(&dest);
-        export::export_healed(&original, &healed, &mask, dest, &[source])
+        // The save dialog already asked about an existing file.
+        let replace = export::Replace::Confirmed;
+        export::export_healed(&original, &healed, &mask, dest, &[source], replace)
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -2096,12 +2098,17 @@ async fn run_job(app: &tauri::AppHandle, generation: u64, job: jobs::Job) -> Res
             Ok(())
         }
         jobs::JobKind::Export => {
-            let dest_dir = app
+            let export_dest = app
                 .state::<roll::RollState>()
                 .export_dest()?
                 .ok_or("no export destination set")?;
-            let dest = dest_dir.join(&file_name);
+            let dest = export_dest.dir.join(&file_name);
             let sources = app.state::<roll::RollState>().source_paths(generation)?;
+            let replace = if export_dest.replace.contains(&file_name) {
+                export::Replace::Confirmed
+            } else {
+                export::Replace::OwnExport(app.state::<roll::RollState>().export_stamp(index)?)
+            };
             // Captured BEFORE the export runs: if a model swap lands
             // mid-job, the recorded provenance no longer matches the new
             // model, so the next "Export approved" re-exports -- the safe
@@ -2123,7 +2130,7 @@ async fn run_job(app: &tauri::AppHandle, generation: u64, job: jobs::Job) -> Res
                 None => None,
             };
 
-            if let Some((original, healed, mask)) = registry_export {
+            let report = if let Some((original, healed, mask)) = registry_export {
                 // Last check-in before the file write: a write in flight is
                 // never interrupted (no partial files), so cancellation for
                 // the already-healed fast path means not starting it.
@@ -2132,12 +2139,18 @@ async fn run_job(app: &tauri::AppHandle, generation: u64, job: jobs::Job) -> Res
                 }
                 let dest_for_write = dest.clone();
                 tauri::async_runtime::spawn_blocking(move || {
-                    export::export_healed(&original, &healed, &mask, &dest_for_write, &sources)
-                        .map(|_| ())
+                    export::export_healed(
+                        &original,
+                        &healed,
+                        &mask,
+                        &dest_for_write,
+                        &sources,
+                        replace,
+                    )
                 })
                 .await
                 .map_err(|e| e.to_string())
-                .and_then(|r| r)?;
+                .and_then(|r| r)?
             } else {
                 // No registry entry: heal cache, then the transient detect/heal
                 // pipeline. Identical to run_heal's discipline: detector hash
@@ -2200,9 +2213,8 @@ async fn run_job(app: &tauri::AppHandle, generation: u64, job: jobs::Job) -> Res
                                 }
                                 stage("writing");
                                 return export::export_healed(
-                                    &image, &healed, &mask, &dest, &sources,
-                                )
-                                .map(|_| ());
+                                    &image, &healed, &mask, &dest, &sources, replace,
+                                );
                             }
                         }
 
@@ -2267,13 +2279,13 @@ async fn run_job(app: &tauri::AppHandle, generation: u64, job: jobs::Job) -> Res
                             return Err("export cancelled".to_string());
                         }
                         stage("writing");
-                        export::export_healed(&image, &copy, &mask, &dest, &sources).map(|_| ())
+                        export::export_healed(&image, &copy, &mask, &dest, &sources, replace)
                     })?
                 })
                 .await
                 .map_err(|e| e.to_string())
-                .and_then(|r| r)?;
-            }
+                .and_then(|r| r)?
+            };
 
             // set_exported re-checks the generation under its own lock; the
             // worker's top-of-loop check plus this makes a roll-swap-mid-export
@@ -2293,10 +2305,12 @@ async fn run_job(app: &tauri::AppHandle, generation: u64, job: jobs::Job) -> Res
             // persisted state, and a badge for an exported-but-not-recorded
             // frame would vanish on relaunch. The exported file itself is
             // fine either way.
-            if let Err(_e) =
-                app.state::<roll::RollState>()
-                    .set_exported(generation, index, provenance_hex)
-            {
+            if let Err(_e) = app.state::<roll::RollState>().set_exported(
+                generation,
+                index,
+                provenance_hex,
+                report.stamp,
+            ) {
                 #[cfg(debug_assertions)]
                 eprintln!("[export] exported flag not recorded for frame {index}: {_e}");
             } else {
@@ -2462,8 +2476,8 @@ fn export_provenance_hex(
 
 /// The export skip decision, pure so every axis is directly testable:
 /// skip only when the frame was exported before, BOTH provenances are known
-/// and equal, the exported file is still at the destination, and the
-/// operator did not force a full re-export. Anything unprovable exports
+/// and equal, the file at the destination is the one that export wrote, and
+/// the operator did not force a full re-export. Anything unprovable exports
 /// again -- a wasted re-export costs minutes, a wrongly skipped frame
 /// silently ships stale pixels.
 fn should_skip_export(
@@ -2471,9 +2485,9 @@ fn should_skip_export(
     exported: bool,
     stored: Option<&str>,
     current: Option<&str>,
-    dest_exists: bool,
+    dest_is_own_export: bool,
 ) -> bool {
-    if force || !exported || !dest_exists {
+    if force || !exported || !dest_is_own_export {
         return false;
     }
     matches!((stored, current), (Some(s), Some(c)) if s == c)
@@ -2490,6 +2504,10 @@ enum ExportEnqueueOutcome {
     /// Nothing queued: exporting here would replace original scans. The
     /// frontend offers `subfolder` instead.
     HoldsScans { subfolder: String },
+    /// Nothing queued: these files are in the way and the roll did not
+    /// write them. The frontend asks once, then retries with their names in
+    /// `replace`.
+    Conflicts { files: Vec<String> },
 }
 
 /// Cancels one job: removed outright if it is still queued (job-cancelled
@@ -2558,6 +2576,7 @@ fn enqueue_exports(
     queue: State<'_, jobs::JobQueue>,
     dest_dir: String,
     force: bool,
+    replace: std::collections::HashSet<String>,
 ) -> Result<ExportEnqueueOutcome, String> {
     // Validation before anything lands in the queue: errors when no roll is
     // open. Candidates and generation come from one lock acquisition rather
@@ -2582,27 +2601,33 @@ fn enqueue_exports(
                 .into_owned(),
         });
     }
-    roll.set_export_dest(dest_root.clone())?;
-    let mut queued = 0usize;
-    let mut skipped = 0usize;
-    for candidate in candidates {
+    let (up_to_date, to_export): (Vec<_>, Vec<_>) = candidates.into_iter().partition(|candidate| {
         let current = export_provenance_hex(
             &app,
             &roll_dir.join(&candidate.file_name),
             candidate.threshold,
             &candidate.strokes,
         );
-        if should_skip_export(
+        should_skip_export(
             force,
             candidate.exported,
             candidate.export_provenance.as_deref(),
             current.as_deref(),
-            dest_root.join(&candidate.file_name).is_file(),
-        ) {
-            skipped += 1;
-            continue;
-        }
-        queued += 1;
+            export::is_own_export(
+                &dest_root.join(&candidate.file_name),
+                candidate.export_stamp,
+            ),
+        )
+    });
+    let files = export::unconfirmed_replacements(&dest_root, &to_export, &replace);
+    if !files.is_empty() {
+        return Ok(ExportEnqueueOutcome::Conflicts { files });
+    }
+    roll.set_export_dest(roll::ExportDest {
+        dir: dest_root,
+        replace,
+    })?;
+    for candidate in &to_export {
         let newly_queued = queue.enqueue(
             jobs::Job {
                 kind: jobs::JobKind::Export,
@@ -2623,7 +2648,10 @@ fn enqueue_exports(
         }
     }
     spawn_worker_if_idle(&app, generation);
-    Ok(ExportEnqueueOutcome::Queued { queued, skipped })
+    Ok(ExportEnqueueOutcome::Queued {
+        queued: to_export.len(),
+        skipped: up_to_date.len(),
+    })
 }
 
 /// Claims the worker flag and spawns the drain loop if no worker is

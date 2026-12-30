@@ -7,6 +7,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use fd_io::{ImageBuf, PixelData};
 
+use crate::cache::{source_stamp, SourceStamp};
+use crate::roll::ExportCandidate;
+
 /// The folder offered inside the roll when the operator picks the roll
 /// folder itself, so refusing to write over the scans is not a dead end.
 pub const EXPORT_SUBFOLDER: &str = "Unduster export";
@@ -14,6 +17,48 @@ pub const EXPORT_SUBFOLDER: &str = "Unduster export";
 #[derive(Debug)]
 pub struct ExportReport {
     pub changed_pixels: usize,
+    /// Identifies the written file later as our own; see
+    /// `Frame::export_stamp`.
+    pub stamp: Option<SourceStamp>,
+}
+
+/// What an export may do with a file already at its destination. Original
+/// scans are never replaced, whatever this says.
+#[derive(Clone, Copy)]
+pub enum Replace {
+    /// The operator agreed, in the save dialog or when asked about a batch.
+    Confirmed,
+    /// Only the file this frame's last export left there.
+    OwnExport(Option<SourceStamp>),
+}
+
+/// True when the file at `dest` is the one `last_export` describes.
+pub fn is_own_export(dest: &Path, last_export: Option<SourceStamp>) -> bool {
+    last_export.is_some() && source_stamp(dest).ok() == last_export
+}
+
+/// False when `dest` holds a file that `replace` does not cover.
+fn may_write(dest: &Path, replace: Replace) -> bool {
+    match replace {
+        Replace::Confirmed => true,
+        // symlink_metadata, so a dangling symlink counts as something there.
+        Replace::OwnExport(last) => dest.symlink_metadata().is_err() || is_own_export(dest, last),
+    }
+}
+
+/// Names of files in `dir` that exporting `frames` would replace without the
+/// roll having written them, minus those the operator already `confirmed`.
+pub fn unconfirmed_replacements(
+    dir: &Path,
+    frames: &[ExportCandidate],
+    confirmed: &HashSet<String>,
+) -> Vec<String> {
+    frames
+        .iter()
+        .filter(|f| !confirmed.contains(&f.file_name))
+        .filter(|f| !may_write(&dir.join(&f.file_name), Replace::OwnExport(f.export_stamp)))
+        .map(|f| f.file_name.clone())
+        .collect()
 }
 
 /// The original scans an export must never replace, known both by path and
@@ -116,14 +161,15 @@ fn sync_unsupported(e: &std::io::Error) -> bool {
 
 /// Verifies the healed copy differs from the original ONLY inside the mask,
 /// then writes it atomically to `dest` (temp sibling + rename). Any
-/// outside-mask difference aborts before anything is written, and so does a
-/// `dest` that is one of `sources`.
+/// outside-mask difference aborts before `dest` is touched, and so does a
+/// `dest` that is one of `sources` or holds a file `replace` does not cover.
 pub fn export_healed(
     original: &ImageBuf,
     healed: &ImageBuf,
     mask: &[bool],
     dest: &Path,
     sources: &[PathBuf],
+    replace: Replace,
 ) -> Result<ExportReport, String> {
     if original.width != healed.width
         || original.height != healed.height
@@ -181,13 +227,27 @@ pub fn export_healed(
         .and_then(|()| sync_file(&file).map_err(|e| format!("{}: {e}", tmp.display())))
         // Checked here as well as at enqueue: minutes of healing can sit
         // between the two, and the rename below is the only step that can
-        // destroy a scan.
+        // destroy a file.
         .and_then(|()| SourceScans::identify(sources).ensure_not_source(dest))
-        .and_then(|()| std::fs::rename(&tmp, dest).map_err(|e| format!("{}: {e}", dest.display())));
+        .and_then(|()| {
+            if may_write(dest, replace) {
+                return Ok(());
+            }
+            Err(format!(
+                "{} already exists and this roll did not write it; export again to decide whether to replace it",
+                dest.display()
+            ))
+        })
+        .and_then(|()| {
+            let stamp = source_stamp(&tmp).ok();
+            std::fs::rename(&tmp, dest)
+                .map(|()| stamp)
+                .map_err(|e| format!("{}: {e}", dest.display()))
+        });
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
-    written?;
+    let stamp = written?;
     // Makes the rename itself survive a power cut. Best effort: the export
     // is complete and in place, and not every volume can sync a folder.
     if let Ok(folder) = std::fs::File::open(folder) {
@@ -195,6 +255,7 @@ pub fn export_healed(
     }
     Ok(ExportReport {
         changed_pixels: changed,
+        stamp,
     })
 }
 
@@ -268,7 +329,8 @@ mod tests {
             v[17] = 200;
         }
         let dest = dir.path().join("out.png");
-        let report = export_healed(&original, &healed, &mask, &dest, &[]).unwrap();
+        let report =
+            export_healed(&original, &healed, &mask, &dest, &[], Replace::Confirmed).unwrap();
         assert_eq!(report.changed_pixels, 1);
         assert!(dest.exists());
         assert_eq!(temp_files(dir.path()), 0);
@@ -286,7 +348,8 @@ mod tests {
         }
         let mask = vec![false; 256];
         let dest = dir.path().join("out.png");
-        let err = export_healed(&original, &healed, &mask, &dest, &[]).unwrap_err();
+        let err =
+            export_healed(&original, &healed, &mask, &dest, &[], Replace::Confirmed).unwrap_err();
         assert!(err.contains("untouched-pixel"));
         assert!(err.contains("(5, 0)"));
         assert!(!dest.exists()); // nothing written
@@ -312,7 +375,8 @@ mod tests {
         }
         fd_heal::heal(&mut noisy, &mask, None).unwrap();
         let dest = dir.path().join("healed.tif");
-        let report = export_healed(&original, &noisy, &mask, &dest, &[]).unwrap();
+        let report =
+            export_healed(&original, &noisy, &mask, &dest, &[], Replace::Confirmed).unwrap();
         assert!(report.changed_pixels > 0);
         assert!(dest.exists());
     }
@@ -327,7 +391,8 @@ mod tests {
             v.pop(); // truncate the healed buffer
         }
         let dest = dir.path().join("out.png");
-        let err = export_healed(&original, &healed, &mask, &dest, &[]).unwrap_err();
+        let err =
+            export_healed(&original, &healed, &mask, &dest, &[], Replace::Confirmed).unwrap_err();
         assert!(
             err.contains("length"),
             "Expected 'length' in error message, got: {}",
@@ -350,7 +415,8 @@ mod tests {
         if let PixelData::U8(v) = &mut healed.data {
             v[42] = 200;
         }
-        let err = export_healed(&original, &healed, &mask, &dest, &[]).unwrap_err();
+        let err =
+            export_healed(&original, &healed, &mask, &dest, &[], Replace::Confirmed).unwrap_err();
         assert!(
             err.contains("out.png"),
             "Expected destination in error message"
@@ -384,8 +450,15 @@ mod tests {
         let before = std::fs::read(source).unwrap();
         let entries = || std::fs::read_dir(dest.parent().unwrap()).unwrap().count();
         let entries_before = entries();
-        let err = export_healed(&original, &healed, &mask, dest, &[source.to_path_buf()])
-            .expect_err("writing over a scan must be refused");
+        let err = export_healed(
+            &original,
+            &healed,
+            &mask,
+            dest,
+            &[source.to_path_buf()],
+            Replace::Confirmed,
+        )
+        .expect_err("writing over a scan must be refused");
         assert!(err.contains("original scan"), "{err}");
         assert_eq!(std::fs::read(source).unwrap(), before);
         assert_eq!(entries(), entries_before);
@@ -446,9 +519,68 @@ mod tests {
             &mask,
             &dest,
             std::slice::from_ref(&source),
+            Replace::Confirmed,
         )
         .unwrap();
         assert!(dest.exists());
         assert_eq!(std::fs::read(&source).unwrap(), before);
+    }
+
+    fn candidate(file_name: &str, export_stamp: Option<SourceStamp>) -> ExportCandidate {
+        ExportCandidate {
+            index: 0,
+            file_name: file_name.to_string(),
+            threshold: 0.5,
+            strokes: Vec::new(),
+            exported: export_stamp.is_some(),
+            export_provenance: None,
+            export_stamp,
+        }
+    }
+
+    #[test]
+    fn a_file_the_roll_did_not_write_is_not_replaced_unasked() {
+        let dir = tempfile::tempdir().unwrap();
+        let (original, healed, mask) = scan_and_heal(&dir.path().join("a.png"));
+        let dest = dir.path().join("out.png");
+        std::fs::write(&dest, b"someone else's file").unwrap();
+        let export = |replace| export_healed(&original, &healed, &mask, &dest, &[], replace);
+
+        assert!(export(Replace::OwnExport(None))
+            .unwrap_err()
+            .contains("already exists"));
+        assert_eq!(std::fs::read(&dest).unwrap(), b"someone else's file");
+        assert_eq!(temp_files(dir.path()), 0);
+
+        // Agreed to: written, and from then on known as our own.
+        let first = export(Replace::Confirmed).unwrap();
+        assert!(first.stamp.is_some());
+        export(Replace::OwnExport(first.stamp)).unwrap();
+    }
+
+    #[test]
+    fn a_batch_reports_only_files_it_neither_wrote_nor_was_allowed_to_replace() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["ours.png", "foreign.png", "retouched.png"] {
+            std::fs::write(dir.path().join(name), name).unwrap();
+        }
+        let ours = source_stamp(&dir.path().join("ours.png")).unwrap();
+        let retouched = SourceStamp {
+            size: 1, // what we wrote; the operator has edited it since
+            ..source_stamp(&dir.path().join("retouched.png")).unwrap()
+        };
+        let frames = [
+            candidate("ours.png", Some(ours)),
+            candidate("foreign.png", None),
+            candidate("retouched.png", Some(retouched)),
+            candidate("new.png", None),
+        ];
+        let ask = |confirmed: &[&str]| {
+            let confirmed = confirmed.iter().map(|n| n.to_string()).collect();
+            unconfirmed_replacements(dir.path(), &frames, &confirmed)
+        };
+        assert_eq!(ask(&[]), ["foreign.png", "retouched.png"]);
+        assert_eq!(ask(&["foreign.png"]), ["retouched.png"]);
+        assert!(ask(&["foreign.png", "retouched.png"]).is_empty());
     }
 }

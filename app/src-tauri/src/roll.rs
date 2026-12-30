@@ -1,11 +1,14 @@
 //! Roll state and sidecar persistence, plus the `RollState` wrapper that
 //! Tauri commands in `lib.rs` drive.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
+
+use crate::cache::SourceStamp;
 
 /// Roll-relative sidecar and thumbnail directory, e.g. `<roll_dir>/.unduster/`.
 const SIDECAR_SUBDIR: &str = ".unduster";
@@ -37,6 +40,13 @@ pub struct Frame {
     /// "cannot prove it is up to date", so the frame exports again.
     #[serde(default)]
     pub export_provenance: Option<String>,
+    /// Size and mtime of the file this frame's last export wrote. A file at
+    /// the destination with this stamp is our own and may be replaced
+    /// without asking; any other (a scan from another roll, an export the
+    /// operator has since retouched) may not. Stamp rather than path, so a
+    /// shared roll folder never carries the operator's directory names.
+    #[serde(default)]
+    pub export_stamp: Option<SourceStamp>,
     /// Registry id while the frame's pixels are activated. Runtime-only:
     /// a fresh process has no registry entries, so persisting this would
     /// point at nothing after restart.
@@ -60,6 +70,7 @@ impl Frame {
             strokes: Vec::new(),
             redo_strokes: Vec::new(),
             export_provenance: None,
+            export_stamp: None,
             image_id: None,
         }
     }
@@ -351,6 +362,15 @@ pub struct ExportCandidate {
     pub strokes: Vec<crate::masks::Stroke>,
     pub exported: bool,
     pub export_provenance: Option<String>,
+    pub export_stamp: Option<SourceStamp>,
+}
+
+/// Where the current export batch goes, and what it may replace there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExportDest {
+    pub dir: PathBuf,
+    /// File names the operator agreed to replace when asked about this batch.
+    pub replace: HashSet<String>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -431,10 +451,10 @@ pub struct RollState {
     /// Frame view recency (most recent last), driving byte-budget eviction:
     /// least-recently-viewed frames release their pixels first.
     lru: Mutex<Vec<usize>>,
-    /// Destination directory for queued export jobs. Set by `enqueue_exports`
+    /// Destination for queued export jobs. Set by `enqueue_exports`
     /// each time the operator picks a directory; export jobs read it at run
     /// time, so re-queuing with a new directory redirects still-queued jobs.
-    pub export_dest: Mutex<Option<PathBuf>>,
+    pub export_dest: Mutex<Option<ExportDest>>,
     /// Order stamp for sidecar snapshots, bumped under the roll lock by
     /// `snapshot_sidecar`. Together with `sidecar_written` it lets the file
     /// write happen OUTSIDE the roll lock (the write used to block tile and
@@ -878,6 +898,7 @@ impl RollState {
                 strokes: f.strokes.clone(),
                 exported: f.exported,
                 export_provenance: f.export_provenance.clone(),
+                export_stamp: f.export_stamp,
             })
             .collect();
         Ok((
@@ -885,6 +906,17 @@ impl RollState {
             candidates,
             self.generation.load(Ordering::SeqCst),
         ))
+    }
+
+    /// The stamp of the file frame `index` last exported, if any.
+    pub fn export_stamp(&self, index: usize) -> Result<Option<SourceStamp>, String> {
+        let guard = self.roll.lock().map_err(|e| e.to_string())?;
+        let roll = guard.as_ref().ok_or("no roll open")?;
+        Ok(roll
+            .frames
+            .get(index)
+            .ok_or_else(|| format!("no frame {index}"))?
+            .export_stamp)
     }
 
     /// Every scan in the roll, approved or not: the files an export must
@@ -976,11 +1008,13 @@ impl RollState {
     /// guards the write, so a frame exported against roll A never marks
     /// roll B's sidecar done. A `None` provenance overwrites any previous
     /// value: keeping a stale one would wrongly skip the frame next run.
+    /// `stamp` is the written file's, see `Frame::export_stamp`.
     pub fn set_exported(
         &self,
         generation: u64,
         index: usize,
         provenance: Option<String>,
+        stamp: Option<SourceStamp>,
     ) -> Result<(), String> {
         let mut guard = self.roll.lock().map_err(|e| e.to_string())?;
         if self.generation.load(Ordering::SeqCst) != generation {
@@ -993,6 +1027,7 @@ impl RollState {
             .ok_or_else(|| format!("no frame {index}"))?;
         frame.exported = true;
         frame.export_provenance = provenance;
+        frame.export_stamp = stamp;
         let pending = self.snapshot_sidecar(roll)?;
         drop(guard); // the disk write below must not hold the roll lock
         self.commit_sidecar(pending)
@@ -1006,7 +1041,9 @@ impl RollState {
     /// Clears every frame's operator decisions -- threshold, approval,
     /// strokes, exported flag and provenance -- while KEEPING scan results
     /// (defect counts/bboxes were computed at the default threshold, and
-    /// the on-disk caches self-invalidate by provenance anyway). Backs the
+    /// the on-disk caches self-invalidate by provenance anyway). The export
+    /// stamp stays too: which file we wrote is a fact, not a decision, and
+    /// without it the next export would ask about our own files. Backs the
     /// "Reset roll decisions" menu action (TheUnduster-vem); the caller
     /// reopens the roll afterwards so in-memory state reloads coherently.
     pub fn reset_decisions(&self) -> Result<(), String> {
@@ -1025,13 +1062,13 @@ impl RollState {
         self.commit_sidecar(pending)
     }
 
-    pub fn set_export_dest(&self, dest: PathBuf) -> Result<(), String> {
+    pub fn set_export_dest(&self, dest: ExportDest) -> Result<(), String> {
         let mut guard = self.export_dest.lock().map_err(|e| e.to_string())?;
         *guard = Some(dest);
         Ok(())
     }
 
-    pub fn export_dest(&self) -> Result<Option<PathBuf>, String> {
+    pub fn export_dest(&self) -> Result<Option<ExportDest>, String> {
         let guard = self.export_dest.lock().map_err(|e| e.to_string())?;
         Ok(guard.clone())
     }
@@ -1076,6 +1113,11 @@ impl RollState {
 #[cfg(test)]
 mod state_tests {
     use super::*;
+
+    const STAMP: SourceStamp = SourceStamp {
+        size: 7,
+        mtime_nanos: 1_700_000_000_123_456_789,
+    };
 
     fn touch(dir: &Path, name: &str) {
         std::fs::write(dir.join(name), b"marker").unwrap();
@@ -1365,7 +1407,7 @@ mod state_tests {
         // exported frames stay included -- the skip decision is the
         // caller's, made against the provenance
         state
-            .set_exported(state.generation(), 1, Some("abc123".to_string()))
+            .set_exported(state.generation(), 1, Some("abc123".to_string()), None)
             .unwrap();
         let (returned_dir, candidates, generation) = state.approved_export_snapshot().unwrap();
         assert_eq!(returned_dir, dir.path());
@@ -1485,7 +1527,7 @@ mod state_tests {
             .unwrap();
         state.set_approved(0, true).unwrap();
         state
-            .set_exported(generation, 0, Some("cafe01".to_string()))
+            .set_exported(generation, 0, Some("cafe01".to_string()), Some(STAMP))
             .unwrap();
         let stroke = crate::masks::Stroke {
             erase: false,
@@ -1511,6 +1553,9 @@ mod state_tests {
         let mut guard = state.roll.lock().unwrap();
         let roll = guard.as_mut().unwrap();
         assert_eq!(roll.frames[0].export_provenance, None);
+        // ...but we still know which file is ours, so re-exporting over it
+        // needs no question.
+        assert_eq!(roll.frames[0].export_stamp, Some(STAMP));
     }
 
     #[test]
@@ -1556,11 +1601,16 @@ mod state_tests {
         state.open(dir.path()).unwrap();
         let stale = state.generation();
         state
-            .set_exported(state.generation(), 0, Some("cafe01".to_string()))
+            .set_exported(
+                state.generation(),
+                0,
+                Some("cafe01".to_string()),
+                Some(STAMP),
+            )
             .unwrap();
         state.open(dir.path()).unwrap(); // bumps generation, reloads sidecar
         assert!(state
-            .set_exported(stale, 0, None)
+            .set_exported(stale, 0, None, None)
             .unwrap_err()
             .contains("roll changed"));
         // Flag AND provenance persisted across a reopen (the sidecar is the
@@ -1572,6 +1622,8 @@ mod state_tests {
         };
         assert!(candidates[0].exported);
         assert_eq!(candidates[0].export_provenance.as_deref(), Some("cafe01"));
+        assert_eq!(candidates[0].export_stamp, Some(STAMP));
+        assert_eq!(state.export_stamp(0).unwrap(), Some(STAMP));
     }
 
     #[test]
@@ -1585,9 +1637,16 @@ mod state_tests {
         state.open(dir.path()).unwrap();
         state.set_approved(0, true).unwrap();
         state
-            .set_exported(state.generation(), 0, Some("cafe01".to_string()))
+            .set_exported(
+                state.generation(),
+                0,
+                Some("cafe01".to_string()),
+                Some(STAMP),
+            )
             .unwrap();
-        state.set_exported(state.generation(), 0, None).unwrap();
+        state
+            .set_exported(state.generation(), 0, None, None)
+            .unwrap();
         let (_, candidates, _) = state.approved_export_snapshot().unwrap();
         assert_eq!(candidates[0].export_provenance, None);
     }
@@ -1752,13 +1811,12 @@ mod state_tests {
     fn export_dest_round_trips_and_defaults_to_none() {
         let state = RollState::default();
         assert_eq!(state.export_dest().unwrap(), None);
-        state
-            .set_export_dest(std::path::PathBuf::from("/tmp/out"))
-            .unwrap();
-        assert_eq!(
-            state.export_dest().unwrap(),
-            Some(std::path::PathBuf::from("/tmp/out"))
-        );
+        let dest = ExportDest {
+            dir: std::path::PathBuf::from("/tmp/out"),
+            replace: HashSet::from(["a.tif".to_string()]),
+        };
+        state.set_export_dest(dest.clone()).unwrap();
+        assert_eq!(state.export_dest().unwrap(), Some(dest));
     }
 
     #[test]
