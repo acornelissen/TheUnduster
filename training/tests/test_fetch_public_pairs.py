@@ -73,6 +73,14 @@ def test_pairs_from_listing():
     ]
 
 
+@pytest.mark.parametrize("stem", ["../../evil", "/tmp/evil", "a/b", ".hidden", "a\\b"])
+def test_listing_with_unsafe_name_is_refused(stem):
+    # names become file paths, so a hostile listing must not reach outside --out
+    files = [{"name": f"{stem}.jpg"}, {"name": f"{stem}_restored.jpg"}]
+    with pytest.raises(ValueError, match="unsafe file name"):
+        fpp.pairs_from_listing(files)
+
+
 def test_stock_and_type():
     assert fpp.stock_of("cinestill800t_half_3") == "cinestill800t"
     assert fpp.film_type("velvia50") == "slide"

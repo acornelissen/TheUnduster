@@ -32,6 +32,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import urllib.parse
 import urllib.request
@@ -48,6 +49,8 @@ from unduster_training.io import load_image
 ARTICLE_URL = "https://api.figshare.com/v2/articles/21803304/versions/2"
 ALLOWED_HOSTS = ("figshare.com",)  # also matches subdomains such as ndownloader.figshare.com
 MAX_LISTING_BYTES = 5_000_000
+# names from the listing become paths under --out: no separators, no leading dot
+SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 TIMEOUT_S = 60
 
 # Label recipe: mean absolute RGB difference, 3x3 mean, threshold, one opening,
@@ -84,6 +87,9 @@ def split_for(stock: str) -> str:
 
 def pairs_from_listing(files: list[dict]) -> list[Pair]:
     by_name = {f["name"]: f for f in files}
+    for name in by_name:
+        if not SAFE_NAME.fullmatch(name):
+            raise ValueError(f"unsafe file name in listing: {name!r}")
     pairs = []
     for name in sorted(by_name):
         stem, ext = os.path.splitext(name)
