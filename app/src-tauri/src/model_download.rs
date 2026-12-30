@@ -133,6 +133,8 @@ async fn download<R: tauri::Runtime>(
 ) -> Result<(), String> {
     let store = app.state::<ModelStore>();
     let dir = store.dir()?;
+    // Here and not only at launch: someone may clear the folder meanwhile.
+    std::fs::create_dir_all(dir).map_err(disk_problem)?;
     let mut last_emit: Option<Instant> = None;
     let mut progress = |received: u64| {
         store.set_received(asset, received);
@@ -161,6 +163,10 @@ async fn download<R: tauri::Runtime>(
     ))
 }
 
+fn disk_problem(e: std::io::Error) -> String {
+    format!("The file could not be saved: {e}.")
+}
+
 /// Streams `url` into a temp file and gives it the asset's name if it turned
 /// out to be the pinned content. The error is a sentence for the operator;
 /// the terminal gets the technical one.
@@ -182,7 +188,6 @@ async fn fetch(
             format!("The connection to {host} failed.")
         }
     };
-    let disk = |e: std::io::Error| format!("The file could not be saved: {e}.");
     let unexpected = || format!("{host} sent another file than expected; it was discarded.");
 
     progress(0);
@@ -194,7 +199,9 @@ async fn fetch(
         ));
     }
     let temp = TempFile::in_dir(dir, asset);
-    let mut file = tokio::fs::File::create_new(&temp.0).await.map_err(disk)?;
+    let mut file = tokio::fs::File::create_new(&temp.0)
+        .await
+        .map_err(disk_problem)?;
     let mut stream = response.bytes_stream();
     let mut hasher = Sha256::new();
     let mut received = 0;
@@ -205,17 +212,17 @@ async fn fetch(
             return Err(unexpected());
         }
         hasher.update(&chunk);
-        file.write_all(&chunk).await.map_err(disk)?;
+        file.write_all(&chunk).await.map_err(disk_problem)?;
         progress(received);
     }
     if received != asset.size || hex_encode(&hasher.finalize()) != asset.sha256 {
         return Err(unexpected());
     }
-    file.flush().await.map_err(disk)?;
+    file.flush().await.map_err(disk_problem)?;
     // Else a power cut could leave the final name on a file without content.
-    file.sync_all().await.map_err(disk)?;
+    file.sync_all().await.map_err(disk_problem)?;
     drop(file);
-    std::fs::rename(&temp.0, dir.join(asset.file_name())).map_err(disk)
+    std::fs::rename(&temp.0, dir.join(asset.file_name())).map_err(disk_problem)
 }
 
 /// A name of its own for every attempt, so neither a leftover nor another
@@ -447,6 +454,16 @@ mod tests {
             assert_eq!(session.state(asset), AssetState::Failed { reason });
             assert!(session.files().is_empty(), "{path}: {:?}", session.files());
         }
+    }
+
+    #[test]
+    fn a_models_folder_that_is_gone_is_made_again() {
+        let session = Session::new();
+        std::fs::remove_dir(session.dir.path()).unwrap();
+        let asset = session.asset(&["/model"]);
+        session.start(asset, PATIENT);
+        assert_eq!(session.outcome().0, "model-done");
+        assert_eq!(session.files(), [asset.file_name()]);
     }
 
     #[test]

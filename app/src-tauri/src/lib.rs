@@ -75,7 +75,7 @@ fn stamp_or_skip(path: &std::path::Path) -> Option<cache::SourceStamp> {
 }
 
 /// Why the last detector load failed; None after a success, or when none was
-/// ever tried. The inpainter keeps its own (`InpainterState::load_error`).
+/// ever tried. For the inpainter, `models::ModelStore` keeps it.
 #[derive(Default)]
 struct DetectorLoadError(Mutex<Option<String>>);
 
@@ -248,7 +248,7 @@ pub fn run() {
                     let _ = load_detector_file(app, &fixtures.join("tiny-detector.onnx"));
                 }
             }
-            models::load_at_startup(app.handle());
+            models::load_at_startup(app.handle(), app.path().app_data_dir());
             Ok(())
         })
         .run(tauri::generate_context!())

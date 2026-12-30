@@ -31,8 +31,8 @@ export function downloadProgressed(
   return state.download ? { ...state, download: { ...state.download, received, total } } : state;
 }
 
-/** The abort is cooperative (the backend notices between chunks), so a
- * cancelled download stays on screen until its terminal event. */
+/** Only the backend knows whether the cancel beat the end of the download, so
+ * a cancelled one stays on screen until its terminal event. */
 export function downloadCancelling(state: ModelState, cancelling: boolean): ModelState {
   return state.download ? { ...state, download: { ...state.download, cancelling } } : state;
 }

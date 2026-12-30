@@ -177,7 +177,7 @@ impl ModelStore {
         self.dir
             .get()
             .map(PathBuf::as_path)
-            .ok_or_else(|| "The folder for models could not be opened.".to_string())
+            .ok_or_else(|| "There is no folder to keep models in.".to_string())
     }
 
     fn downloads(&self) -> MutexGuard<'_, HashMap<&'static str, Download>> {
@@ -263,13 +263,18 @@ impl<R: tauri::Runtime> Drop for StartupGuard<R> {
 }
 
 /// Checks and loads the installed models on a thread of its own: LaMa alone
-/// takes two to three seconds, and the window should not wait for it.
-pub fn load_at_startup<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+/// takes two to three seconds, and the window should not wait for it. They
+/// are kept in `<data_dir>/models`, which the first download creates.
+pub fn load_at_startup<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    data_dir: tauri::Result<PathBuf>,
+) {
     let guard = StartupGuard(app.clone());
     std::thread::spawn(move || {
         let app = &guard.0;
-        match open_models_dir(app) {
-            Ok(dir) => {
+        match data_dir {
+            Ok(data_dir) => {
+                let dir = data_dir.join("models");
                 // A crash or quit mid-download orphans a 100MB+ temp file; it
                 // is never loaded, only wasted disk. The age gate makes this
                 // safe next to another instance's live download.
@@ -285,14 +290,6 @@ pub fn load_at_startup<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
         #[cfg(debug_assertions)]
         load_fixture_inpainter(app);
     });
-}
-
-/// `<app data dir>/models`, created on demand.
-fn open_models_dir<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<PathBuf, String> {
-    let data = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    let dir = data.join("models");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    Ok(dir)
 }
 
 /// The fixture makes dev builds report a loaded inpainter, which hides the
@@ -706,6 +703,27 @@ pub(crate) mod tests {
         store.finish_startup();
         rx.recv_timeout(Duration::from_secs(5)).unwrap();
         store.wait_for_startup(); // once over, it stays over
+    }
+
+    #[test]
+    fn work_right_after_launch_sees_what_the_startup_load_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let models_dir = dir.path().join("models");
+        std::fs::create_dir(&models_dir).unwrap();
+        let damaged = models_dir.join("lama.onnx");
+        std::fs::write(&damaged, b"not LaMa").unwrap();
+        let app = tauri::test::mock_app();
+        app.manage(ModelStore::new());
+        app.manage(InpainterState::default());
+        app.manage(DetectorState::default());
+        app.manage(crate::DetectorLoadError::default());
+
+        load_at_startup(app.handle(), Ok(dir.path().to_path_buf()));
+        // No sleep: `models` itself has to wait for the load.
+        crate::models(app.handle());
+        let state = app.state::<ModelStore>().state(&LAMA);
+        assert!(matches!(state, AssetState::Damaged { .. }), "{state:?}");
+        assert!(!damaged.exists());
     }
 
     #[test]
