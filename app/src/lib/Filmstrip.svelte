@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { FrameInfo } from "./ipc";
   import { jobByFrame, type JobStates } from "./jobstate";
+  import { formatCount } from "./marks";
 
   let {
     frames,
@@ -58,7 +59,7 @@
   function frameLabel(frame: FrameInfo): string {
     const parts = [frame.file_name];
     if (frame.defect_count !== null) {
-      parts.push(`${frame.defect_count} ${frame.defect_count === 1 ? "defect" : "defects"}`);
+      parts.push(`${formatCount(frame.defect_count)} ${frame.defect_count === 1 ? "defect" : "defects"}`);
     } else if (frame.error) {
       parts.push(`failed: ${frame.error}`);
     } else {
@@ -126,7 +127,7 @@
             {#if healedCached[frame.index]}
               <span class="healed-pip" aria-hidden="true">+</span>
             {/if}
-            {frame.defect_count}
+            {formatCount(frame.defect_count)}
           </span>
         {/if}
         {#if frame.approved}

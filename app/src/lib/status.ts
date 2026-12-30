@@ -3,6 +3,8 @@
  * the component) so the composition logic -- activity priority order in
  * particular -- has direct test coverage without mounting Svelte. */
 
+import { formatCount } from "./marks";
+
 export interface ActivityInput {
   modelStatus: "loaded" | "available" | "missing" | "downloading" | "fixture";
   modelProgressText: string;
@@ -62,6 +64,8 @@ export interface LeftZoneInput {
   healedCached: boolean;
   healStale: boolean;
   brushStatus: string | null;
+  /** The mark z and shift-z selected, in words. */
+  selection: string | null;
 }
 
 /** Frame-identity string for the left zone: file name, roll position,
@@ -86,7 +90,7 @@ export function composeLeft(input: LeftZoneInput): string {
   }
   if (input.defectCount !== null) {
     const noun = input.defectCount === 1 ? "defect" : "defects";
-    parts.push(`${input.defectCount} ${noun} at ${input.threshold.toFixed(2)}`);
+    parts.push(`${formatCount(input.defectCount)} ${noun} at ${input.threshold.toFixed(2)}`);
   } else {
     parts.push("not yet detected");
   }
@@ -97,6 +101,9 @@ export function composeLeft(input: LeftZoneInput): string {
   }
   if (input.healStale) {
     parts.push("heal stale (h re-heals)");
+  }
+  if (input.selection) {
+    parts.push(input.selection);
   }
   if (input.brushStatus) {
     parts.push(input.brushStatus);

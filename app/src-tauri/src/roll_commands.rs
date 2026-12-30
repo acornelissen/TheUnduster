@@ -215,7 +215,7 @@ pub(crate) async fn set_frame_threshold(
 ) -> Result<Option<usize>, String> {
     let (count, bboxes) = match roll.image_id(index)? {
         Some(id) => match compute_components(&images, id, threshold).await? {
-            Some(bboxes) => (Some(bboxes.len()), Some(bboxes)),
+            Some(marks) => (Some(marks.total), Some(marks.bboxes())),
             None => (None, None),
         },
         None => (None, None),

@@ -26,9 +26,11 @@ Click "Detect" (or press `d`) to scan the current frame for defects. Once detect
 
 The sensitivity slider controls how much gets flagged. Drag it and the circles and the defect count update live, without needing to press Detect again. While the app is recalculating after you move the slider, the circles dim briefly — that's normal, it means new results are on the way, not that anything is wrong.
 
+A count of "2,000+" means there are more defects than the app can show. The 2,000 largest and surest get a circle; all of them are healed. It usually means the number next to the slider is too low: drag to the right to flag less.
+
 After a frame is detected, the Detect button greys out to "Detected" — there's nothing to re-run; the slider works on the saved results.
 
-Press `m` to toggle the red tint and circles on or off without losing your detection results. Press `z` or `shift-z` to jump the view from one flagged defect to the next; the circle you're on turns amber so you can tell which one is selected. Press `delete` or `backspace` to remove it — this paints an erase stroke over the spot (undoable like any other stroke) and drops the circle from view.
+Press `m` to toggle the red tint and circles on or off without losing your detection results. Press `z` or `shift-z` to jump the view from one flagged defect to the next. The largest and surest ones come first, so you can stop once only specks are left. The circle you're on turns amber, and the status bar says how big it is and how sure the detector is. Press `delete` or `backspace` to remove it — this paints an erase stroke over the spot (undoable like any other stroke) and drops the circle from view.
 
 ## Fixing by hand
 

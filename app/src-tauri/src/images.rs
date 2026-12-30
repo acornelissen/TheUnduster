@@ -5,8 +5,35 @@ use std::sync::Arc;
 use fd_tiles::{Pyramid, TILE_SIZE};
 use serde::Serialize;
 
-/// Upper bound on defect bboxes returned to the UI; see [`Images::components`].
+/// How many marks the UI gets to show, the most prominent ones. A bad
+/// threshold makes hundreds of thousands, which nobody can go through and
+/// which would take seconds to send. The rest is still counted, and healed.
 pub const MAX_COMPONENTS: usize = 2000;
+
+/// One mark as the UI gets it.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct MarkInfo {
+    /// x0, y0, x1, y1; the far edges are exclusive.
+    pub bbox: [u32; 4],
+    /// In pixels.
+    pub area: u32,
+    /// The detector's highest probability in it, 0 to 1.
+    pub confidence: f32,
+}
+
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+pub struct MarkList {
+    /// Of all marks, listed or not.
+    pub total: usize,
+    /// The most prominent first; at most [`MAX_COMPONENTS`].
+    pub marks: Vec<MarkInfo>,
+}
+
+impl MarkList {
+    pub fn bboxes(&self) -> Vec<[u32; 4]> {
+        self.marks.iter().map(|m| m.bbox).collect()
+    }
+}
 
 pub use fd_tiles::{build_prob_pyramid_u8, quantize_prob, threshold_mask_u8, ProbPyramid};
 
@@ -112,7 +139,7 @@ struct Entry {
     /// which a single last-threshold memo already captures; anything more
     /// would be unbounded growth for no observed repeat pattern. Cleared by
     /// every probs writer (`set_probs_built`; `close` drops the whole entry).
-    components_memo: Option<(u8, Vec<[u32; 4]>)>,
+    components_memo: Option<(u8, MarkList)>,
     healed: Option<HealedData>,
     revs: TileRevs,
     /// Source stamp captured immediately BEFORE this entry's pixels were
@@ -137,27 +164,24 @@ pub struct Prepared {
     pub(crate) source: PathBuf,
 }
 
-/// Connected-component bounding boxes from a thresholded probability map,
-/// capped at [`MAX_COMPONENTS`]: a pathological mask (bad model or
-/// threshold) can otherwise produce hundreds of thousands of boxes that are
-/// useless for navigation and expensive to serialize. Free function so the
-/// roll background queue (which never inserts its frame into the `Images`
-/// registry -- see `scan_roll`) can compute bboxes without a registry entry.
-pub fn components_from_probs(
-    probs: &[u8],
-    width: u32,
-    height: u32,
-    threshold: f32,
-) -> Vec<[u32; 4]> {
-    let mask = threshold_mask_from_probs(probs, threshold);
-    // components_up_to caps the WALK itself, not just the returned list: on
-    // a pathological mask the old full-walk-then-take paid for hundreds of
-    // thousands of specks it was about to throw away (TheUnduster-csb). The
-    // prefix is identical either way (row-major scan order).
-    fd_heal::components_up_to(&mask, width, height, MAX_COMPONENTS)
-        .into_iter()
-        .map(|d| [d.bbox.x0, d.bbox.y0, d.bbox.x1, d.bbox.y1])
-        .collect()
+/// The marks in a frame's probabilities at `threshold`. Free function so the
+/// roll scan, which never inserts its frame into the `Images` registry, can
+/// count without a registry entry.
+pub fn components_from_probs(probs: &[u8], width: u32, height: u32, threshold: f32) -> MarkList {
+    let threshold = quantize_prob(threshold); // see `threshold_mask_from_probs`
+    let found = fd_heal::find_marks(probs, width, height, threshold, 0, MAX_COMPONENTS);
+    MarkList {
+        total: found.total,
+        marks: found
+            .top
+            .iter()
+            .map(|mark| MarkInfo {
+                bbox: mark.bbox,
+                area: mark.area,
+                confidence: mark.peak as f32 / 255.0,
+            })
+            .collect(),
+    }
 }
 
 /// Membership of u8-quantized probabilities against an f32 threshold: the
@@ -505,10 +529,7 @@ impl Images {
         entry.probs.clone()
     }
 
-    /// Connected-component bounding boxes from the native-res thresholded
-    /// probability map, capped at [`MAX_COMPONENTS`]: a pathological mask
-    /// (bad model or threshold) can otherwise produce hundreds of thousands
-    /// of boxes that are useless for navigation and expensive to serialize.
+    /// The marks in the image's probabilities; see [`components_from_probs`].
     ///
     /// Memoized per entry against the quantized threshold (see
     /// [`Entry::components_memo`]): a repeat call at the same threshold --
@@ -525,17 +546,17 @@ impl Images {
     /// the reference implementation the parity tests compare
     /// `components_from_probs` against.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub fn components(&mut self, id: u64, threshold: f32) -> Option<Vec<[u32; 4]>> {
+    pub fn components(&mut self, id: u64, threshold: f32) -> Option<MarkList> {
         if let Some(hit) = self.components_memo_hit(id, threshold) {
             return Some(hit);
         }
         let entry = self.entries.get(&id)?;
         let (probs, _) = entry.probs.as_ref()?;
         let (w, h) = (entry.image.width, entry.image.height);
-        let boxes = components_from_probs(probs, w, h, threshold);
+        let marks = components_from_probs(probs, w, h, threshold);
         let entry = self.entries.get_mut(&id)?;
-        entry.components_memo = Some((quantize_prob(threshold), boxes.clone()));
-        Some(boxes)
+        entry.components_memo = Some((quantize_prob(threshold), marks.clone()));
+        Some(marks)
     }
 
     /// Read-only memo check, without running or storing anything: `Some` iff
@@ -543,11 +564,11 @@ impl Images {
     /// Shared by the in-lock [`Self::components`] and the lock-free async
     /// path (`compute_components`), which checks this before deciding whether a
     /// `spawn_blocking` walk is even needed.
-    pub fn components_memo_hit(&self, id: u64, threshold: f32) -> Option<Vec<[u32; 4]>> {
+    pub fn components_memo_hit(&self, id: u64, threshold: f32) -> Option<MarkList> {
         let qt = quantize_prob(threshold);
         let entry = self.entries.get(&id)?;
-        let (memo_qt, boxes) = entry.components_memo.as_ref()?;
-        (*memo_qt == qt).then(|| boxes.clone())
+        let (memo_qt, marks) = entry.components_memo.as_ref()?;
+        (*memo_qt == qt).then(|| marks.clone())
     }
 
     /// Cheap (`Arc::clone`) snapshot of an entry's probs plus native dims,
@@ -573,7 +594,7 @@ impl Images {
         id: u64,
         probs: &Arc<Vec<u8>>,
         threshold: f32,
-        boxes: Vec<[u32; 4]>,
+        marks: MarkList,
     ) {
         let Some(entry) = self.entries.get_mut(&id) else {
             return;
@@ -584,7 +605,7 @@ impl Images {
         if !Arc::ptr_eq(current, probs) {
             return;
         }
-        entry.components_memo = Some((quantize_prob(threshold), boxes));
+        entry.components_memo = Some((quantize_prob(threshold), marks));
     }
 
     pub fn close(&mut self, id: u64) {
@@ -740,11 +761,12 @@ mod tests {
         assert_eq!(bytes.len(), (512 * 400) as usize);
         assert!(bytes[100 * 512 + 200] > 200);
         let comps = images.components(info.id, 0.5).unwrap();
-        assert_eq!(comps.len(), 1);
-        let b = comps[0];
-        assert_eq!((b[0], b[1], b[2], b[3]), (200, 100, 205, 104));
+        assert_eq!(comps.total, 1);
+        let mark = &comps.marks[0];
+        assert_eq!((mark.bbox, mark.area), ([200, 100, 205, 104], 20));
+        assert!((mark.confidence - 0.8).abs() < 0.01);
         assert!(images.prob_tile(999, 1, 0, 0, 0).is_none());
-        assert!(images.components(info.id, 0.9).unwrap().is_empty());
+        assert!(images.components(info.id, 0.9).unwrap().marks.is_empty());
     }
 
     #[test]
@@ -758,7 +780,7 @@ mod tests {
         assert!(images.set_probs(info.id, probs));
 
         let first = images.components(info.id, 0.5).unwrap();
-        assert_eq!(first.len(), 1);
+        assert_eq!(first.total, 1);
         assert_eq!(
             images.entries.get(&info.id).unwrap().components_memo,
             Some((quantize_prob(0.5), first.clone()))
@@ -782,10 +804,10 @@ mod tests {
         .unwrap()[300 * 600 + 400] = quantize_prob(0.9);
 
         let memoized = images.components(info.id, 0.5).unwrap();
-        assert_eq!(memoized.len(), 1, "same-threshold call must not recompute");
+        assert_eq!(memoized.total, 1, "same-threshold call must not recompute");
 
         let recomputed = images.components(info.id, 0.51).unwrap();
-        assert_eq!(recomputed.len(), 2, "threshold change must recompute");
+        assert_eq!(recomputed.total, 2, "threshold change must recompute");
         assert_eq!(
             images.entries.get(&info.id).unwrap().components_memo,
             Some((quantize_prob(0.51), recomputed))
@@ -801,7 +823,7 @@ mod tests {
         let mut probs = vec![0u8; 600 * 400];
         probs[100 * 600 + 200] = quantize_prob(0.8);
         assert!(images.set_probs(info.id, probs));
-        assert_eq!(images.components(info.id, 0.5).unwrap().len(), 1);
+        assert_eq!(images.components(info.id, 0.5).unwrap().total, 1);
         assert!(images
             .entries
             .get(&info.id)
@@ -824,7 +846,7 @@ mod tests {
 
         // A same-threshold call after set_probs must reflect the new probs,
         // not a stale memoized count.
-        assert_eq!(images.components(info.id, 0.5).unwrap().len(), 1);
+        assert_eq!(images.components(info.id, 0.5).unwrap().total, 1);
     }
 
     #[test]
@@ -845,7 +867,7 @@ mod tests {
         assert_eq!((w, h), (600, 400));
 
         let boxes = components_from_probs(&probs_arc, w, h, 0.5);
-        assert_eq!(boxes.len(), 1);
+        assert_eq!(boxes.total, 1);
         images.store_components_memo(info.id, &probs_arc, 0.5, boxes.clone());
         assert_eq!(images.components_memo_hit(info.id, 0.5), Some(boxes));
     }
@@ -909,8 +931,14 @@ mod tests {
         }
         assert!(painted > MAX_COMPONENTS);
         assert!(images.set_probs(info.id, probs));
+        // The last one in the scan is the largest.
+        let last = (49 * 8 + 4) * 600 + 49 * 8 + 4;
+        let entry = images.entries.get_mut(&info.id).unwrap();
+        let probs = Arc::get_mut(&mut entry.probs.as_mut().unwrap().0).unwrap();
+        probs[last + 1] = quantize_prob(0.9);
         let comps = images.components(info.id, 0.5).unwrap();
-        assert_eq!(comps.len(), MAX_COMPONENTS);
+        assert_eq!((comps.total, comps.marks.len()), (2500, MAX_COMPONENTS));
+        assert_eq!(comps.marks[0].area, 2);
     }
 
     #[test]
@@ -932,9 +960,8 @@ mod tests {
             }
         }
         let direct = components_from_probs(&probs, 600, 400, 0.5);
-        assert_eq!(direct.len(), 1);
-        assert_eq!(direct[0], [200, 100, 205, 104]);
-        assert!(components_from_probs(&probs, 600, 400, 0.9).is_empty());
+        assert_eq!(direct.bboxes(), [[200, 100, 205, 104]]);
+        assert_eq!(components_from_probs(&probs, 600, 400, 0.9).total, 0);
     }
 
     #[test]
@@ -1160,7 +1187,7 @@ mod tests {
 
         // bbox x1/y1 are exclusive (see prob_tiles_and_components_roundtrip).
         let comps = images.components(info.id, 0.5).unwrap();
-        assert_eq!(comps, vec![[200, 200, 201, 201]]);
+        assert_eq!(comps.bboxes(), [[200, 200, 201, 201]]);
 
         // The same set through the free function and the mask.
         let mask = images.threshold_mask(info.id, 0.5).unwrap();

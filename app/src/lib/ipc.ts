@@ -15,6 +15,22 @@ import type { Level } from "./viewport";
 /** x0, y0, x1, y1 in image pixels. */
 export type Bbox = [number, number, number, number];
 
+/** One thing the detector found. */
+export interface Mark {
+  bbox: Bbox;
+  /** In image pixels. */
+  area: number;
+  /** The detector's highest probability in it, 0 to 1. */
+  confidence: number;
+}
+
+export interface MarkList {
+  /** Of all marks, listed or not. */
+  total: number;
+  /** The largest and surest first, up to 2,000. */
+  marks: Mark[];
+}
+
 export interface ImageInfo {
   id: number;
   width: number;
@@ -119,7 +135,7 @@ export const ipc = {
   openImage: (path: string) => invoke<ImageInfo>("open_image", { path }),
   closeImage: (id: number) => invoke<void>("close_image", { id }),
   detect: (id: number) => invoke<{ id: number; components_at_half: number }>("detect", { id }),
-  components: (id: number, threshold: number) => invoke<Bbox[]>("components", { id, threshold }),
+  components: (id: number, threshold: number) => invoke<MarkList>("components", { id, threshold }),
   healFrame: (id: number, threshold: number, strokes: StrokeData[]) =>
     invoke<unknown>("heal_frame", { id, threshold, strokes }),
   exportFrame: (id: number, dest: string, threshold: number, strokes: StrokeData[]) =>

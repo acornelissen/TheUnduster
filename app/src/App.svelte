@@ -1004,18 +1004,18 @@
       // so the effect refetches as it should.
       const threshold = overlay.threshold;
       try {
-        const components = await ipc.components(id, threshold);
+        const marks = await ipc.components(id, threshold);
         if (info?.id !== id) return true; // stale: a newer frame is active, but not a miss
         // Fill the Viewer's live detections BEFORE flipping `detected`:
-        // markerSource switches sources on the flip, and the frame-switch
+        // markerBoxes switches sources on the flip, and the frame-switch
         // reset left `detections` empty, so flipping first would paint a
         // rings-less frame if anything redraws mid-refetch. (setDetections
         // also feeds liveDefectCount via onDetectionsChange.) Synchronous --
         // no invoke, so no stale-frame check needed between this and the
         // flip below.
-        viewer?.setDetections(components, threshold);
+        viewer?.setDetections(marks, threshold);
         detected = true;
-        liveDefectCount = components.length;
+        liveDefectCount = marks.total;
         return true;
       } catch {
         return false;
@@ -1475,6 +1475,7 @@
       // `{#if viewer?.brushStatus()}` markup relied on. `viewer` itself is
       // $state too, so binding it after mount also retriggers this.
       brushStatus: viewer?.brushStatus() ?? null,
+      selection: viewer?.selectionStatus() ?? null,
     });
   });
   const statusActivity = $derived.by(() => {

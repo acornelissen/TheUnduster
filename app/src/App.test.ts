@@ -2,6 +2,7 @@
 import { fireEvent, render, screen } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App.svelte";
+import { openRoll, settled } from "./test/app";
 import { GENERATION, startBackend, type FakeBackend } from "./test/backend";
 
 vi.mock("./lib/renderer");
@@ -11,18 +12,6 @@ let backend: FakeBackend;
 beforeEach(() => {
   backend = startBackend();
 });
-
-/** Opens a roll the way the operator does, up to its first frame on screen. */
-async function openRoll() {
-  render(App);
-  await fireEvent.click(screen.getAllByRole("button", { name: "Open roll" })[0]);
-  await screen.findByRole("application");
-}
-
-/** Lets everything that is only waiting for a mocked answer finish. */
-function settled() {
-  return new Promise((resolve) => setTimeout(resolve, 0));
-}
 
 describe("opening a roll", () => {
   it("shows its frames and the first one's image", async () => {

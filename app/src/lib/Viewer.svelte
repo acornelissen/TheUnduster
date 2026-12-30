@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import Icon from "./Icon.svelte";
-  import { ipc, type Bbox, type ImageInfo } from "./ipc";
+  import { ipc, type Bbox, type ImageInfo, type Mark, type MarkList } from "./ipc";
+  import { describeMark } from "./marks";
   import { fitZoom, visibleTiles, ringsFor, ringForBbox, wheelZoomFactor, TILE } from "./viewport";
   import { TileRenderer, type StrokeSegment } from "./renderer";
   import { healedTilePath, originalTilePath, probTilePath, type TileRevs } from "./tilerevs";
@@ -65,8 +66,11 @@
   let running = true;
   let rafId = 0;
 
-  let detections: Bbox[] = $state([]);
-  let current = -1;
+  let detections: Mark[] = $state.raw([]);
+  // Of all marks, of which `detections` lists the most prominent.
+  let detectedTotal = 0;
+  // Index into markerBoxes() of the mark z and shift-z selected; -1 for none.
+  let current = $state(-1);
   let showHealed = $state(false);
   // Wipe compare (c): a draggable vertical divider, original left, healed
   // right. Exclusive with the brush (entering either exits the other) and
@@ -116,6 +120,13 @@
   export function brushStatus(): string | null {
     if (brushMode === "off") return null;
     return `${brushMode === "paint" ? "brush" : "erase"} ${Math.round(brushRadius)}px`;
+  }
+
+  /** The selected mark in words, for App's status line like the above. */
+  export function selectionStatus(): string | null {
+    const boxes = markerBoxes();
+    if (current < 0 || current >= boxes.length) return null;
+    return describeMark(current, boxes.length, detected ? detections[current] : undefined);
   }
 
   function requestFrame() {
@@ -177,23 +188,21 @@
   });
 
   export async function refreshDetections(threshold: number) {
+    const { id } = info;
+    let list: MarkList | null = null;
     try {
-      detections = await ipc.components(info.id, threshold);
-      // Only on success: a failed fetch (no probabilities yet) must not
-      // report a count, so the status bar's fallback copy stays in charge.
-      lastFetchedThreshold = threshold;
-      onDetectionsChange?.(detections.length);
+      list = await ipc.components(id, threshold);
     } catch {
       // no detection run yet; leave detections empty until `detect` succeeds
-      detections = [];
-    } finally {
-      refreshPending = false;
     }
-    current = -1;
-    // Explicit redraw trigger: the overlay repaints once the component list
-    // (used by z/Z cycling) is fetched. This replaces relying on a Viewer
-    // remount to force a redraw.
-    requestFrame();
+    if (info.id !== id) return; // another frame's marks
+    refreshPending = false;
+    if (list) setDetections(list, threshold);
+    else {
+      detections = [];
+      current = -1;
+      requestFrame();
+    }
   }
 
   /** Feeds detections the caller already fetched (the activation probe's own
@@ -206,31 +215,32 @@
    * detections are already current for that threshold and, when the caller
    * flips `detected` right after this call, does not schedule a redundant
    * debounced refetch. */
-  export function setDetections(
-    boxes: Bbox[],
-    threshold: number,
-  ) {
-    detections = boxes;
+  export function setDetections(list: MarkList, threshold: number) {
+    detections = list.marks;
+    detectedTotal = list.total;
     current = -1;
     lastFetchedThreshold = threshold;
-    onDetectionsChange?.(detections.length);
+    onDetectionsChange?.(detectedTotal);
     requestFrame();
   }
 
   /** One source of truth for defect markers, shared by z/Z navigation and
    * the ring pass: live detections once a detect has run (even when empty --
    * raising the threshold to zero components must not resurrect stale
-   * boxes), otherwise the bboxes the roll scan stored. */
-  function markerSource(): Bbox[] {
-    return detected ? detections : (bboxes ?? []);
+   * boxes), otherwise the bboxes the roll scan stored. Either way the
+   * largest and surest come first, which is the order z goes through them. */
+  function markerBoxes(): Bbox[] {
+    return detected ? detections.map((mark) => mark.bbox) : (bboxes ?? []);
   }
 
   function cycleDetection(dir: 1 | -1) {
-    const source = markerSource();
+    const source = markerBoxes();
     if (!source.length) return;
     current = (current + dir + source.length) % source.length;
     const [x0, y0, x1, y1] = source[current];
-    zoom = 1;
+    // Full size, or further out for a scratch that would not fit.
+    const withMargin = { width: (x1 - x0) * 1.2, height: (y1 - y0) * 1.2 };
+    zoom = Math.min(1, fitZoom(withMargin, canvas.width, canvas.height));
     centerX = (x0 + x1) / 2;
     centerY = (y0 + y1) / 2;
     clampCenter();
@@ -362,13 +372,14 @@
    * appear. */
   function deleteActiveDetection() {
     if (!detected) return;
-    const source = markerSource();
+    const source = markerBoxes();
     if (current < 0 || current >= source.length) return;
     const { cx, cy, radius } = eraseStrokeForBbox(source[current]);
     commitStrokeAs([[cx, cy]], true, radius);
     const removed = current;
     detections = detections.filter((_, i) => i !== removed);
-    onDetectionsChange?.(detections.length);
+    detectedTotal--;
+    onDetectionsChange?.(detectedTotal);
     current = nextCurrentAfterRemoval(removed, detections.length);
     requestFrame();
   }
@@ -447,7 +458,7 @@
       // Rings mark defects; they follow the overlay toggle (m) at every zoom
       // rather than vanishing above 50% zoom -- the operator twice reported
       // the old zoom cutoff as a bug.
-      const source = markerSource();
+      const source = markerBoxes();
       const ringsVisible = overlay.enabled;
       if (ringsVisible && source.length > 0) {
         // Dimmed while a threshold refetch is in flight, for both colors

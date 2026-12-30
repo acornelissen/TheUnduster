@@ -237,7 +237,7 @@ async fn scan_once<R: tauri::Runtime>(app: &tauri::AppHandle<R>, plan: &roll::Sc
             let threshold = app_for_task
                 .state::<roll::RollState>()
                 .threshold(generation, index)?;
-            let bboxes = images::components_from_probs(
+            let marks = images::components_from_probs(
                 &probs,
                 frame.image.width,
                 frame.image.height,
@@ -246,7 +246,7 @@ async fn scan_once<R: tauri::Runtime>(app: &tauri::AppHandle<R>, plan: &roll::Sc
             let counted_from = frame
                 .stamp
                 .map(|stamp| roll::CountSource::new(&detector, stamp));
-            Ok::<_, String>((bboxes, counted_from))
+            Ok::<_, String>((marks, counted_from))
             // `frame` (the full-res pixels) drops here, before the task
             // moves to the next frame.
         })
@@ -258,8 +258,8 @@ async fn scan_once<R: tauri::Runtime>(app: &tauri::AppHandle<R>, plan: &roll::Sc
         }
 
         match outcome {
-            Ok((bboxes, counted_from)) => {
-                let count = bboxes.len();
+            Ok((marks, counted_from)) => {
+                let (count, bboxes) = (marks.total, marks.bboxes());
                 let _ = roll_state.record_scan_result(
                     generation,
                     index,

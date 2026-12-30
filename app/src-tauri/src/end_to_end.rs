@@ -400,7 +400,7 @@ fn a_colour_profile_changes_the_screen_and_nothing_else() {
             let index = (name == "raw1.png") as usize;
             let id = session.activate(index);
             session.heal(index);
-            roll_commands::approve_frame(session.app.state(), index, true).unwrap();
+            session.approve(index);
             assert_eq!(session.export().0, 1);
             session.check_export(name, 0.5, &[]);
 

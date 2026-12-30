@@ -25,6 +25,7 @@ pub struct Frame {
     pub approved: bool,
     #[serde(default)]
     pub exported: bool,
+    /// Of all marks; `bboxes` may hold fewer, see `images::MarkList`.
     #[serde(default)]
     pub defect_count: Option<usize>,
     #[serde(default)]
@@ -1043,7 +1044,10 @@ impl RollState {
                 .frames
                 .iter()
                 .map(|f| {
-                    let counted = f.defect_count.is_some();
+                    // Older versions stopped counting here, so this many
+                    // can mean any number more.
+                    let cap = crate::images::MAX_COMPONENTS;
+                    let counted = f.defect_count.is_some_and(|count| count != cap);
                     (f.file_name.clone(), counted, f.counted_from.clone())
                 })
                 .collect();

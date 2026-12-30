@@ -5,14 +5,16 @@ mod dilate;
 mod grain;
 mod heal;
 mod inpaint;
+mod marks;
 mod source;
 mod texture;
 mod windows;
 
-pub use components::{components, components_up_to, Bbox, Defect};
+pub use components::{components, Bbox, Defect};
 pub use dilate::dilate;
 pub use heal::{heal, heal_with_progress, HealReport};
 pub use inpaint::{Inpainter, OutputRange};
+pub use marks::{drop_small_marks, find_marks, Mark, Marks};
 
 #[derive(Debug, thiserror::Error)]
 pub enum HealError {

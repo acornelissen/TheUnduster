@@ -197,7 +197,7 @@ async fn run_job<R: tauri::Runtime>(
             let resident_id = resident.as_ref().and_then(|frame| frame.resident);
             let cache_path = cache_paths.probs;
             let app_for_progress = app.clone();
-            let (probs, detector_hash, stamp, pyramid, bboxes) =
+            let (probs, detector_hash, stamp, pyramid, marks) =
                 tauri::async_runtime::spawn_blocking(move || {
                     let frame = match resident {
                         Some(frame) => frame,
@@ -215,14 +215,14 @@ async fn run_job<R: tauri::Runtime>(
                     let threshold = app_for_progress
                         .state::<roll::RollState>()
                         .threshold(generation, index)?;
-                    let bboxes = images::components_from_probs(
+                    let marks = images::components_from_probs(
                         &probs,
                         frame.image.width,
                         frame.image.height,
                         threshold,
                     );
                     let pyramid = level_dims.map(|dims| build_prob_pyramid_u8(&probs, &dims));
-                    Ok::<_, String>((probs, hash, frame.stamp, pyramid, bboxes))
+                    Ok::<_, String>((probs, hash, frame.stamp, pyramid, marks))
                 })
                 .await
                 .map_err(|e| e.to_string())??;
@@ -270,7 +270,7 @@ async fn run_job<R: tauri::Runtime>(
                     emit_tiles_revised(app, id);
                 }
             }
-            let count = bboxes.len();
+            let (count, bboxes) = (marks.total, marks.bboxes());
             app.state::<roll::RollState>().record_scan_result(
                 generation,
                 index,

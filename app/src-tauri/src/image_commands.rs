@@ -8,7 +8,7 @@ use tauri::{Emitter, Manager, State};
 use crate::heal_pipeline::{
     detect_probs, ensure_healed, CachePaths, HealInputs, Healed, Origin, SourceFrame, Step,
 };
-use crate::images::{self, build_prob_pyramid_u8, ImageInfo, Images, Prepared};
+use crate::images::{self, build_prob_pyramid_u8, ImageInfo, Images, MarkList, Prepared};
 use crate::{emit_tiles_revised, masks, models, roll, stamp_or_skip, Progress};
 
 #[tauri::command]
@@ -138,7 +138,7 @@ async fn run_detect(
     let components_at_half = compute_components(images, id, 0.5)
         .await?
         .unwrap_or_default()
-        .len();
+        .total;
     Ok(DetectReport {
         id,
         components_at_half,
@@ -289,7 +289,7 @@ pub(crate) async fn compute_components(
     images: &State<'_, Mutex<Images>>,
     id: u64,
     threshold: f32,
-) -> Result<Option<Vec<[u32; 4]>>, String> {
+) -> Result<Option<MarkList>, String> {
     let snapshot = {
         let images = images.lock().map_err(|e| e.to_string())?;
         if let Some(hit) = images.components_memo_hit(id, threshold) {
@@ -301,16 +301,16 @@ pub(crate) async fn compute_components(
         return Ok(None);
     };
     let probs_for_walk = probs.clone();
-    let boxes = tauri::async_runtime::spawn_blocking(move || {
+    let marks = tauri::async_runtime::spawn_blocking(move || {
         images::components_from_probs(&probs_for_walk, width, height, threshold)
     })
     .await
     .map_err(|e| e.to_string())?;
     {
         let mut images = images.lock().map_err(|e| e.to_string())?;
-        images.store_components_memo(id, &probs, threshold, boxes.clone());
+        images.store_components_memo(id, &probs, threshold, marks.clone());
     }
-    Ok(Some(boxes))
+    Ok(Some(marks))
 }
 
 #[tauri::command]
@@ -318,7 +318,7 @@ pub(crate) async fn components(
     images: State<'_, Mutex<Images>>,
     id: u64,
     threshold: f32,
-) -> Result<Vec<[u32; 4]>, String> {
+) -> Result<MarkList, String> {
     compute_components(&images, id, threshold)
         .await?
         .ok_or_else(|| format!("no detection for image {id}"))

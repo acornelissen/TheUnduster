@@ -126,6 +126,7 @@ describe("composeLeft", () => {
     healedCached: false,
     healStale: false,
     brushStatus: null as string | null,
+    selection: null as string | null,
   };
 
   it("shows not-yet-detected when the frame has no defect count", () => {
@@ -205,6 +206,7 @@ describe("composeLeft", () => {
         healedCached: true,
         healStale: true,
         brushStatus: "erase 12px",
+        selection: null,
       }),
     ).toBe(
       "raw0002.jpg  3/4  11 defects at 0.50  healed (space compares)  heal stale (h re-heals)  erase 12px",
