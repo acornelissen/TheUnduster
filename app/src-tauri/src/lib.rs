@@ -73,10 +73,30 @@ fn stamp_or_skip(path: &std::path::Path) -> Option<cache::SourceStamp> {
     }
 }
 
+/// Why the last detector load failed; None after a success, or when none was
+/// ever tried. The inpainter keeps its own (`InpainterState::load_error`).
+#[derive(Default)]
+struct DetectorLoadError(Mutex<Option<String>>);
+
+/// Loads a detector and records the outcome for `Models::detector_problem`.
+fn load_detector_file(app: &tauri::AppHandle, path: &std::path::Path) -> Result<(), String> {
+    let result = app.state::<detect::DetectorState>().load(path);
+    if let Ok(mut error) = app.state::<DetectorLoadError>().0.lock() {
+        *error = result.clone().err();
+    }
+    result
+}
+
 /// Handles to the two loaded models, for work that outlives a command.
 fn models(app: &tauri::AppHandle) -> heal_pipeline::Models {
     heal_pipeline::Models {
         detector: app.state::<detect::DetectorState>().inner().clone(),
+        detector_error: app
+            .state::<DetectorLoadError>()
+            .0
+            .lock()
+            .ok()
+            .and_then(|e| e.clone()),
         inpainter: app.state::<detect::InpainterState>().inner().clone(),
     }
 }
@@ -147,6 +167,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(Mutex::new(Images::default()))
         .manage(detect::DetectorState::default())
+        .manage(DetectorLoadError::default())
         .manage(detect::InpainterState::default())
         .manage(roll::RollState::default())
         .manage(jobs::JobQueue::default())
@@ -208,15 +229,14 @@ pub fn run() {
         .setup(|app| {
             #[cfg(debug_assertions)]
             {
-                use tauri::Manager;
                 // Prefer the trained demo model; the random-weight tiny
                 // detector exists only for protocol tests and fires on
                 // everything when pointed at real scans.
                 let fixtures =
                     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../engine/fixtures");
-                let state = app.state::<detect::DetectorState>();
-                if state.load(&fixtures.join("demo-detector.onnx")).is_err() {
-                    let _ = state.load(&fixtures.join("tiny-detector.onnx"));
+                let app = app.handle();
+                if load_detector_file(app, &fixtures.join("demo-detector.onnx")).is_err() {
+                    let _ = load_detector_file(app, &fixtures.join("tiny-detector.onnx"));
                 }
             }
             let inpainter = app.state::<detect::InpainterState>();

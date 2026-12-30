@@ -165,7 +165,7 @@ async fn run_job(app: &tauri::AppHandle, generation: u64, job: jobs::Job) -> Res
     match job.kind {
         jobs::JobKind::Detect => {
             let images_state = app.state::<Mutex<Images>>();
-            let detector = models(app).detector;
+            let models = models(app);
             // Pin before reading registry Arcs so eviction cannot pull the
             // entry out from under the job; the guard unpins on every exit.
             let mut _pin_guard = None;
@@ -175,7 +175,8 @@ async fn run_job(app: &tauri::AppHandle, generation: u64, job: jobs::Job) -> Res
                 app.state::<jobs::JobQueue>().pin(Some(id))?;
                 _pin_guard = Some(PinGuard(app.clone()));
                 let images = images_state.lock().map_err(|e| e.to_string())?;
-                if detector
+                if models
+                    .detector
                     .hash()
                     .is_some_and(|hash| images.probs_from(id, &hash).is_some())
                 {
@@ -202,7 +203,7 @@ async fn run_job(app: &tauri::AppHandle, generation: u64, job: jobs::Job) -> Res
                     // (seconds-long) model run: a detect job means detection is
                     // wanted, not necessarily recomputed.
                     let (probs, hash) =
-                        detect_probs(&detector, &frame, Some(&cache_path), &mut |step| {
+                        detect_probs(&models, &frame, Some(&cache_path), &mut |step| {
                             narrate(&app_for_progress, resident_id, step);
                             cancel_check(&app_for_progress)
                         })?;

@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 use tauri::{Emitter, Manager, State};
 
 use crate::heal_pipeline::{detect_probs, SourceFrame};
-use crate::{detect, images, roll};
+use crate::{images, models, roll};
 
 /// Fixed threshold for the background queue's stored bboxes/count. The
 /// operator's per-frame sensitivity slider (Task 2's `set_frame_threshold`)
@@ -38,6 +38,15 @@ struct RollThumb {
     index: usize,
 }
 
+/// One pass over the roll is finished.
+#[derive(serde::Serialize, Clone)]
+struct RollDone {
+    generation: u64,
+    /// Why no frame was checked for dust, when none could be. Said once here
+    /// rather than once per frame.
+    detector_problem: Option<String>,
+}
+
 /// Clears the roll-scan flag when dropped, including on unwind, so a panic
 /// anywhere in the `scan_roll` queue task (outer async body, not just the
 /// `spawn_blocking` closures) can never wedge scanning permanently.
@@ -53,7 +62,6 @@ impl Drop for ScanFlagGuard {
 pub(crate) fn scan_roll(
     app: tauri::AppHandle,
     roll: State<'_, roll::RollState>,
-    detector: State<'_, detect::DetectorState>,
 ) -> Result<(), String> {
     if roll
         .scanning
@@ -75,7 +83,6 @@ pub(crate) fn scan_roll(
     // RollState is managed (lives for the app's lifetime), so re-fetching the
     // `State` via `app.state()` inside the task avoids needing RollState to
     // be Clone or the borrowed `State` to outlive this function.
-    let detector = detector.inner().clone();
     let app_for_task = app.clone();
     // Snapshot the generation this scan is running against. `RollState::open`
     // and `close` each bump it, so if the roll is replaced or torn down
@@ -196,6 +203,13 @@ pub(crate) fn scan_roll(
                 }
             }
 
+            let models = models(&app_for_task);
+            let detector_problem = models.detector_problem().filter(|_| !indices.is_empty());
+            if detector_problem.is_some() {
+                // Skips pass 2 and, like any failed frame, the re-arm.
+                failed_indices.extend(&indices);
+            }
+
             // Pass 2: detections.
             for &index in &indices {
                 if failed_indices.contains(&index) {
@@ -224,14 +238,13 @@ pub(crate) fn scan_roll(
                 // No pyramid here (ff90566's export-queue shape): this pass only
                 // ever reads the decoded pixels for detection, so building the
                 // multi-resolution display pyramid would just waste memory/CPU.
-                let detector = detector.clone();
+                let models = models.clone();
                 let cache_path = roll::probs_cache_path(&roll_dir, &file_name);
                 let outcome = tauri::async_runtime::spawn_blocking(move || {
                     let frame = SourceFrame::decode(&path)?;
-                    let (probs, _) =
-                        detect_probs(&detector, &frame, Some(&cache_path), &mut |_| {
-                            std::ops::ControlFlow::Continue(())
-                        })?;
+                    let (probs, _) = detect_probs(&models, &frame, Some(&cache_path), &mut |_| {
+                        std::ops::ControlFlow::Continue(())
+                    })?;
                     let bboxes = images::components_from_probs(
                         &probs,
                         frame.image.width,
@@ -279,7 +292,13 @@ pub(crate) fn scan_roll(
             // matches the existing frontend contract (it sets scanDone = true on
             // receipt) and is harmless to repeat on a re-arm: the second receipt
             // is an idempotent no-op set, not a second "scan started" signal.
-            let _ = app_for_task.emit("roll-done", ());
+            let _ = app_for_task.emit(
+                "roll-done",
+                RollDone {
+                    generation,
+                    detector_problem,
+                },
+            );
 
             // Clear-then-recheck handshake, mirroring the job worker's. Clear
             // the flag before re-resolving frames_to_scan, so any open_roll that
@@ -319,7 +338,10 @@ pub(crate) fn scan_roll(
             if next_generation == generation {
                 next_indices.retain(|i| !failed_indices.contains(i));
             }
-            if next_indices.is_empty() {
+            // A swapped-in roll goes round even with nothing to scan: its own
+            // scan_roll call was turned away, so its roll-done has to come
+            // from here.
+            if next_indices.is_empty() && next_generation == generation {
                 break 'rearm;
             }
 
@@ -347,6 +369,7 @@ pub(crate) fn scan_roll(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::detect;
 
     fn fixture_detector() -> std::path::PathBuf {
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))

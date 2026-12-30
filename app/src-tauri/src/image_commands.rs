@@ -9,7 +9,9 @@ use crate::heal_pipeline::{
     detect_probs, ensure_healed, CachePaths, HealInputs, Healed, Origin, SourceFrame, Step,
 };
 use crate::images::{self, build_prob_pyramid_u8, ImageInfo, Images, Prepared};
-use crate::{detect, emit_tiles_revised, masks, models, roll, stamp_or_skip, Progress};
+use crate::{
+    detect, emit_tiles_revised, load_detector_file, masks, models, roll, stamp_or_skip, Progress,
+};
 
 #[tauri::command]
 pub(crate) async fn open_image(
@@ -75,11 +77,8 @@ pub(crate) fn close_image(state: State<'_, Mutex<Images>>, id: u64) -> Result<()
 }
 
 #[tauri::command]
-pub(crate) fn load_detector(
-    state: tauri::State<'_, detect::DetectorState>,
-    path: String,
-) -> Result<(), String> {
-    state.load(std::path::Path::new(&path))
+pub(crate) fn load_detector(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    load_detector_file(&app, std::path::Path::new(&path))
 }
 
 #[derive(serde::Serialize, Clone)]
@@ -96,7 +95,6 @@ async fn run_detect(
     app: &tauri::AppHandle,
     images: &State<'_, Mutex<Images>>,
     roll: &State<'_, roll::RollState>,
-    detector: &State<'_, detect::DetectorState>,
     id: u64,
 ) -> Result<DetectReport, String> {
     let (frame, level_dims) = {
@@ -114,12 +112,12 @@ async fn run_detect(
     let cache_path = roll
         .frame_for_image(id)?
         .map(|(roll_dir, file_name)| roll::probs_cache_path(&roll_dir, &file_name));
-    let detector = detector.inner().clone(); // DetectorState is Clone over an Arc
+    let models = models(app);
     let app_for_progress = app.clone();
     let (probs, detector_hash, pyramid) = tauri::async_runtime::spawn_blocking(move || {
         // Progress narrates tile by tile, mirroring run_heal's per-defect
         // heal-progress emit.
-        let (probs, hash) = detect_probs(&detector, &frame, cache_path.as_deref(), &mut |step| {
+        let (probs, hash) = detect_probs(&models, &frame, cache_path.as_deref(), &mut |step| {
             if let Step::Detected { done, total } = step {
                 let _ =
                     app_for_progress.emit("detect-progress", DetectProgress { id, done, total });
@@ -159,10 +157,9 @@ pub(crate) async fn detect(
     app: tauri::AppHandle,
     images: State<'_, Mutex<Images>>,
     roll: State<'_, roll::RollState>,
-    detector: State<'_, detect::DetectorState>,
     id: u64,
 ) -> Result<DetectReport, String> {
-    let result = run_detect(&app, &images, &roll, &detector, id).await;
+    let result = run_detect(&app, &images, &roll, id).await;
     let _ = app.emit("app-progress", Progress { id, stage: "ready" });
     result
 }

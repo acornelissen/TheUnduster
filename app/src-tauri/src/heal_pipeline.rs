@@ -74,10 +74,17 @@ pub(crate) struct HealInputs {
     pub(crate) strokes: Vec<Stroke>,
 }
 
+/// Shown for a frame that needs the detector when there is none.
+const NO_DETECTOR: &str = "No dust detector is installed. Paint over the marks to heal them.";
+
 /// Cheap handles to both models.
 #[derive(Clone)]
 pub(crate) struct Models {
     pub(crate) detector: DetectorState,
+    /// Why the last detector load failed, if it did. No detector at all is a
+    /// normal state in which painted marks still heal; one that is there but
+    /// broken is a fault the operator has to hear about.
+    pub(crate) detector_error: Option<String>,
     pub(crate) inpainter: InpainterState,
 }
 
@@ -100,6 +107,18 @@ fn digest(
 }
 
 impl Models {
+    /// Why nothing can be detected right now, in words for the operator;
+    /// None when a detector is loaded.
+    pub(crate) fn detector_problem(&self) -> Option<String> {
+        if self.detector.hash().is_some() {
+            return None;
+        }
+        Some(match &self.detector_error {
+            Some(e) => format!("The dust detector failed to load: {e}"),
+            None => NO_DETECTOR.to_string(),
+        })
+    }
+
     /// The digest a heal made right now from these inputs would carry: what a
     /// resident heal, a cached one or a recorded export must match to count
     /// as current. Reads the hash mirrors, never the models: a running heal
@@ -193,21 +212,25 @@ fn run_detector(
 /// Dust probabilities for `frame` and the hash of the detector that made
 /// them: from `cache` when it has them, else from a model run.
 pub(crate) fn detect_probs(
-    detector: &DetectorState,
+    models: &Models,
     frame: &SourceFrame,
     cache: Option<&Path>,
     progress: OnStep,
 ) -> Result<(Vec<u8>, [u8; 32]), String> {
-    match cached_probs(detector.hash(), frame, cache) {
+    if let Some(problem) = models.detector_problem() {
+        return Err(problem);
+    }
+    match cached_probs(models.detector.hash(), frame, cache) {
         Some(hit) => Ok(hit),
-        None => run_detector(detector, frame, cache, progress),
+        None => run_detector(&models.detector, frame, cache, progress),
     }
 }
 
 /// Healed pixels for `frame` that match `inputs` and the loaded models,
 /// taking the cheapest source that has them: the registry's heal, the heal
 /// cache, then a fresh heal from the registry's probabilities, the
-/// probabilities cache, or a model run.
+/// probabilities cache, or a model run. With no detector installed the
+/// painted strokes alone are healed.
 pub(crate) fn ensure_healed(
     images: &Mutex<Images>,
     models: &Models,
@@ -225,6 +248,11 @@ pub(crate) fn ensure_healed(
     // Right unless this heal ends up running a detector loaded since, which
     // brings its own hash.
     let detector_hash = models.detector.hash();
+    if detector_hash.is_none() && (models.detector_error.is_some() || inputs.strokes.is_empty()) {
+        return Err(models
+            .detector_problem()
+            .unwrap_or_else(|| NO_DETECTOR.to_string()));
+    }
     let mut resident_probs = None;
     if let Some(id) = frame.resident {
         let images = images.lock().map_err(|e| e.to_string())?;
@@ -266,20 +294,22 @@ pub(crate) fn ensure_healed(
 
         let probs_cache = cache.map(|c| c.probs.as_path());
         let from_probs = |probs: &[u8]| images::threshold_mask_from_probs(probs, threshold);
-        let (detected, detector_hash) = if let Some((probs, hash)) = resident_probs {
-            (from_probs(&probs), hash)
+        let (width, height) = (frame.image.width, frame.image.height);
+        let (detected, detector_hash) = if detector_hash.is_none() {
+            (vec![false; width as usize * height as usize], None)
+        } else if let Some((probs, hash)) = resident_probs {
+            (from_probs(&probs), Some(hash))
         } else if let Some((probs, hash)) = cached_probs(detector_hash, frame, probs_cache) {
-            (from_probs(&probs), hash)
+            (from_probs(&probs), Some(hash))
         } else {
             if progress(Step::DetectStarted).is_break() {
                 return Err("heal cancelled".to_string());
             }
             let (probs, hash) = run_detector(&models.detector, frame, probs_cache, progress)?;
-            (from_probs(&probs), hash)
+            (from_probs(&probs), Some(hash))
         };
-        let provenance = provenance_with(Some(detector_hash));
+        let provenance = provenance_with(detector_hash);
 
-        let (width, height) = (frame.image.width, frame.image.height);
         let mask =
             masks::compose_heal_mask(detected, width, height, HEAL_DILATE_RADIUS, &inputs.strokes);
         if progress(Step::HealStarted).is_break() {
@@ -349,6 +379,7 @@ mod tests {
             fd_io::encode(&dir.path().join(NAME), &img).unwrap();
             let models = Models {
                 detector: DetectorState::default(),
+                detector_error: None,
                 inpainter: InpainterState::default(),
             };
             models
@@ -554,6 +585,52 @@ mod tests {
                 &mut |_| ControlFlow::Continue(()),
             );
             assert!(result.is_err_and(|e| e.contains("threshold")));
+        }
+    }
+    #[test]
+    fn without_a_detector_painted_marks_still_heal() {
+        let mut setup = Setup::new();
+        setup.models.detector = DetectorState::default();
+        let painted = inputs(vec![dab(30.0, 20.0)]);
+        let (healed, detected) = setup.heal(&setup.decode(), &painted);
+        assert!(!detected);
+        let (original, image, mask) = healed.parts;
+        assert!(mask[at(30, 20)] && !mask[at(0, 0)]);
+        assert_ne!(original.data, image.data);
+        // Cached like any other heal, and badged by the same digest.
+        let (again, _) = setup.heal(&setup.decode(), &painted);
+        assert_eq!(again.origin, Origin::Cache);
+        // A detector installed later finds more, so that heal is no longer it.
+        setup
+            .models
+            .detector
+            .load(&fixture("tiny-detector.onnx"))
+            .unwrap();
+        let (fresh, detected) = setup.heal(&setup.decode(), &painted);
+        assert_eq!((fresh.origin, detected), (Origin::Fresh, true));
+    }
+
+    #[test]
+    fn a_frame_with_nothing_to_heal_says_what_is_missing() {
+        let mut setup = Setup::new();
+        setup.models.detector = DetectorState::default();
+        let error = |setup: &Setup, strokes| {
+            ensure_healed(
+                &setup.images,
+                &setup.models,
+                &setup.decode(),
+                &inputs(strokes),
+                None,
+                &mut |_| ControlFlow::Continue(()),
+            )
+            .err()
+        };
+        assert_eq!(error(&setup, vec![]).as_deref(), Some(NO_DETECTOR));
+        // Installed but broken is a fault, strokes or not: healing only the
+        // strokes would pass for a complete heal.
+        setup.models.detector_error = Some("bad file".to_string());
+        for strokes in [vec![], vec![dab(30.0, 20.0)]] {
+            assert!(error(&setup, strokes).is_some_and(|e| e.contains("bad file")));
         }
     }
 }

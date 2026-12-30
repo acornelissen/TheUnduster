@@ -15,6 +15,7 @@
     thumbVersions = {},
     jobStates = {},
     healedCached = {},
+    scanning,
     onSelect,
   }: {
     frames: FrameInfo[];
@@ -29,6 +30,9 @@
      * render no pip -- the common case (never healed, or the registry
      * doesn't hold live tiles and no cache probe has confirmed one). */
     healedCached?: Record<number, boolean>;
+    /** The roll scan is still running, so a frame without a defect count is
+     * waiting for one. Afterwards it is a frame that never got one. */
+    scanning: boolean;
     onSelect: (index: number) => void;
   } = $props();
 
@@ -67,7 +71,7 @@
     if (frame.defect_count !== null) {
       parts.push(`${frame.defect_count} ${frame.defect_count === 1 ? "defect" : "defects"}`);
     } else {
-      parts.push("scanning");
+      parts.push(scanning ? "scanning" : "not checked for dust");
     }
     if (frame.approved) parts.push("approved");
     if (frame.exported) parts.push("exported");
@@ -119,7 +123,7 @@
           onload={(e) => ((e.currentTarget as HTMLImageElement).style.visibility = "visible")}
         />
         {#if frame.defect_count === null}
-          <span class="spinner" aria-hidden="true"></span>
+          {#if scanning}<span class="spinner" aria-hidden="true"></span>{/if}
         {:else}
           <span
             class="badge defect-chip"

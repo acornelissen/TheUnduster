@@ -371,8 +371,10 @@
   });
 
   $effect(() => {
-    const un = listen("roll-done", () => {
+    const un = listen<{ generation: number; detector_problem: string | null }>("roll-done", (e) => {
+      if (e.payload.generation !== rollGeneration) return; // the replaced roll's scan
       scanDone = true;
+      if (e.payload.detector_problem) pushError(e.payload.detector_problem);
       // Queue-idle re-probe: catches any heal caches that came to exist
       // (e.g. from a previous session, or an operator-triggered heal that
       // raced the open-time batch probe) without waiting for the operator
@@ -1543,11 +1545,7 @@
       return;
     }
     // Single-image mode only from here on (the roll branch above always
-    // returns): healing needs live probabilities computed for this session.
-    if (!detected) {
-      pushError("Run detection before healing");
-      return;
-    }
+    // returns). Like a heal job, `heal_frame` detects first when it has to.
     healing = true;
     healProgress = null;
     // Snapshot BEFORE the await: the slider and brush stay live during a
@@ -2106,6 +2104,7 @@
       {thumbVersions}
       {jobStates}
       {healedCached}
+      scanning={!scanDone}
       onSelect={selectFrame}
     />
   {/if}
