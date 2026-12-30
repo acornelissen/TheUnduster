@@ -27,8 +27,8 @@ pub const DETECT_ALGO_VERSION: u32 = 2;
 /// Healing: dilation, stroke rasterising, grouping, fill, grain, inpainting
 /// windows.
 pub const HEAL_ALGO_VERSION: u32 = 2;
-/// Display pyramid: tone mapping to 8 bits, downsampling.
-pub const PYRAMID_ALGO_VERSION: u32 = 1;
+/// Display pyramid: colour conversion, reduction to 8 bits, downsampling.
+pub const PYRAMID_ALGO_VERSION: u32 = 2;
 
 pub const PROBS_MAGIC: &[u8; 8] = b"UNDPROB1";
 /// 3: algorithm version in the header, checksummed payload.
