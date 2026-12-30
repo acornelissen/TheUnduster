@@ -141,7 +141,7 @@ issues and discussion shape it, and help on any of it is welcome.
 ### Near-term
 
 - **More formats and defect types.** Broaden file-format and bit-depth support,
-  and extend detection beyond dust and scratches to defects like hairs, mold,
+  and extend detection beyond dust, hairs and scratches to defects like mold
   and water spots.
 - **Batch and workflow polish.** Faster batch processing, better export presets,
   richer undo/history, and general UX refinement.

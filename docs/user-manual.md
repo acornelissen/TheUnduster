@@ -31,6 +31,10 @@ When nothing is open, the window shows an empty state with a hint to drop a scan
 
 If a scan can't be opened, whatever you had open stays on screen. If one frame of a roll can't be opened, the window shows the reason and a "Try again" button; you can move on to other frames as usual, and you can only approve a frame while you are looking at it.
 
+A scan that was saved on its side, with a note on how to turn it, is shown upright. The file itself isn't turned, and neither is the export: it carries the same note.
+
+If the status bar says "Colours are approximate", TheUnduster couldn't use the colour profile in the scan, so what you see may be off. This is about the screen only. The export keeps the scan's own colours and profile.
+
 ## Choosing the film type
 
 Dust on a negative turns light once the picture is inverted. On a slide, or on a negative that wasn't inverted, it stays dark. TheUnduster can't tell which you have, so it asks once when you open a roll or a single scan:
@@ -221,7 +225,7 @@ If you use speech input, single letters can set off shortcuts by accident. Turn 
 ## Tips
 
 - When no scan is open, the empty state reminds you that you can drop a scan or a roll folder anywhere in the window.
-- Use the `+`/`-` keys, the zoom buttons in the bottom-right corner of the image, or your trackpad's pinch gesture to zoom. `0` fits the whole image to the window; `1` jumps to 100%.
+- Use the `+`/`-` keys, the zoom buttons on the image, or your trackpad's pinch gesture to zoom. `0` fits the whole image to the window; `1` jumps to 100%.
 - If you have Reduce Motion turned on in macOS, TheUnduster respects it — the filmstrip skips its smooth-scrolling animation and jumps straight to the selected frame instead.
 
 ## Current limits

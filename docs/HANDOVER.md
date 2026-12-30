@@ -1,16 +1,16 @@
 # TheUnduster — Handover
 
-Snapshot for a fresh Claude Code session. Updated 2026-07-12 (cancellation + backlog sweep landed).
+Snapshot for a fresh Claude Code session. Updated 2026-12-30 (the modernisation, epic 530, landed).
 
 ## Where things stand
 
-- Branch `main`, working tree clean apart from `.beads/interactions.jsonl` (a passive bd export, leave it). The 2026-07-11/12 sessions landed a large sweep — highlights:
-  - **Job/export cancellation (1jc)**: queue-panel row cancel + cancel-all; cooperative abort via `ControlFlow` progress callbacks (per defect / per tile / between export stages); `job-cancelled` event; no partial files, nothing committed on abort.
-  - **Model download UX (np6, 36w)**: progress bar + MB counter, stall timeout, cancel button, per-pid temp + startup sweep. The dev fixture is now called the "placeholder model" everywhere, and the status bar always names the healing engine (LaMa / placeholder model / without the model).
-  - **Export skip (jhk)**: export provenance recorded in the sidecar; "Export approved" skips unchanged frames, shift-click forces all. Per-frame engine receipts in the log (80i).
-  - **Correctness**: activation-time stamps travel with registry pixels to every cache write (02y); classical_fill onion-peels to the core of large defects (cm2); one failed frame no longer re-drains the scan (sol).
-  - **Perf/hygiene**: sidecar writes moved off the roll mutex with an ordered-write guard (vd5); last sync CCL off the Images lock (u98); capped component walk (csb); stale cache-temp sweeps (ckv).
-  - **UI/a11y pass (dm2)**: register, separators, designed disabled state, chip contrast, always-mounted ARIA panels, filmstrip accessible names, distinct export icon.
+- Branch `main`. Epic 530 (December 2026) brought the app up to date:
+  - **Detection works.** film-dust, a third-party model, is downloaded on a click and told the film type; marks have a smallest size, an outline along long scratches, and can be removed one by one or by area.
+  - **One heal path.** `ensure_healed` serves the screen, the queue and the export. Narrow defects are filled with a tone membrane plus donor grain, wide ones by LaMa.
+  - **Exports are checked and keep the scan's metadata.** A heal nobody has looked at is held back, a file the app did not write is not replaced unasked, and JPEG scans become TIFF unless chosen otherwise.
+  - **The shell is closed.** Per-command permissions, a strict content security policy, no navigation out of the app, pinned and checked model files, limits on what the decoders accept.
+  - **It is a Mac app.** Bundle, icon, menu bar, log file, licence notices, and CI that audits every week.
+  - **The real commands and the real App.svelte are under test**: `end_to_end.rs` and `app/src/*.test.ts`.
 - The app is a macOS Tauri 2 + Svelte 5 desktop tool over a Rust engine that removes dust/scratches from scanned film: scan a roll -> review -> detect (neural) -> adjust sensitivity -> brush corrections -> heal (LaMa inpainting) -> approve -> export.
 - Two halves of the product have very different maturity:
   - **Healing/brushing/export: real and solid.** LaMa inpainting, bit-exact outside the mask, grain re-synthesis. Tonality-agnostic (works on negatives and positives alike).
@@ -18,11 +18,7 @@ Snapshot for a fresh Claude Code session. Updated 2026-07-12 (cancellation + bac
 
 ## Suggested first task
 
-No P1 open. Everything doable without Albert's input or the trained model has been swept. Albert's decisions from 2026-07-12 are recorded on the beads: 4wj was to ship download-on-first-run with auto colour/bw variant selection (what landed: see below); vem shipped (Reset/Delete roll data menu items); fuj shipped (wipe compare); obr closed (superseded by CoreML + 1jc cancellation). What remains:
-
-- **The release detector (4wj) is in**: film-dust, downloaded on a click, with the film type asked instead of worked out from the scan. Still open: 3uz (CoreML-vs-CPU benchmark, possible now), jb2 (IR channel), and a model of our own.
-- **Deferred pending a decision to invest**: rcb — its PURE state-machine decisions are now extracted and tested (lib/jobstate.ts, lib/heal.ts); the remaining async-sequencing items (activation guard, loader clearing, mode-switch, ring gating) needed a component harness, which exists now: `app/src/*.test.ts` run the real App.svelte in jsdom against the fake backend in `app/src/test/backend.ts`. Deferred 2026-07-12 — see the bead note.
-- **Needs the running app / hardware**: jn3 (profile the tile protocol under pan/zoom), fag (Windows port).
+Try the app on real film. Everything below was tested on made-up rolls, eight small public frames and a mocked backend; nobody has yet opened a roll from a real scanner in the packaged app. `bd list` has the open work; the beads labelled `human` need a scan or a decision from Albert.
 
 ## How work is done here (match this)
 
@@ -37,7 +33,7 @@ No P1 open. Everything doable without Albert's input or the trained model has be
 
 ## Architecture orientation
 
-- `app/src/` — Svelte 5 (runes) frontend. `App.svelte` (~1750 lines) holds the whole workflow state machine: roll/frame state, the background job queue mirror (`jobStates`), all the Tauri event listeners, activation sequencing. `lib/Viewer.svelte` is the WebGL viewer (tiles, rings, brush). `lib/status.ts`, `lib/queue.ts`, `lib/toasts.ts`, `lib/drop.ts`, `lib/detections.ts` are the pure, tested helpers.
+- `app/src/` — Svelte 5 (runes) frontend. `App.svelte` (~2,500 lines) holds the whole workflow state machine: roll/frame state, the background job queue mirror (`jobStates`), all the Tauri event listeners, activation sequencing. `lib/Viewer.svelte` is the WebGL viewer (tiles, rings, brush). `lib/status.ts`, `lib/queue.ts`, `lib/toasts.ts`, `lib/drop.ts`, `lib/detections.ts` are the pure, tested helpers.
 - `app/src-tauri/src/` — Rust backend. `lib.rs` (setup and menu). Commands by theme: `image_commands.rs`, `roll_commands.rs`, `activation.rs` (pixels into the registry, eviction), `scan.rs` (the roll scan), `export_commands.rs`. `heal_pipeline.rs` (`ensure_healed`, the one path from a scan to healed pixels). `job_worker.rs` (the single worker: detect/heal/export/prefetch job kinds). `images.rs` (the in-memory registry: native image + display pyramid + u8 probs + healed parts, LRU-evicted against a budget of a quarter of the machine's memory, 2 to 12 GB). `cache.rs` (three on-disk codecs — probs, heal, pyramid — all header/stamp/zstd with corrupt-delete vs mismatch-keep discipline). `roll.rs` (per-roll sidecar `.unduster/`, generation-guarded state). `detect.rs` (DetectorState CoreML-first, InpainterState CPU-only). `models.rs` (the table of downloadable models, their state, and the checked load) and `model_download.rs`. `jobs.rs` (the queue). `end_to_end.rs` (tests only: a small roll through the real commands, worker and caches on Tauri's mock runtime; commands it calls are generic over `tauri::Runtime`).
 - `engine/crates/` — `fd-io` (image decode/encode), `fd-tiles` (display pyramids + `quantize_prob`/`threshold_mask_u8`), `fd-infer` (ONNX detection, tiled, per-tile progress), `fd-heal` (tiered healing: `texture.rs` fills narrow defects with a tone membrane plus donor grain, LaMa windows take the wide ones and those no donor fits, `grain.rs` tops up LaMa's grain from nearby film; `windows.rs` places windows over masked pixels only). Judge any change to it with `cargo run --release -p fd-heal --example heal_bench -- sheet.png [lama.onnx]`, and bump the heal algorithm version, or old caches keep serving the old pixels.
 - `training/` — Python/uv pipeline (harvest defects, train the U-Net detector, export ONNX, benchmark). Nothing ships except the exported `.onnx`. `DATA.md` is the capture checklist (now covers both film polarities + optional IR channel).
@@ -64,6 +60,7 @@ No P1 open. Everything doable without Albert's input or the trained model has be
 - **A mark filter is shared by display and heal.** `MarkFilter` (sensitivity and smallest mark) goes through `images::marked_pixels` for both, so what has no circle does not heal. It is part of the heal digest; a smallest mark of 0 or 1 is left out of it, which keeps the heals made before it existed.
 - **A removed mark is an erase stroke, nothing else.** So undo, the sidecar and the heal can not disagree about it. Do not keep a second list. The viewer hides a mark at once when one stroke covers it completely (`detections.ts`); the exact answer, by pixel and for unlisted marks too, comes from the `components` command, which takes the strokes (`masks::not_erased`). What the viewer hides must be gone for the backend too, never the other way round. A long mark is erased along a line (`Stroke::radii`), not as a box.
 - **Only the view turns a scan.** An EXIF orientation reaches the screen through `viewport.ts` (`imageToScreen`, `screenToImage`, `toImage` for steps) and the thumbnails through `scan.rs`. Pixels, strokes, marks, sidecars and exports are always in the coordinates of the stored image, so never swap width and height or turn a point anywhere else.
+- **A side panel takes its room, it does not cover.** Log, Queue and Models share `.side-panel`, and `.beside-panel` narrows the rest of the window. Drawn on top, a panel hides the buttons at the right: zoom, export, and the answers to the questions below the picture.
 - **A command needs a permission.** A new one goes in `lib.rs`, in `COMMANDS` in `build.rs`, in `capabilities/default.json` and in `ipc.ts`; `ipc.test.ts` compares the four. Only the main window has a capability.
 - **The content security policy only bites in a built app.** In `tauri dev`, Vite serves the page without it. No inline script, no `style` attribute in markup (Svelte's `style:` is fine, it goes through the DOM), nothing assigned over a name that `Object.prototype` has. What the policy blocks is in the log file.
 - **The menu bar only names actions.** `menu.rs` sends an item's id, and `App.svelte` runs it like the shortcut of that name. The webview gets a cmd key first and the menu only what it leaves alone, so an accelerator that is also in `shortcuts.ts` must belong to the same action (`menu.test.ts`), and plain letters never go in the menu.
@@ -88,18 +85,18 @@ No P1 open. Everything doable without Albert's input or the trained model has be
 - **Cancellation is cooperative and flag-decided** (1jc): engine progress callbacks return `ControlFlow`; the worker records the running job under the same lock cancel requests take, clears the flag before each job, and decides job-cancelled vs job-error by the flag, not by matching error strings. File writes are never interrupted mid-write.
 - **The dev fixture inpainter is a mean-fill stub, not LaMa.** In debug builds, if LaMa is not installed or fails to load, `models::load_at_startup` loads `engine/fixtures/tiny-inpaint.onnx` via `InpainterState::load_fixture` — a mean-fill stub that produces flat grey fills on large brush strokes. This is reported honestly: `model_status` says `healing: "placeholder"`, the status bar and the Heal button title warn, and a real-LaMa load failure toasts (release too). But the underlying behaviour is unchanged — if you heal in a dev build without real LaMa, results are stub-quality by design. Download real LaMa to heal for real. Caches made by the stub correctly miss when LaMa arrives (provenance binds the model hash — do not special-case this).
 
-## Landed but pending Albert's manual gate (likely fine, just unconfirmed)
+## Not tried yet
 
-- **1cy** u8 probs retention (~650MB/frame saved) and **2vf** detect per-tile progress — both implemented, reviewed clean, awaiting a gate before formal close.
-- Heal window batching (gmn), the pyramid disk cache (3e5), nav-lag fix (89m), active ring + delete (04k), healed indicator (696) — all landed and reviewed; the last app session confirmed the earlier UI passes but the newest batch (healed indicator especially — green pips on filmstrip thumbs for previously-healed frames) wants a look.
+- A roll straight from a scanner: 16-bit files, film frames above 6 megapixels, files with an infrared channel.
+- Clicking through the packaged app: menus, dialogs, drag and drop, downloads over a real connection.
+- Whether the film type hint (almost nothing found on a roll) and the smallest mark suit real grain.
 
 ## Open backlog, prioritized
 
-- **P1**: none open.
-- **P2**: 3uz (CoreML-vs-CPU benchmark, possible now that film-dust is in).
-- **P3**: rcb (deferred — pure decisions tested, component harness in place; see above), jn3 (tile-protocol profiling), fag (Windows port), jb2 (IR channel).
-- Closed in the 07-11/12 sweep: 1jc, np6, 36w, jhk, ckv, 80i, cm2, u98, sol, 02y, dm2, csb, vd5, vem, fuj, obr, 1cy, 2vf.
+- **P2**: ejq (does a scan above 5,400 dpi have to be scaled down for the detector).
+- **P3**: 5ys and jb2 (infrared channel), jn3 (tile-protocol profiling), fag (Windows port).
+- **P4**: 0r0 (LaMa on the graphics processor; a very dirty 24 MP frame takes about 3.5 minutes on the processor).
 
 ## The critical path
 
-The single highest-value thing is not code: Albert capturing the training data (blank-film scans, clean set, labelled benchmark roll per `training/DATA.md`) so the real detector can be trained. The plumbing is ready — caches are model-hash-keyed and self-invalidate, the benchmark harness scores against a labelled roll and Retouch4me. When the model lands, 4wj (getting it into a release build + variant selection + benchmark-derived thresholds) and 3uz (CoreML parity) become live.
+Real scans, more than code. film-dust covered two thirds of the dust on the public frames, with about one mark in two right, and it misses long, thin scratches. A labelled benchmark roll (`training/DATA.md`) says how it does on Albert's film and what thresholds suit it, and a model of our own has to beat it there. Results are stored under the detector's file and settings, so another model replaces old marks by itself.
