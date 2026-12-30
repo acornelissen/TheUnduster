@@ -38,6 +38,27 @@ describe("keepFocus", () => {
     expect(document.activeElement).toBe($("fallback"));
   });
 
+  it("comes back to a control that was only switched off for a moment", async () => {
+    const button = $("alone") as HTMLButtonElement;
+    button.focus();
+    button.disabled = true;
+    await observed();
+    button.disabled = false;
+    await observed();
+    expect(document.activeElement).toBe(button);
+  });
+
+  it("stays where it went once the operator has pressed a key there", async () => {
+    const button = $("alone") as HTMLButtonElement;
+    button.focus();
+    button.disabled = true;
+    await observed();
+    $("fallback").dispatchEvent(new KeyboardEvent("keydown", { key: "h", bubbles: true }));
+    button.disabled = false;
+    await observed();
+    expect(document.activeElement).toBe($("fallback"));
+  });
+
   it("does not take the focus from where it went", async () => {
     $("alone").focus();
     $("other").focus();

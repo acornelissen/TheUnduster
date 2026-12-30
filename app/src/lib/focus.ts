@@ -12,13 +12,27 @@ export function keepFocus(fallbacks: () => (HTMLElement | null)[]): () => void {
   let last: HTMLElement | null = null;
   // Looked up while the control is still there: it cannot be asked later.
   let surroundings: HTMLElement | null = null;
+  // A control that is switched off, and where its focus went meanwhile. Every
+  // step to another frame switches the toolbar off until the frame is open.
+  let lent: { from: HTMLElement; to: HTMLElement } | null = null;
 
   function onFocus(e: FocusEvent) {
     last = e.target instanceof HTMLElement ? e.target : null;
     surroundings = last?.parentElement?.closest<HTMLElement>("[tabindex='0']") ?? null;
   }
 
+  /** The operator has gone on from where the focus went, so it stays there. */
+  function onUse() {
+    lent = null;
+  }
+
   function restore() {
+    if (lent && !isGone(lent.from)) {
+      const { from, to } = lent;
+      lent = null;
+      if (document.activeElement === to) from.focus();
+      return;
+    }
     if (!last || !isGone(last)) return;
     const focused = document.activeElement;
     if (focused !== document.body && focused !== last && focused !== null) return;
@@ -26,12 +40,16 @@ export function keepFocus(fallbacks: () => (HTMLElement | null)[]): () => void {
     const panel = last.closest("[hidden][id]");
     const opener = panel && document.querySelector<HTMLElement>(`[aria-controls="${panel.id}"]`);
     const next = [opener, surroundings, ...fallbacks()].find((el) => el && !isGone(el));
+    const from = last;
     last = null;
     next?.focus();
+    if (next && from.isConnected) lent = { from, to: next };
   }
 
   const observer = new MutationObserver(restore);
   document.addEventListener("focusin", onFocus);
+  document.addEventListener("keydown", onUse, true);
+  document.addEventListener("pointerdown", onUse, true);
   observer.observe(document.body, {
     subtree: true,
     childList: true,
@@ -39,6 +57,8 @@ export function keepFocus(fallbacks: () => (HTMLElement | null)[]): () => void {
   });
   return () => {
     document.removeEventListener("focusin", onFocus);
+    document.removeEventListener("keydown", onUse, true);
+    document.removeEventListener("pointerdown", onUse, true);
     observer.disconnect();
   };
 }

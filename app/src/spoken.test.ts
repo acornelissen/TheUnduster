@@ -61,6 +61,25 @@ describe("the focus", () => {
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Unapprove" }));
   });
 
+  it("is still on the approve button after a step to the next frame", async () => {
+    await openRoll();
+    screen.getByRole("button", { name: "Approve" }).focus();
+    let opened = (_: unknown) => {};
+    backend.on("activate_frame", () => new Promise((resolve) => (opened = resolve)));
+    await press(".");
+    await settled();
+    expect(document.activeElement).toBe(screen.getByRole("application"));
+    opened({
+      id: 200,
+      width: 4000,
+      height: 3000,
+      levels: [{ width: 4000, height: 3000 }],
+      revs: { healed: 0, probs: 0 },
+    });
+    await settled();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Approve" }));
+  });
+
   it("goes to the image when a panel with it closes", async () => {
     await openRoll();
     await backend.emit("export-held", { index: 1, generation: GENERATION });
