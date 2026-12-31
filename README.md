@@ -23,30 +23,30 @@ Under the hood it's a Tauri 2 + Svelte 5 frontend over a Rust engine. The dust d
 
 ## Screenshots
 
-These show an earlier version of the window. New ones are on their way.
-
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/images/detection.png" width="100%" alt="TheUnduster with a scanned film frame open; red circles mark each detected dust spot and scratch, and a filmstrip of the roll runs along the bottom">
-      <br><sub>Detection marks dust and scratches with red circles.</sub>
+      <img src="docs/images/marks.jpg" width="100%" alt="TheUnduster with a colour scan of a mountain lake open. Red circles mark 14 specks of dust in the sky, the panel on the right has a large Clean this frame button, and the frames of the roll run along the bottom.">
+      <br><sub>Look over the marks, then clean the frame.</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/images/roll-filmstrip.png" width="100%" alt="Browsing a roll of black and white scans; the filmstrip along the bottom shows every frame in the folder with its defect count">
-      <br><sub>A roll is a folder of scans; the filmstrip tracks every frame.</sub>
+      <img src="docs/images/cleaned.jpg" width="100%" alt="The same scan without the dust. The panel asks whether it looks right, and the large button now says Looks good, next frame.">
+      <br><sub>See the result, then go on to the next frame.</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/images/heal-before.png" width="100%" alt="Close-up of a scan before healing: dozens of dust spots across the frame, each circled by the detector">
-      <br><sub>Before: detected defects, up close.</sub>
+      <img src="docs/images/close-before.jpg" width="100%" alt="Close-up of a black and white scan of a lighthouse: the grey sky is full of small white specks.">
+      <br><sub>Before: a sky full of specks, at full size.</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/images/heal-after.png" width="100%" alt="The same close-up after healing: the dust spots are gone and the surface is clean">
-      <br><sub>After: the same area healed with LaMa inpainting.</sub>
+      <img src="docs/images/close-after.jpg" width="100%" alt="The same close-up after cleaning: the bright specks in the sky are gone, and only very fine ones are left.">
+      <br><sub>After: the bright specks are gone and the grain is still there.</sub>
     </td>
   </tr>
 </table>
+
+The [user manual](docs/user-manual.md) has more.
 
 ## Repository layout
 

@@ -50,6 +50,8 @@ Dust on a negative turns light once the picture is inverted. On a slide, or on a
 - **Negative, inverted to a positive**: dust shows as light specks. This is what most scanning software gives you for negatives.
 - **Slide, or a negative as it was scanned**: dust shows as dark specks.
 
+![A roll that was just opened. The panel beside the picture asks what kind of film it is, with a Look for dust button below the two answers.](images/film-type.jpg)
+
 Zoom in on a speck if you're not sure. The question waits beside the picture; you can look around, go through the frames and paint before you answer. Your last answer is filled in, but nothing is looked for until you click "Look for dust". "Not now" puts the question away; "Look for dust" brings it back.
 
 The roll remembers its film type. To change it, click the film type at the top of the window (or press `f`), then use the new type for the whole roll or for the frame you're on. Setting it for the roll also resets the frames you had set apart. The dust is looked for again; what you painted stays, and frames you had checked ask for another look.
@@ -65,6 +67,8 @@ Red circles appear around anything it found, a long scratch gets an outline alon
 **How much to clean** decides how much gets marked. Drag it towards "Less" if too much of the picture is marked, towards "More" if dust is left out. The circles and the count follow at once. While the app is working them out again, the circles dim briefly.
 
 **Click a mark to keep it as it is.** It loses its circle and won't be cleaned. Undo brings it back.
+
+![A colour scan with red circles around the dust in the sky. The panel says there are 14 marks to clean.](images/marks.jpg)
 
 When you zoom out, marks that lie close together share one double circle, so the picture stays visible. Click it, or zoom in, and each gets its own again.
 
@@ -87,7 +91,11 @@ These are under "More options" in the panel:
 - **Ignore specks smaller than** leaves out marks below a size, counted in pixels of the scan. Grain is often marked as hundreds of tiny specks; raise it until only real dust has a circle. What has no circle isn't cleaned either, even if it has a red tint.
 - **Previous mark** and **Next mark** (`shift-z` and `z`) go from one mark to the next, the largest and surest first, so you can stop once only specks are left. The mark you're on turns amber, and the panel says how big it is and how sure the detector is. "Keep this mark", `delete` or `backspace` leaves it as it is.
 - **Keep marks in an area** (`r`): drag over an area, then click "Keep these marks" or press `delete`. The circles turn amber first, so you can see which ones. Holding shift while you drag does the same without the button, and `enter` selects everything in view.
+
+  ![A box drawn over a hillside and part of a lake. The 24 marks inside it are amber, those in the sky are still red, and the panel has a button that says Keep these 24 marks.](images/keep-area.jpg)
 - **Compare before and after** (`c`) splits the cleaned picture: before on the left of the divider, after on its right. Drag it, or press `tab` until it's highlighted and use the arrow keys. Shift makes bigger steps.
+
+  ![A lighthouse against a grey sky, split by a vertical divider. The sky on the left has white specks, the sky on the right is clean.](images/compare.jpg)
 
 A mark is kept together with a narrow rim around it. If another mark lies in that rim it's kept too: its circle turns amber as well, and the panel says so.
 

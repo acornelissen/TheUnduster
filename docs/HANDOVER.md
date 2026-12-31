@@ -99,7 +99,7 @@ Measure the app on real film. The owner has tried the built app and approved the
 ## Open backlog, prioritized
 
 - **P2**: ejq (does a scan above 5,400 dpi have to be scaled down for the detector).
-- **P3**: 3j4 (new screenshots for the README and manual), 5ys and jb2 (infrared channel), jn3 (tile-protocol profiling), fag (Windows port).
+- **P3**: 5ys and jb2 (infrared channel), jn3 (tile-protocol profiling), fag (Windows port).
 - **P4**: 0r0 (LaMa on the graphics processor; a very dirty 24 MP frame takes about 3.5 minutes on the processor).
 
 ## The critical path
