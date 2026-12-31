@@ -2,6 +2,7 @@
 name = "unduster-training"
 version = "0.1.0"
 description = "Offline training pipeline for TheUnduster defect detector"
+license = "GPL-3.0-only"
 requires-python = ">=3.12"
 dependencies = [
     "numpy>=1.26",

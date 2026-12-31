@@ -11,6 +11,7 @@ members = [
 [workspace.package]
 edition = "2021"
 version = "0.1.0"
+license = "GPL-3.0-only"
 
 [workspace.dependencies]
 thiserror = "2"

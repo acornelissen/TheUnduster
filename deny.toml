@@ -33,7 +33,7 @@ allow = [
     "Zlib",
 ]
 
-# The workspace crates carry no licence field and are not published.
+# Our own crates: GPL-3.0-only like the app, and not published.
 [licenses.private]
 ignore = true
 
