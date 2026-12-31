@@ -6,6 +6,8 @@ What changed for people who use TheUnduster. The format follows
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-31
+
 ### Fixed
 
 - An area with more than 2,000 marks that you keep as it is now has a thin outline in the Marks view. Before, a pale shape covered the picture, and the dust in it could stay red.
@@ -38,5 +40,6 @@ The first release, for Macs with Apple silicon and macOS 13.4 or later.
 - When you keep an area with more than 2,000 marks as it is, a pale shape can cover that part of the picture in the Marks view.
 - The infrared channel of a scan isn't used.
 
-[Unreleased]: https://github.com/acornelissen/TheUnduster/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/acornelissen/TheUnduster/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/acornelissen/TheUnduster/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/acornelissen/TheUnduster/releases/tag/v0.1.0
