@@ -68,13 +68,13 @@ If there are more than 200 marks, the smallest are left out: mostly grain, and s
 
 **How much to clean** decides how much gets marked. Drag it towards "Less" if too much of the picture is marked, towards "More" if dust is left out. The circles and the count follow at once. While the app is working them out again, the circles dim briefly.
 
-**Click a mark to keep it as it is.** It loses its circle and won't be cleaned. Undo brings it back.
+**Click a mark to keep it as it is.** It loses its circle and its red tint, and won't be cleaned. Undo brings it back.
 
 ![A colour scan with red circles around the dust in the sky. The panel says there are 36 marks to clean.](images/marks.jpg)
 
 When you zoom out, marks that lie close together share one double circle, so the picture stays visible. Click it, or zoom in, and each gets its own again.
 
-A count of "2,000+" means there are more marks than the app can show. The 2,000 largest and surest get a circle; all of them are cleaned. It usually means too much is marked: drag towards "Less".
+A count of "2,000+" means there are more marks than the app can show. The 2,000 largest and surest get a circle; all of them are cleaned. Then everything the app found is tinted red, also specks below the smallest size, which are not cleaned. It usually means too much is marked: drag towards "Less".
 
 ### Looking at the frame
 
@@ -90,7 +90,7 @@ A count of "2,000+" means there are more marks than the app can show. The 2,000 
 
 These are under "More options" in the panel:
 
-- **Ignore specks smaller than** leaves out marks below a size, counted in pixels of the scan. The app picks a starting size for each frame that has a lot of marks. Raise it if grain still gets circles, or go down to "any size" to clean the finest specks too. A size you set yourself stays. What has no circle isn't cleaned either, even if it has a red tint.
+- **Ignore specks smaller than** leaves out marks below a size, counted in pixels of the scan. The app picks a starting size for each frame that has a lot of marks. Raise it if grain still gets circles, or go down to "any size" to clean the finest specks too. A size you set yourself stays. What has no circle isn't cleaned either.
 - **Previous mark** and **Next mark** (`shift-z` and `z`) go from one mark to the next, the largest and surest first, so you can stop once only specks are left. The mark you're on turns amber, and the panel says how big it is and how sure the detector is. "Keep this mark", `delete` or `backspace` leaves it as it is.
 - **Keep marks in an area** (`r`): drag over an area, then click "Keep these marks" or press `delete`. The circles turn amber first, so you can see which ones. Holding shift while you drag does the same without the button, and `enter` selects everything in view.
 

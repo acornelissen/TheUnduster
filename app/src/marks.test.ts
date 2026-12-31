@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App.svelte";
 import type { Mark, Outline } from "./lib/ipc";
-import { drawnRings } from "./lib/__mocks__/renderer";
+import { drawnRings, drawnTint } from "./lib/__mocks__/renderer";
 import { drag, drawn, framePanel, openRoll, press, settled } from "./test/app";
 import { frame, GENERATION, startBackend, type FakeBackend } from "./test/backend";
 
@@ -118,6 +118,27 @@ describe("the smallest mark a frame starts with", () => {
     await settled();
     expect(slider().getAttribute("aria-valuetext")).toBe("16 px");
     expect(backend.callsTo("components").at(-1)).toMatchObject({ minArea: 16 });
+  });
+});
+
+describe("the red tint", () => {
+  it("is only on marks that will be cleaned", async () => {
+    await openDetectedRoll();
+    await drawn();
+    const at = () => drawnTint()!.within?.map(({ x, y }) => [x, y]);
+    // The 4000 x 3000 image fits the 1000 x 750 canvas at a quarter.
+    expect(at()).toEqual([[255, 255], [752.5, 502.5], [50.5, 75.5]]);
+    await drag([100, 100], [900, 700], { shiftKey: true });
+    await press("Delete");
+    await drawn();
+    expect(at()).toEqual([[50.5, 75.5]]);
+  });
+
+  it("is everywhere when some marks are not listed", async () => {
+    backend.on("components", () => ({ total: 168_000, marks: MARKS }));
+    await openDetectedRoll();
+    await drawn();
+    expect(drawnTint()).toMatchObject({ enabled: true, within: undefined });
   });
 });
 

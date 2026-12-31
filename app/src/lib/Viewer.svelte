@@ -131,6 +131,10 @@
     detected ? detections : (bboxes ?? []).map((bbox) => ({ bbox })),
   );
   const shown = $derived(withoutErased(listed, strokes));
+  /** There are more marks than `listed` has. */
+  const unlisted = $derived(
+    detected ? detectedTotal > listed.length : listed.length >= MAX_LISTED,
+  );
   // Index into `shown` of the mark z and shift-z selected; -1 for none.
   let current = $state(-1);
   const selected = $derived(shown[current]);
@@ -550,7 +554,6 @@
     }
     const places: MarkPlace[] = [...chosen];
     // With more marks than the list holds, the area has some without a ring.
-    const unlisted = detected ? detectedTotal > listed.length : listed.length >= MAX_LISTED;
     if (region && unlisted) places.push({ bbox: region });
     const next = pushStroke(strokes, redoStrokes, eraseMarks(places));
     // Where the mark after the removed one ends up in the shorter list.
@@ -636,7 +639,16 @@
       // Only over the scan: on the cleaned frame they would cover what the
       // operator is there to see.
       const marksShown = showing === "marks";
-      const tint = { enabled: marksShown, threshold: overlay.threshold };
+      const project = (marks: MarkPlace[], minR: number) => ringsFor(marks, view(), minR);
+      // Red is what will be cleaned: not the specks that are too small, nor a
+      // mark that is kept. Where that is not known the tint goes everywhere:
+      // with marks that are not listed, and while the slider moves.
+      const known = !unlisted && !(refreshPending && overlay.minArea <= 1);
+      const tint = {
+        enabled: marksShown,
+        threshold: overlay.threshold,
+        within: known ? project(shown, 0) : undefined,
+      };
       if (wipeActive) {
         // Original left of the divider, healed right; each pass clears and
         // draws only its own scissored band, then a thin line marks the
@@ -663,7 +675,6 @@
       // the operator can see the drawn circles are stale rather than trusting
       // them at full strength.
       const alpha = refreshPending ? 0.35 : 1.0;
-      const project = (marks: MarkPlace[], minR: number) => ringsFor(marks, view(), minR);
       // Rings go with the marks at every zoom rather than vanishing above 50%
       // zoom -- the operator twice reported the old zoom cutoff as a bug.
       if (marksShown) {

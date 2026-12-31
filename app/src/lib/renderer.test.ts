@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { TextureStore, TileRenderer } from "./renderer";
+import { ringQuads, TextureStore, TileRenderer } from "./renderer";
 import type { TileRef } from "./viewport";
 
 describe("TextureStore", () => {
@@ -44,6 +44,23 @@ describe("TextureStore.clear", () => {
     expect(store.get("a")).toBeUndefined();
     store.put("c", 3, 1000); // usage reset, so no spurious eviction
     expect(store.get("c")).toBe(3);
+  });
+});
+
+describe("ringQuads", () => {
+  const corners = (verts: Float32Array) =>
+    [...new Set(Array.from({ length: verts.length / 4 }, (_, i) =>
+      `${Math.round(verts[i * 4])},${Math.round(verts[i * 4 + 1])}`,
+    ))].sort();
+
+  it("covers a round mark with a square and 2 px more", () => {
+    expect(corners(ringQuads([{ x: 50, y: 40, r: 8 }]))).toEqual(["40,30", "40,50", "60,30", "60,50"]);
+  });
+
+  it("covers a scratch with a strip along it, whichever way it runs", () => {
+    expect(corners(ringQuads([{ x: 50, y: 40, r: 3, arm: [0, 25] }]))).toEqual(
+      ["45,10", "45,70", "55,10", "55,70"],
+    );
   });
 });
 
@@ -137,6 +154,19 @@ describe("TileRenderer", () => {
     canvas.calls.length = 0;
     draw();
     expect(count(canvas.calls, "drawArrays")).toBe(1);
+  });
+
+  it("tints only inside the marks it is given", async () => {
+    const { canvas, renderer, load } = setup();
+    await load();
+    const drawn = (within?: { x: number; y: number; r: number }[]) => {
+      canvas.calls.length = 0;
+      renderer.draw([tile], 100, 100, { enabled: true, threshold: 0.5, within });
+      return ["drawArrays", "stencilFunc"].map((name) => count(canvas.calls, name));
+    };
+    expect(drawn()).toEqual([1, 0]); // everywhere
+    expect(drawn([])).toEqual([1, 0]); // plain, there is nothing to tint
+    expect(drawn([{ x: 1, y: 1, r: 1 }])).toEqual([3, 2]); // plain, marks, tinted
   });
 
   it("does not keep a tile that arrives while the context is lost", async () => {

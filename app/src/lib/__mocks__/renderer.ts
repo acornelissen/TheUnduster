@@ -1,6 +1,7 @@
 /** Stands in for the WebGL renderer in component tests (jsdom has no canvas).
  * Keeps what the last frame drew, so a test can see what the operator would. */
 
+import type { Tint } from "./../renderer";
 import type { Ring } from "./../viewport";
 
 export interface DrawnRings {
@@ -18,6 +19,11 @@ export function restoreContext() {
 }
 
 let lastFrame: DrawnRings[] = [];
+let lastTint: Tint | undefined;
+
+export function drawnTint(): Tint | undefined {
+  return lastTint;
+}
 
 export function drawnRings(): DrawnRings[] {
   return lastFrame;
@@ -33,8 +39,9 @@ export class TileRenderer {
   restart() {
     this.onRestart(broken.reason);
   }
-  draw() {
+  draw(_tiles: unknown, _width: number, _height: number, tint: Tint) {
     lastFrame = [];
+    lastTint = tint;
   }
   drawRings(rings: Ring[], color: number[]) {
     lastFrame.push({ rings, color });

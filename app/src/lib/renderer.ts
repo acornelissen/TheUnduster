@@ -120,6 +120,44 @@ export interface StrokeSegment {
   r: number;
 }
 
+export interface DrawnTile {
+  path: string;
+  probPath: string | null;
+  corners: TileRef["corners"];
+  width: number;
+  height: number;
+}
+
+/** How to tint what the detector found. */
+export interface Tint {
+  enabled: boolean;
+  threshold: number;
+  /** Only inside these marks, in screen px; everywhere if left out. */
+  within?: Ring[];
+}
+
+/** A zoomed-out tile's pixel can reach this far beyond the mark it shows. */
+const TINT_PAD = 2;
+
+/** Two triangles over each ring, along its line if it has one, as the x, y,
+ * u, v of the tile program. */
+export function ringQuads(rings: Ring[]): Float32Array {
+  const verts = new Float32Array(rings.length * 6 * 4);
+  rings.forEach(({ x, y, r, arm = [0, 0] }, i) => {
+    const length = Math.hypot(...arm);
+    const [cos, sin] = length > 0 ? [arm[0] / length, arm[1] / length] : [1, 0];
+    const across = r + TINT_PAD;
+    const along = length + across;
+    const corners = [[-1, -1], [1, -1], [-1, 1], [1, -1], [1, 1], [-1, 1]];
+    corners.forEach(([a, b], corner) => {
+      const at = (i * 6 + corner) * 4;
+      verts[at] = x + a * along * cos - b * across * sin;
+      verts[at + 1] = y + a * along * sin + b * across * cos;
+    });
+  });
+  return verts;
+}
+
 /** Byte-budgeted LRU keyed by tile URL path. Generic over the texture type
  * so the eviction logic is unit-testable without a GL context. */
 export class TextureStore<T> {
@@ -202,7 +240,7 @@ export class TileRenderer {
   onRestart: (error: string | null) => void = () => {};
 
   constructor(canvas: HTMLCanvasElement) {
-    const gl = canvas.getContext("webgl2");
+    const gl = canvas.getContext("webgl2", { stencil: true });
     if (!gl) throw new Error("WebGL2 unavailable");
     this.gl = gl;
     this.textures.onEvict = (t) => gl.deleteTexture(t);
@@ -361,23 +399,19 @@ export class TileRenderer {
 
   /** Draw one frame. tiles come from visibleTiles(), coarse first.
    * overlay.enabled/threshold drive uniforms only — never triggers a fetch;
-   * prob textures already hold raw probabilities fetched via ensure().
+   * prob textures already hold raw probabilities fetched via ensure(). They
+   * say nothing about the size of a mark or whether it is kept, so
+   * `overlay.within` says where the marks are that count.
    *
    * `clip`, when given, scissors the whole pass (clear included) to the
    * horizontal band [x0, x1) in canvas px: the wipe compare calls draw()
    * twice — original tiles clipped left of the divider, healed tiles
    * clipped right — and each pass clears only its own band. */
   draw(
-    tiles: {
-      path: string;
-      probPath: string | null;
-      corners: TileRef["corners"];
-      width: number;
-      height: number;
-    }[],
+    tiles: DrawnTile[],
     canvasW: number,
     canvasH: number,
-    overlay: { enabled: boolean; threshold: number },
+    overlay: Tint,
     clip?: { x0: number; x1: number },
   ): void {
     const gl = this.gl;
@@ -390,11 +424,10 @@ export class TileRenderer {
       gl.scissor(Math.round(clip.x0), 0, Math.max(0, Math.round(clip.x1 - clip.x0)), canvasH);
     }
     gl.clearColor(0.15, 0.15, 0.15, 1);
-    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
     gl.useProgram(this.program);
     gl.uniform2f(gl.getUniformLocation(this.program, "viewport"), canvasW, canvasH);
     gl.uniform1f(gl.getUniformLocation(this.program, "threshold"), overlay.threshold);
-    gl.uniform1f(gl.getUniformLocation(this.program, "overlayOn"), overlay.enabled ? 1 : 0);
     gl.uniform1i(gl.getUniformLocation(this.program, "tile"), 0);
     gl.uniform1i(gl.getUniformLocation(this.program, "probs"), 1);
     const posLoc = gl.getAttribLocation(this.program, "pos");
@@ -404,6 +437,35 @@ export class TileRenderer {
     gl.enableVertexAttribArray(uvLoc);
     gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 16, 0);
     gl.vertexAttribPointer(uvLoc, 2, gl.FLOAT, false, 16, 8);
+    const within = overlay.enabled ? overlay.within : undefined;
+    if (within) {
+      this.drawTiles(tiles, false);
+      if (within.length > 0) {
+        // Marks the rings in the stencil buffer, and tints only there.
+        gl.enable(gl.STENCIL_TEST);
+        gl.stencilFunc(gl.ALWAYS, 1, 0xff);
+        gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE);
+        gl.colorMask(false, false, false, false);
+        gl.bufferData(gl.ARRAY_BUFFER, ringQuads(within), gl.STREAM_DRAW);
+        gl.drawArrays(gl.TRIANGLES, 0, within.length * 6);
+        gl.colorMask(true, true, true, true);
+        gl.stencilFunc(gl.EQUAL, 1, 0xff);
+        gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+        this.drawTiles(tiles, true);
+        gl.disable(gl.STENCIL_TEST);
+      }
+    } else {
+      this.drawTiles(tiles, overlay.enabled);
+    }
+    if (clip) {
+      gl.disable(gl.SCISSOR_TEST);
+    }
+  }
+
+  /** The part of draw() for the tiles themselves; draw() sets up the rest. */
+  private drawTiles(tiles: DrawnTile[], tinted: boolean): void {
+    const gl = this.gl;
+    gl.uniform1f(gl.getUniformLocation(this.program, "overlayOn"), tinted ? 1 : 0);
     for (const t of tiles) {
       const tex = this.ensure(t.path, t.width, t.height);
       if (!tex) continue;
@@ -419,15 +481,12 @@ export class TileRenderer {
       gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STREAM_DRAW);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, tex);
-      const probTex = overlay.enabled && t.probPath
+      const probTex = tinted && t.probPath
         ? this.ensure(t.probPath, t.width, t.height, { single: true })
         : undefined;
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, probTex ?? this.zeroTex);
       gl.drawArrays(gl.TRIANGLES, 0, 6);
-    }
-    if (clip) {
-      gl.disable(gl.SCISSOR_TEST);
     }
   }
 
