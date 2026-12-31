@@ -58,6 +58,8 @@ describe("the smallest mark", () => {
     await press(",");
     await settled();
     expect(slider().getAttribute("aria-valuetext")).toBe("8 px");
+    // Also saved, though the frame was left right after.
+    await waitFor(() => expect(backend.callsTo("set_frame_threshold")).toHaveLength(1));
   });
 });
 
@@ -90,6 +92,9 @@ describe("the smallest mark a frame starts with", () => {
     await found(0, 32);
     await settled();
     expect(slider().getAttribute("aria-valuetext")).toBe("8 px");
+    await waitFor(() =>
+      expect(backend.callsTo("set_frame_threshold")).toMatchObject([{ index: 0, minArea: 8 }]),
+    );
   });
 
   it("goes with the marks of another detector", async () => {
