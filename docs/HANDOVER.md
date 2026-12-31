@@ -4,7 +4,7 @@ Snapshot for a fresh Claude Code session. Updated 2026-12-31 (the modernisation,
 
 ## Where things stand
 
-- Branch `main`. Epic 530 (December 2026) brought the app up to date:
+- Branch `main`, first released as v0.1.0 on 2026-12-31. Epic 530 (December 2026) brought the app up to date:
   - **Detection works.** film-dust, a third-party model, is downloaded on a click and told the film type; marks have a smallest size, an outline along long scratches, and can be removed one by one or by area.
   - **One heal path.** `ensure_healed` serves the screen, the queue and the export. Narrow defects are filled with a tone membrane plus donor grain, wide ones by LaMa.
   - **Exports are checked and keep the scan's metadata.** A heal nobody has looked at is held back, a file the app did not write is not replaced unasked, and JPEG scans become TIFF unless chosen otherwise.
@@ -19,7 +19,7 @@ Snapshot for a fresh Claude Code session. Updated 2026-12-31 (the modernisation,
 
 ## Suggested first task
 
-Measure the app on real film. The owner has tried the built app and approved the new window, but everything below was tested on made-up rolls, 15 small public frames and a mocked backend, and nobody has measured the detector on scans straight from a scanner. `bd list` has the open work; the beads labelled `human` need a scan or a decision from Albert.
+Measure the app on real film. The owner has tried the built app and approved the new window, and the starting size of the smallest mark was checked on ten of the owner's full-size scans and 13 public pairs. But nobody has measured on labelled scans straight from a scanner how much of the dust the detector finds. `bd list` has the open work; the beads labelled `human` need a scan or a decision from Albert.
 
 ## How work is done here (match this)
 

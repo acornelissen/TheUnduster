@@ -23,6 +23,10 @@ The first release, for Macs with Apple silicon and macOS 13.4 or later.
 - Keyboard shortcuts for everything you do often.
 - Your scans stay on your Mac and are never changed. Both models are downloaded only when you click, and checked before they are used.
 
+### Credits
+
+- film-dust and film-dedust by Wojciech Gradkowski and contributors, LaMa by Roman Suvorov and others, converted by Carve, and the film damage research of Daniela Ivanova, John Williamson and Paul Henderson. The [README](https://github.com/acornelissen/TheUnduster#credits) has all of them, and Help > Third-Party Notices every licence.
+
 ### Known issues
 
 - The app isn't notarised by Apple, so macOS blocks it the first time. The [user manual](https://github.com/acornelissen/TheUnduster/blob/main/docs/user-manual.md#if-macos-refuses-to-open-the-app) says how to open it.

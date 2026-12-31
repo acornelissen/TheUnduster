@@ -81,6 +81,6 @@ jobs:
           mv TheUnduster.zip "$file"
           {
             scripts/release-notes.sh "$version"
-            printf '\nSHA-256 of `%s`: `%s`\n' "$file" "$(sha256sum "$file" | cut -d' ' -f1)"
+            printf '\nSHA-256 of %s: %s\n' "$file" "$(sha256sum "$file" | cut -d' ' -f1)"
           } > notes.md
           gh release create "$TAG" "$file" --verify-tag --title "TheUnduster $version" --notes-file notes.md
