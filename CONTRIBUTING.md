@@ -17,10 +17,11 @@ By taking part in this project you agree to abide by the
   the problem before the solution.
 - **Improve the docs.** The [user manual](docs/user-manual.md) and this file can
   always be clearer.
-- **Help train the detector.** The defect detector is not trained yet — the app
-  ships a fixture model, so it won't catch real defects until a model is trained
-  on real film. Labelled scans and training work are the biggest open need. See
-  [`training/`](training/README.md) and `training/DATA.md`.
+- **Help make the detector better.** The app uses film-dust, a third-party model
+  that found about two thirds of the dust on small public test frames. It misses
+  long, thin scratches most of all, and marks some detail that isn't dust. Labelled scans, to measure it and to train a model of our
+  own, are the biggest open need. See [`training/`](training/README.md) and
+  [`training/DATA.md`](training/DATA.md).
 - **Write code.** See the setup below.
 
 ## Development setup

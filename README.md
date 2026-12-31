@@ -3,9 +3,15 @@
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 ![Platform: Apple Silicon macOS](https://img.shields.io/badge/platform-Apple%20Silicon%20macOS-black.svg)
 
-TheUnduster is a macOS desktop app that finds and removes dust and scratches from scanned film. It's a Tauri 2 + Svelte 5 frontend over a Rust engine. Defect detection runs a neural network through ONNX Runtime, using CoreML on Apple Silicon with a CPU fallback. Healing uses LaMa inpainting. Both models are downloaded from inside the app, on a click. The app targets Apple Silicon Macs first.
+TheUnduster is a macOS desktop app that finds and removes dust and scratches from scanned film. Open a scan or a whole roll, and for each frame:
 
-See [docs/user-manual.md](docs/user-manual.md) for how to use the app.
+1. The app marks the dust it finds.
+2. You look the marks over, change what's wrong, and click "Clean this frame".
+3. You compare the result with the scan and check the frame off.
+
+Then you export the frames you checked. Nothing is cleaned until you ask for it, and your scans are never changed. Outside the repairs an export keeps every pixel as it was, unless you choose to save as JPEG, which compresses the picture again. The [user manual](docs/user-manual.md) explains it all.
+
+Under the hood it's a Tauri 2 + Svelte 5 frontend over a Rust engine. The dust detector is a neural network that runs through ONNX Runtime, using CoreML on Apple silicon with a CPU fallback. Small marks are filled from the film around them, larger ones by LaMa, an inpainting model. Both models are downloaded from inside the app, on a click. The app targets Apple silicon Macs first.
 
 > **Project status: the dust detector suggests marks that need a look.**
 > The app uses film-dust, a third-party model. On eight public test frames it
@@ -16,6 +22,8 @@ See [docs/user-manual.md](docs/user-manual.md) for how to use the app.
 > training help are especially welcome.
 
 ## Screenshots
+
+These show an earlier version of the window. New ones are on their way.
 
 <table>
   <tr>
@@ -111,17 +119,17 @@ uv run pytest
 
 Neither model is bundled, and nothing is downloaded without a click. The app fetches each from a pinned address and verifies it against a pinned SHA-256, then and at every start, before it's used (`app/src-tauri/src/models.rs`).
 
-**Healing: LaMa** (ONNX, 208 MB, Apache-2.0). Until it's downloaded, every defect is filled from the film around it, with no neural inpainting. That works for dust and scratches; large holes over detail come out approximate.
+**Cleaning model: LaMa** (ONNX, 198 MB, Apache-2.0). Until it's downloaded, every mark is filled from the film around it, with no neural inpainting. That works for dust and scratches; large holes over detail come out approximate.
 
-**Detection: film-dust** (ONNX, 12 MB, MIT). It has to be told whether dust shows light (an inverted negative) or dark (a slide, a raw negative), so the app asks for the film type before it looks. Without it you can paint over marks and heal them. Debug builds fall back to small fixture detectors that fire on noise. `training/` holds the pipeline for a model of our own; `training/DATA.md` is the data collection plan.
+**Dust detector: film-dust** (ONNX, 12 MB, MIT). It has to be told whether dust shows light (an inverted negative) or dark (a slide, a raw negative), so the app asks for the film type before it looks. Without it you can paint over dust yourself and clean that. Debug builds fall back to small fixture detectors that fire on noise. `training/` holds the pipeline for a model of our own; `training/DATA.md` is the data collection plan.
 
 ## Working state per roll
 
 When you open a roll (a folder of scans), the app keeps its working state next to your files, in a `.unduster/` directory inside that folder (`app/src-tauri/src/roll.rs`). This holds:
 
-- `roll.json` — per-frame state: sensitivity threshold, approval/export flags, brush strokes, detected defect boxes.
+- `roll.json` — the film type, and per frame: slider settings, brush strokes, the marks found, and whether it was checked and exported.
 - `thumbs/` — filmstrip thumbnails.
-- `cache/` — cached detection probabilities (`.probs`) and healed-pixel deltas (`.heal`), each keyed to the source file's content and the model that produced them, so a changed file or a changed model invalidates the cache automatically (`app/src-tauri/src/cache.rs`).
+- `cache/` — what the detector found (`.probs`), the repaired pixels (`.heal`) and the picture at screen sizes (`.pyr`). Each is tied to the source file, and the first two to the model that made them, so a changed file or model never gets old results (`app/src-tauri/src/cache.rs`).
 
 Nothing here touches your original scan files. The app processes everything on
 your machine — it never uploads your scans and sends no telemetry.
@@ -143,8 +151,8 @@ issues and discussion shape it, and help on any of it is welcome.
 - **More formats and defect types.** Broaden file-format and bit-depth support,
   and extend detection beyond dust, hairs and scratches to defects like mold
   and water spots.
-- **Batch and workflow polish.** Faster batch processing, better export presets,
-  richer undo/history, and general UX refinement.
+- **Batch and workflow polish.** Faster batch processing and better export
+  presets.
 - **Infrared (IR) channel handling.** Read the infrared channel that many film
   scanners capture alongside RGB (Digital ICE and similar), where dust and
   scratches show up directly because they block infrared. Use it as a defect

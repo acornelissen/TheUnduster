@@ -37,7 +37,7 @@ You can open a single scan or a whole roll (a folder of scans).
 
 Once something is open, both are behind the "Open..." button at the top left.
 
-If a scan can't be opened, whatever you had open stays on screen. If one frame of a roll can't be opened, the window shows the reason and a "Try again" button; you can move on to other frames as usual, and you can only check off a frame while you are looking at it.
+If a scan can't be opened, whatever you had open stays on screen. If one frame of a roll can't be opened, the window shows the reason and a "Try again" button. You can move on to other frames as usual, but a frame that isn't on screen can't be checked off.
 
 A scan that was saved on its side, with a note on how to turn it, is shown upright. The file itself isn't turned, and neither is the export: it carries the same note.
 
@@ -245,7 +245,7 @@ If you use speech input, single letters can set off shortcuts by accident. Turn 
 ## Tips
 
 - Use the `+`/`-` keys, the zoom buttons on the image, or your trackpad's pinch gesture to zoom. `0` fits the whole image to the window; `1` jumps to 100%.
-- If you have Reduce Motion turned on in macOS, TheUnduster respects it — the filmstrip skips its smooth-scrolling animation and jumps straight to the selected frame instead.
+- If you have Reduce Motion turned on in macOS, TheUnduster follows it: the filmstrip jumps straight to the selected frame instead of scrolling smoothly.
 
 ## Current limits
 

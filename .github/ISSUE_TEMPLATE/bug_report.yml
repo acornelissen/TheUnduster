@@ -13,7 +13,7 @@ body:
     attributes:
       label: What happened?
       description: What did you do, what did you expect, and what happened instead?
-      placeholder: I opened a roll and clicked Detect, and the app...
+      placeholder: I opened a roll and clicked "Clean this frame", and the app...
     validations:
       required: true
   - type: textarea
@@ -22,7 +22,7 @@ body:
       label: Steps to reproduce
       placeholder: |
         1. Open a folder of scans
-        2. Set sensitivity to...
+        2. Drag "How much to clean" to...
         3. Click...
     validations:
       required: true

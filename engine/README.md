@@ -3,11 +3,12 @@
 Rust workspace with the four core crates the desktop app is built on.
 
 - fd-io: decode/encode TIFF, PNG, JPEG at 8/16 bit into native-depth
-  pixel buffers (u8/u16, never lossy-converted). ICC passes through for
-  all three formats; EXIF passes through for JPEG. Originals are opened
-  read-only.
-- fd-tiles: display pyramids (2x box downsample to a single 512 tile)
-  and a byte-bounded LRU tile cache.
+  pixel buffers (u8/u16, never lossy-converted). An export carries over
+  the ICC profile and an allowlist of metadata, checked value by value
+  (`metadata.rs` says what is left out). Originals are opened read-only.
+- fd-tiles: display pyramids (2x box downsample to a single 512 tile),
+  converted to sRGB for the screen, and the same for what the detector
+  found. What stays in memory is up to the app.
 - fd-infer: tiled ONNX detection. 512px tiles that overlap by 64px or
   more and fade into each other there, cut straight from the native pixels
   one row of tiles at a time. A `DetectorSpec` says what a model expects
