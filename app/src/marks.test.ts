@@ -70,7 +70,7 @@ describe("the smallest mark a frame starts with", () => {
 
   it("comes with the first search, and the panel says so", async () => {
     await openDetectedRoll();
-    expect(status()).not.toContain("are left out");
+    expect(status()).toContain("Specks of any size are marked.");
     await found(0, 32);
     await found(1, 16);
     await settled();

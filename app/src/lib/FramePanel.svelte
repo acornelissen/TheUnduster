@@ -154,11 +154,11 @@
           oninput={onFilter}
         />
         <div class="ends" aria-hidden="true"><span>Less</span><span>More</span></div>
-        {#if minArea > 1}
-          <p class="fine">
-            Specks smaller than {minAreaLabel(minArea)} are left out. You can change that under More options.
-          </p>
-        {/if}
+        <!-- Always there, or the slider for it would move while it is dragged. -->
+        <p class="fine">
+          {minArea > 1 ? `Specks smaller than ${minAreaLabel(minArea)} are left out.` : "Specks of any size are marked."}
+          You can change that under More options.
+        </p>
       </div>
     {/if}
 
