@@ -21,16 +21,27 @@ Under the hood it's a Tauri 2 + Svelte 5 frontend over a Rust engine. The dust d
 > [`training/`](training/README.md) below. Contributions of labelled scans and
 > training help are especially welcome.
 
+## Download
+
+Get the latest version from the
+[releases page](https://github.com/acornelissen/TheUnduster/releases/latest),
+unpack the zip and move `TheUnduster.app` to your Applications folder. It needs
+a Mac with Apple silicon and macOS 13.4 or later.
+
+The app isn't notarised by Apple, so macOS blocks it the first time. Try to open
+it once, then click "Open Anyway" under System Settings > Privacy & Security.
+[CHANGELOG.md](CHANGELOG.md) lists what is in each version.
+
 ## Screenshots
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/images/marks.jpg" width="100%" alt="TheUnduster with a colour scan of a green valley with a stream open. Red circles mark the dust in the blue sky, the panel on the right has a large Clean this frame button, and the frames of the roll run along the bottom.">
-      <br><sub>Look over the marks, then clean the frame.</sub>
+      <img src="docs/images/marks.jpg" width="100%" alt="TheUnduster with a colour scan of a green valley with a stream open. Red circles mark the dust in the blue sky and a few wrong spots on the trees and stones, the panel on the right has a large Clean this frame button, and the frames of the roll run along the bottom.">
+      <br><sub>Look over the marks, keep what isn't dust, then clean the frame.</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/images/cleaned.jpg" width="100%" alt="The same scan without the dust. The panel asks whether it looks right, and the large button now says Looks good, next frame.">
+      <img src="docs/images/cleaned.jpg" width="100%" alt="The same scan with the dust gone from the sky. The panel asks whether it looks right, and the large button now says Looks good, next frame.">
       <br><sub>See the result, then go on to the next frame.</sub>
     </td>
   </tr>
@@ -41,7 +52,7 @@ Under the hood it's a Tauri 2 + Svelte 5 frontend over a Rust engine. The dust d
     </td>
     <td width="50%" align="center">
       <img src="docs/images/close-after.jpg" width="100%" alt="The same close-up after cleaning: the bright specks in the sky are gone, and only very fine ones are left.">
-      <br><sub>After: the bright specks are gone and the grain is still there.</sub>
+      <br><sub>After, cleaned down to specks of any size: the bright ones are gone and the grain is still there.</sub>
     </td>
   </tr>
 </table>
@@ -83,8 +94,8 @@ cd app && npm install && mise exec -- npm run tauri build
 
 This makes `TheUnduster.app` and a `.dmg` in `target/release/bundle/`, for Apple
 silicon and macOS 13.4 or later, which is what the linked ONNX Runtime needs. CI
-tests on macOS 26 only. The app is signed ad hoc, so macOS blocks a downloaded
-copy until its user allows it under System Settings > Privacy & Security.
+tests on macOS 26 only. The app is signed ad hoc, which is why macOS blocks a
+downloaded copy at first.
 
 The Finder lays out the disk image's window. When it does not answer ("Finder got
 an error"), put `CI=true` in front of the command: that skips the layout.
