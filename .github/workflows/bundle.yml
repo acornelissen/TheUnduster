@@ -1,8 +1,11 @@
 name: Bundle
 
-# On demand: Actions > Bundle > Run workflow.
+# Run by hand (Actions > Bundle > Run workflow) it only builds the app. A version
+# tag also publishes it as a release; docs/HANDOVER.md has the steps.
 on:
   workflow_dispatch:
+  push:
+    tags: ["v*"]
 
 permissions:
   contents: read
@@ -19,6 +22,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check the tag against the version and the changelog
+        if: github.ref_type == 'tag'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(jq -r .version app/src-tauri/tauri.conf.json)
+          [ "$TAG" = "v$version" ] || { echo "::error::$TAG is not v$version"; exit 1; }
+          scripts/release-notes.sh "$version" > /dev/null
       # No build cache here: what people run is built from the sources alone.
       - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
         with:
@@ -43,3 +54,33 @@ jobs:
           path: TheUnduster.zip
           if-no-files-found: error
           retention-days: 14
+
+  release:
+    name: Publish the release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: bundle
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      actions: read # the zip from the job above
+      contents: write # the release
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.run_id }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Publish
+        run: |
+          version=${TAG#v}
+          file="TheUnduster-$version-apple-silicon.zip"
+          gh run download "$RUN_ID" --name TheUnduster-not-notarised
+          mv TheUnduster.zip "$file"
+          {
+            scripts/release-notes.sh "$version"
+            printf '\nSHA-256 of `%s`: `%s`\n' "$file" "$(sha256sum "$file" | cut -d' ' -f1)"
+          } > notes.md
+          gh release create "$TAG" "$file" --verify-tag --title "TheUnduster $version" --notes-file notes.md

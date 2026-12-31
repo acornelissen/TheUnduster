@@ -32,6 +32,15 @@ Measure the app on real film. The owner has tried the built app and approved the
 - **Runtimes via mise** (`mise.toml` per subtree): Node LTS + Rust for `app/`, the same Rust for `engine/`, Python 3.12 + uv for `training/`, all pinned to exact versions. Don't suggest nvm/pyenv/etc.
 - **Development rhythm for non-trivial work** (this repo was built with the superpowers subagent-driven-development skill): write a plan under `docs/superpowers/plans/YYYY-MM-DD-*.md` with complete code and TDD steps, then implement task-by-task with a reviewer pass after each. Even solo, the norms hold: TDD (failing test first), review diffs against the plan, verify fixer claims rather than trusting them. Session artifacts live in `.superpowers/sdd/` (gitignored) — plans, briefs, per-task reports.
 
+## Releasing
+
+1. Set the version in `app/package.json` (and its lock file), `app/src-tauri/tauri.conf.json` and `app/src-tauri/Cargo.toml` (and `Cargo.lock`).
+2. Give the version its own dated section in `CHANGELOG.md`; that section becomes the release notes.
+3. Push, and wait until CI is green: the release does not run the tests again.
+4. `git tag -a v0.1.0 -m "TheUnduster 0.1.0" && git push origin v0.1.0`. `.github/workflows/bundle.yml` then builds the app from the sources alone and publishes the zip. It stops if the tag and the app's version differ, or if the changelog has no section for it.
+
+Don't upload an app built on your own Mac: its binary holds the paths it was built in. Run by hand, the workflow only builds, which is the way to try a change to it.
+
 ## Architecture orientation
 
 - `app/src/` — Svelte 5 (runes) frontend. `App.svelte` (~2,700 lines) holds the whole workflow state machine: roll/frame state, the background job queue mirror (`jobStates`), all the Tauri event listeners, activation sequencing. `lib/Viewer.svelte` is the WebGL viewer (tiles, rings, brush), `lib/FramePanel.svelte` the panel beside it, `lib/Filmstrip.svelte` the frames below. `lib/stage.ts` (what a frame needs next), `lib/status.ts`, `lib/queue.ts`, `lib/toasts.ts`, `lib/drop.ts`, `lib/detections.ts` are the pure, tested helpers.
