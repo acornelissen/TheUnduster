@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App.svelte";
 import type { Mark, Outline } from "./lib/ipc";
-import { drawnRings, drawnTint } from "./lib/__mocks__/renderer";
+import { drawnRings, drawnStrokes, drawnTint } from "./lib/__mocks__/renderer";
 import { drag, drawn, framePanel, openRoll, press, settled } from "./test/app";
 import { frame, GENERATION, startBackend, type FakeBackend } from "./test/backend";
 
@@ -250,6 +250,35 @@ describe("removing marks", () => {
       [796, 796],
       [1204, 1204],
     ]);
+  });
+
+  it("outlines a large area that is kept, and shows the picture in it", async () => {
+    backend.on("components", () => ({ total: 9000, marks: MARKS }));
+    await openDetectedRoll();
+    await drag([200, 200], [300, 300], { shiftKey: true });
+    await press("Delete");
+    await drawn();
+    // The area and the 4 px around it, at a quarter of its size.
+    const [near, far] = [199, 301];
+    const lines = drawnStrokes().filter(({ ax, ay, bx, by }) => Math.hypot(bx - ax, by - ay) > 50);
+    expect(new Set(lines.map(({ ax, ay, bx, by }) => [ax, ay, bx, by].join()))).toEqual(
+      new Set([
+        [near, near, far, near].join(),
+        [far, near, far, far].join(),
+        [far, far, near, far].join(),
+        [near, far, near, near].join(),
+      ]),
+    );
+    // Nothing thick enough to hide the picture.
+    expect(Math.max(...drawnStrokes().map(({ r }) => r))).toBeLessThan(10);
+    // Thousands are left elsewhere, so the tint is everywhere but there.
+    expect(drawnTint()).toMatchObject({ enabled: true, within: undefined });
+    expect(drawnTint()!.except).toContainEqual([near, near, far, far]);
+
+    await press("z", { metaKey: true });
+    await drawn();
+    expect(drawnStrokes()).toEqual([]);
+    expect(drawnTint()!.except).toEqual([]);
   });
 
   it("removes the selected mark and goes on to the next", async () => {

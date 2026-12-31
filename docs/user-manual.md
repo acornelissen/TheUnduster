@@ -94,7 +94,7 @@ These are under "More options" in the panel:
 
 - **Ignore specks smaller than** leaves out marks below a size, counted in pixels of the scan. The app picks a starting size for each frame that has a lot of marks. Raise it if grain still gets circles, or go down to "any size" to clean the finest specks too. A size you set yourself stays. What has no circle isn't cleaned either.
 - **Previous mark** and **Next mark** (`shift-z` and `z`) go from one mark to the next, the largest and surest first, so you can stop once only specks are left. The mark you're on turns amber, and the panel says how big it is and how sure the detector is. "Keep this mark", `delete` or `backspace` leaves it as it is.
-- **Keep marks in an area** (`r`): drag over an area, then click "Keep these marks" or press `delete`. The circles turn amber first, so you can see which ones. Holding shift while you drag does the same without the button, and `enter` selects everything in view.
+- **Keep marks in an area** (`r`): drag over an area, then click "Keep these marks" or press `delete`. The circles turn amber first, so you can see which ones. Holding shift while you drag does the same without the button, and `enter` selects everything in view. If the scan has more than 2,000 marks, a thin outline shows the area you kept.
 
   ![A box drawn over a stream. The 77 marks inside it are amber, those in the sky are still red, and the panel has a button that says Keep these 77 marks.](images/keep-area.jpg)
 - **Compare before and after** (`c`) splits the cleaned picture: before on the left of the divider, after on its right. Drag it, or press `tab` until it's highlighted and use the arrow keys. Shift makes bigger steps.

@@ -134,7 +134,13 @@ export interface Tint {
   threshold: number;
   /** Only inside these marks, in screen px; everywhere if left out. */
   within?: Ring[];
+  /** Where nothing is tinted when it is everywhere else: areas that are kept,
+   * in screen px. */
+  except?: ScreenBox[];
 }
+
+/** Left, top, right and bottom, in screen px. */
+export type ScreenBox = [number, number, number, number];
 
 /** A zoomed-out tile's pixel can reach this far beyond the mark it shows. */
 const TINT_PAD = 2;
@@ -156,6 +162,15 @@ export function ringQuads(rings: Ring[]): Float32Array {
     });
   });
   return verts;
+}
+
+/** Two triangles over each box, in the same form. */
+export function boxQuads(boxes: ScreenBox[]): Float32Array {
+  return new Float32Array(
+    boxes.flatMap(([x0, y0, x1, y1]) =>
+      [[x0, y0], [x1, y0], [x0, y1], [x1, y0], [x1, y1], [x0, y1]].flatMap(([x, y]) => [x, y, 0, 0]),
+    ),
+  );
 }
 
 /** Byte-budgeted LRU keyed by tile URL path. Generic over the texture type
@@ -401,7 +416,8 @@ export class TileRenderer {
    * overlay.enabled/threshold drive uniforms only — never triggers a fetch;
    * prob textures already hold raw probabilities fetched via ensure(). They
    * say nothing about the size of a mark or whether it is kept, so
-   * `overlay.within` says where the marks are that count.
+   * `overlay.within` says where the marks are that count, or
+   * `overlay.except` where they do not.
    *
    * `clip`, when given, scissors the whole pass (clear included) to the
    * horizontal band [x0, x1) in canvas px: the wipe compare calls draw()
@@ -437,19 +453,21 @@ export class TileRenderer {
     gl.enableVertexAttribArray(uvLoc);
     gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 16, 0);
     gl.vertexAttribPointer(uvLoc, 2, gl.FLOAT, false, 16, 8);
-    const within = overlay.enabled ? overlay.within : undefined;
-    if (within) {
+    const { within, except = [] } = overlay;
+    if (overlay.enabled && (within || except.length > 0)) {
       this.drawTiles(tiles, false);
-      if (within.length > 0) {
-        // Marks the rings in the stencil buffer, and tints only there.
+      if (!within || within.length > 0) {
+        // Marks the rings in the stencil buffer, and tints only there. Or the
+        // areas, and tints all but those.
+        const quads = within ? ringQuads(within) : boxQuads(except);
         gl.enable(gl.STENCIL_TEST);
         gl.stencilFunc(gl.ALWAYS, 1, 0xff);
         gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE);
         gl.colorMask(false, false, false, false);
-        gl.bufferData(gl.ARRAY_BUFFER, ringQuads(within), gl.STREAM_DRAW);
-        gl.drawArrays(gl.TRIANGLES, 0, within.length * 6);
+        gl.bufferData(gl.ARRAY_BUFFER, quads, gl.STREAM_DRAW);
+        gl.drawArrays(gl.TRIANGLES, 0, quads.length / 4);
         gl.colorMask(true, true, true, true);
-        gl.stencilFunc(gl.EQUAL, 1, 0xff);
+        gl.stencilFunc(within ? gl.EQUAL : gl.NOTEQUAL, 1, 0xff);
         gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
         this.drawTiles(tiles, true);
         gl.disable(gl.STENCIL_TEST);

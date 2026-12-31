@@ -22,7 +22,7 @@
     type Point,
     type View,
   } from "./viewport";
-  import { TileRenderer, type StrokeSegment } from "./renderer";
+  import { TileRenderer, type ScreenBox, type StrokeSegment } from "./renderer";
   import { healedTilePath, originalTilePath, probTilePath, type TileRevs } from "./tilerevs";
   import {
     stepRadius,
@@ -585,7 +585,42 @@
     return screenToImage(view(), [e.offsetX * dpr, e.offsetY * dpr]);
   }
 
-  /** Image-space stroke -> screen-space capsule segments for drawStrokes(). */
+  /** From this size on screen, in CSS px, a box that is kept gets an outline:
+   * filled, it would hide the picture it keeps. */
+  const OUTLINE_FROM = 24;
+
+  const isLarge = ([x0, y0, x1, y1]: ScreenBox) =>
+    Math.min(x1 - x0, y1 - y0) >= OUTLINE_FROM * dpr;
+
+  /** Where the boxes of the strokes are on the canvas, without the lines. */
+  function strokeBoxes(list: StrokeData[]): ScreenBox[] {
+    const now = view();
+    return list.flatMap(({ boxes, points, radii }) =>
+      points.flatMap((a, i) => {
+        if (!boxes || i % 2 !== 0 || i + 1 >= points.length || (radii?.[i / 2] ?? 0) > 0) return [];
+        return [boxOf(imageToScreen(now, a), imageToScreen(now, points[i + 1]))];
+      }),
+    );
+  }
+
+  /** White on a dark line, to be seen on any picture. */
+  function drawOutlines(boxes: ScreenBox[]) {
+    const edges = boxes.flatMap(([x0, y0, x1, y1]) => [
+      { ax: x0, ay: y0, bx: x1, by: y0 },
+      { ax: x1, ay: y0, bx: x1, by: y1 },
+      { ax: x1, ay: y1, bx: x0, by: y1 },
+      { ax: x0, ay: y1, bx: x0, by: y0 },
+    ]);
+    for (const [r, color] of [
+      [2.5, [0, 0, 0, 0.6]],
+      [1, [1, 1, 1, 0.9]],
+    ] as [number, [number, number, number, number]][]) {
+      renderer?.drawStrokes(edges.map((edge) => ({ ...edge, r })), color, canvas.width, canvas.height);
+    }
+  }
+
+  /** Image-space stroke -> screen-space capsule segments for drawStrokes().
+   * Leaves out the large boxes, which get an outline. */
   function strokeSegments(list: StrokeData[]): StrokeSegment[] {
     const segs: StrokeSegment[] = [];
     const now = view();
@@ -593,7 +628,7 @@
     for (const s of list) {
       if (s.boxes) {
         // The renderer draws lines with round ends; as thick as the box is
-        // narrow, one covers it but for the corners.
+        // narrow, one covers a small box but for the corners.
         for (let i = 0; i + 1 < s.points.length; i += 2) {
           const thick = s.radii?.[i / 2] ?? 0;
           if (thick > 0) {
@@ -601,7 +636,9 @@
             segs.push({ ax, ay, bx, by, r: thick * zoom });
             continue;
           }
-          const [x0, y0, x1, y1] = boxOf(toScreen(s.points[i]), toScreen(s.points[i + 1]));
+          const box = boxOf(toScreen(s.points[i]), toScreen(s.points[i + 1]));
+          if (isLarge(box)) continue;
+          const [x0, y0, x1, y1] = box;
           const r = Math.min(x1 - x0, y1 - y0) / 2;
           segs.push({ ax: x0 + r, ay: y0 + r, bx: x1 - r, by: y1 - r, r });
         }
@@ -644,10 +681,12 @@
       // mark that is kept. Where that is not known the tint goes everywhere:
       // with marks that are not listed, and while the slider moves.
       const known = !unlisted && !(refreshPending && overlay.minArea <= 1);
+      const keptBoxes = marksShown ? strokeBoxes(erases) : [];
       const tint = {
         enabled: marksShown,
         threshold: overlay.threshold,
         within: known ? project(shown, 0) : undefined,
+        except: keptBoxes,
       };
       if (wipeActive) {
         // Original left of the divider, healed right; each pass clears and
@@ -705,22 +744,9 @@
         );
       }
       if (region) {
-        const [ax, ay] = imageToScreen(view(), [region[0], region[1]]);
-        const [bx, by] = imageToScreen(view(), [region[2], region[3]]);
-        const edges = [
-          [ax, ay, bx, ay],
-          [bx, ay, bx, by],
-          [bx, by, ax, by],
-          [ax, by, ax, ay],
-        ].map(([ax, ay, bx, by]) => ({ ax, ay, bx, by, r: 1 }));
-        // White on a dark line, to be seen on any picture.
-        for (const [grow, color] of [
-          [1.5, [0, 0, 0, 0.6]],
-          [0, [1, 1, 1, 0.9]],
-        ] as [number, [number, number, number, number]][]) {
-          const lines = edges.map((edge) => ({ ...edge, r: edge.r + grow }));
-          renderer.drawStrokes(lines, color, canvas.width, canvas.height);
-        }
+        const now = view();
+        const [x0, y0, x1, y1] = region;
+        drawOutlines([boxOf(imageToScreen(now, [x0, y0]), imageToScreen(now, [x1, y1]))]);
       }
       // Strokes go with the marks: together they are what will be cleaned.
       // The in-progress stroke (not yet committed to `strokes`) is appended so
@@ -741,6 +767,8 @@
         if (eraseSegs.length > 0) {
           renderer.drawStrokes(eraseSegs, [0.91, 0.9, 0.89, 0.35], canvas.width, canvas.height);
         }
+        const large = keptBoxes.filter(isLarge);
+        if (large.length > 0) drawOutlines(large);
         if (brushMode !== "off") {
           const [x, y] = imageToScreen(view(), [cursorX, cursorY]);
           renderer.drawRings(

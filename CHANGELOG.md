@@ -6,6 +6,10 @@ What changed for people who use TheUnduster. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- An area with more than 2,000 marks that you keep as it is now has a thin outline in the Marks view. Before, a pale shape covered the picture, and the dust in it could stay red.
+
 ## [0.1.0] - 2026-12-31
 
 The first release, for Macs with Apple silicon and macOS 13.4 or later.

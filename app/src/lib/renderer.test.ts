@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ringQuads, TextureStore, TileRenderer } from "./renderer";
+import { boxQuads, ringQuads, TextureStore, TileRenderer } from "./renderer";
 import type { TileRef } from "./viewport";
 
 describe("TextureStore", () => {
@@ -61,6 +61,14 @@ describe("ringQuads", () => {
     expect(corners(ringQuads([{ x: 50, y: 40, r: 3, arm: [0, 25] }]))).toEqual(
       ["45,10", "45,70", "55,10", "55,70"],
     );
+  });
+});
+
+describe("boxQuads", () => {
+  it("covers a box to its corners and no more", () => {
+    const verts = boxQuads([[10, 20, 50, 40]]);
+    const points = Array.from({ length: 6 }, (_, i) => [verts[i * 4], verts[i * 4 + 1]].join());
+    expect(points).toEqual(["10,20", "50,20", "10,40", "50,20", "50,40", "10,40"]);
   });
 });
 
@@ -167,6 +175,19 @@ describe("TileRenderer", () => {
     expect(drawn()).toEqual([1, 0]); // everywhere
     expect(drawn([])).toEqual([1, 0]); // plain, there is nothing to tint
     expect(drawn([{ x: 1, y: 1, r: 1 }])).toEqual([3, 2]); // plain, marks, tinted
+  });
+
+  it("tints everywhere but in the areas that are kept", async () => {
+    const { canvas, renderer, load } = setup();
+    await load();
+    const drawn = (enabled: boolean, except: [number, number, number, number][]) => {
+      canvas.calls.length = 0;
+      renderer.draw([tile], 100, 100, { enabled, threshold: 0.5, except });
+      return ["drawArrays", "stencilFunc"].map((name) => count(canvas.calls, name));
+    };
+    expect(drawn(true, [])).toEqual([1, 0]);
+    expect(drawn(true, [[0, 0, 1, 1]])).toEqual([3, 2]); // plain, areas, tinted
+    expect(drawn(false, [[0, 0, 1, 1]])).toEqual([1, 0]); // no tint to keep out
   });
 
   it("does not keep a tile that arrives while the context is lost", async () => {
