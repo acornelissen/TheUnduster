@@ -40,5 +40,6 @@ security interest are:
 
 ## Supported versions
 
-This project is under active development and does not yet publish tagged
-releases. Security fixes are applied to the `main` branch.
+Only the [latest release](https://github.com/acornelissen/TheUnduster/releases/latest)
+gets security fixes. They land on the `main` branch first and go out in a new
+release.

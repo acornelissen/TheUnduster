@@ -99,4 +99,5 @@ Please do not open a public issue for security problems. See
 ## License
 
 By contributing, you agree that your contributions are licensed under the
-[GNU General Public License v3.0](LICENSE), the same license as the project.
+[GNU General Public License, version 3 only](LICENSE), the same license as the
+project.

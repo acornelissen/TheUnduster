@@ -21,6 +21,19 @@ Under the hood it's a Tauri 2 + Svelte 5 frontend over a Rust engine. The dust d
 > [`training/`](training/README.md) below. Contributions of labelled scans and
 > training help are especially welcome.
 
+## Credits
+
+TheUnduster stands on the work of others. Thank you to:
+
+- **[film-dust](https://github.com/gradusnikov/film-dust)** by Wojciech Gradkowski and contributors (MIT): the model that finds the dust. The app also contains its contrast filter, rewritten, and fills small marks the way their **[film-dedust](https://github.com/gradusnikov/film-dedust)** (MIT) does.
+- **[LaMa](https://github.com/advimman/lama)** by Roman Suvorov, Elizaveta Logacheva, Anton Mashikhin, Anastasia Remizova, Arsenii Ashukha, Aleksei Silvestrov, Naejin Kong, Harshith Goka, Kiwoong Park and Victor Lempitsky (Apache-2.0): the model that fills larger marks, from [Resolution-robust Large Mask Inpainting with Fourier Convolutions](https://arxiv.org/abs/2109.07161). **[Carve](https://huggingface.co/Carve/LaMa-ONNX)** converted it to ONNX.
+- **Daniela Ivanova, John Williamson and Paul Henderson**: film-dust learned mostly from the dust in their FILM-AA dataset, published with [Simulating analogue film damage to analyse and improve artefact restoration on high-resolution scans](https://doi.org/10.1111/cgf.14749). We compared detectors on their [damaged and restored film scans](https://doi.org/10.6084/m9.figshare.21803304).
+- **[ONNX Runtime](https://github.com/microsoft/onnxruntime)** by Microsoft (MIT), which runs both models, and **[ort](https://github.com/pykeio/ort)** by pyke (MIT or Apache-2.0), which connects it to Rust.
+- **[Tauri](https://tauri.app)** (MIT or Apache-2.0) and **[Svelte](https://svelte.dev)** (MIT), which the app is built with.
+
+The app has the full list, with every licence, under Help > Third-Party Notices
+([source](app/public/third-party-notices.html)).
+
 ## Download
 
 Get the latest version from the
@@ -186,10 +199,15 @@ for questions and ideas. To report a security problem, see
 
 ## License
 
-The work of others that the app contains or downloads is listed, with its terms,
-under Help > Third-Party Notices
-([source](app/public/third-party-notices.html)).
+Copyright © 2026 TheUnduster contributors.
 
 TheUnduster is free software licensed under the
-[GNU General Public License v3.0](LICENSE). You may use, study, share, and modify
-it; if you distribute a modified version, it must stay under the same license.
+[GNU General Public License, version 3 only](LICENSE) (`GPL-3.0-only`). You may
+use, study, share, and modify it; if you distribute a modified version, it must
+stay under the same license. It comes without any warranty.
+
+The two models are not part of the app and keep their own licences: MIT for
+film-dust and Apache-2.0 for LaMa. What they learned from is less clear-cut. LaMa
+was trained on the Places2 photographs, whose terms allow non-commercial research
+and education only, and FILM-AA was published without a licence. If you use
+TheUnduster commercially, decide for yourself whether that matters to you.
