@@ -68,7 +68,7 @@ Red circles appear around anything it found, a long scratch gets an outline alon
 
 **Click a mark to keep it as it is.** It loses its circle and won't be cleaned. Undo brings it back.
 
-![A colour scan with red circles around the dust in the sky. The panel says there are 14 marks to clean.](images/marks.jpg)
+![A colour scan with red circles around the dust in the sky. The panel says there are 36 marks to clean.](images/marks.jpg)
 
 When you zoom out, marks that lie close together share one double circle, so the picture stays visible. Click it, or zoom in, and each gets its own again.
 
@@ -92,7 +92,7 @@ These are under "More options" in the panel:
 - **Previous mark** and **Next mark** (`shift-z` and `z`) go from one mark to the next, the largest and surest first, so you can stop once only specks are left. The mark you're on turns amber, and the panel says how big it is and how sure the detector is. "Keep this mark", `delete` or `backspace` leaves it as it is.
 - **Keep marks in an area** (`r`): drag over an area, then click "Keep these marks" or press `delete`. The circles turn amber first, so you can see which ones. Holding shift while you drag does the same without the button, and `enter` selects everything in view.
 
-  ![A box drawn over a hillside and part of a lake. The 24 marks inside it are amber, those in the sky are still red, and the panel has a button that says Keep these 24 marks.](images/keep-area.jpg)
+  ![A box drawn over a stream. The 30 marks inside it are amber, those in the sky are still red, and the panel has a button that says Keep these 30 marks.](images/keep-area.jpg)
 - **Compare before and after** (`c`) splits the cleaned picture: before on the left of the divider, after on its right. Drag it, or press `tab` until it's highlighted and use the arrow keys. Shift makes bigger steps.
 
   ![A lighthouse against a grey sky, split by a vertical divider. The sky on the left has white specks, the sky on the right is clean.](images/compare.jpg)

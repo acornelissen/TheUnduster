@@ -26,7 +26,7 @@ Under the hood it's a Tauri 2 + Svelte 5 frontend over a Rust engine. The dust d
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/images/marks.jpg" width="100%" alt="TheUnduster with a colour scan of a mountain lake open. Red circles mark 14 specks of dust in the sky, the panel on the right has a large Clean this frame button, and the frames of the roll run along the bottom.">
+      <img src="docs/images/marks.jpg" width="100%" alt="TheUnduster with a colour scan of a green valley with a stream open. Red circles mark the dust in the blue sky, the panel on the right has a large Clean this frame button, and the frames of the roll run along the bottom.">
       <br><sub>Look over the marks, then clean the frame.</sub>
     </td>
     <td width="50%" align="center">
