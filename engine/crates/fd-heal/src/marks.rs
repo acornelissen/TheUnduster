@@ -121,6 +121,23 @@ pub fn find_marks_left(
     }
 }
 
+/// The size in pixels of every mark whose probability is above `threshold`.
+pub fn mark_areas(probs: &[u8], width: u32, height: u32, threshold: u8) -> Vec<u32> {
+    let mut left: Vec<bool> = probs.iter().map(|&p| p > threshold).collect();
+    let mut stack = Vec::new();
+    let mut areas = Vec::new();
+    for start in 0..left.len() {
+        if !left[start] {
+            continue;
+        }
+        let mut area = 0;
+        let take = |i: usize| std::mem::take(&mut left[i]);
+        walk_component(width, height, start, &mut stack, take, |_| area += 1);
+        areas.push(area);
+    }
+    areas
+}
+
 /// How often a mark has to be as long as it is wide to get an outline.
 const LONG: f64 = 2.0;
 

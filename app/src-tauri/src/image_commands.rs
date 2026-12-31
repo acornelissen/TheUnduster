@@ -81,8 +81,12 @@ pub(crate) fn close_image(state: State<'_, Mutex<Images>>, id: u64) -> Result<()
 #[derive(serde::Serialize, Clone)]
 pub(crate) struct DetectReport {
     id: u64,
-    components_at_half: usize,
+    /// The smallest mark to start with, see `images::starting_min_area`.
+    min_area: u32,
 }
+
+/// The sensitivity a single scan opens with in the window.
+const START_THRESHOLD: f32 = 0.5;
 
 /// Runs the fallible body of `detect`. Split out so `detect` can guarantee a
 /// terminal "ready" emit after this resolves, on every exit path (success or
@@ -112,7 +116,7 @@ async fn run_detect(
         .map(|(roll_dir, file_name)| roll::probs_cache_path(&roll_dir, &file_name));
     let models = models(app);
     let app_for_progress = app.clone();
-    let (probs, key, pyramid) = tauri::async_runtime::spawn_blocking(move || {
+    let (probs, key, pyramid, min_area) = tauri::async_runtime::spawn_blocking(move || {
         // Progress narrates tile by tile, mirroring run_heal's per-defect
         // heal-progress emit.
         let (probs, key) =
@@ -124,7 +128,9 @@ async fn run_detect(
                 std::ops::ControlFlow::Continue(())
             })?;
         let pyramid = build_prob_pyramid_u8(&probs, &level_dims);
-        Ok::<_, String>((probs, key, pyramid))
+        let (width, height) = (frame.image.width, frame.image.height);
+        let min_area = images::starting_min_area(&probs, width, height, START_THRESHOLD);
+        Ok::<_, String>((probs, key, pyramid, min_area))
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -140,22 +146,13 @@ async fn run_detect(
         }
     }
     emit_tiles_revised(app, id);
-    // Post-detect component count via the same off-lock spawn_blocking shape
-    // as the components/set_frame_threshold commands: this was the last sync
-    // CCL under the Images lock (TheUnduster-u98). Still primes the memo for
-    // the threshold slider's first render.
-    let half = MarkFilter {
-        threshold: 0.5,
-        min_area: 0,
+    // Primes the memo for the first look at the marks, off the lock.
+    let start = MarkFilter {
+        threshold: START_THRESHOLD,
+        min_area,
     };
-    let components_at_half = compute_components(images, id, half)
-        .await?
-        .unwrap_or_default()
-        .total;
-    Ok(DetectReport {
-        id,
-        components_at_half,
-    })
+    compute_components(images, id, start).await?;
+    Ok(DetectReport { id, min_area })
 }
 
 #[tauri::command]

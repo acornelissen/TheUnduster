@@ -147,12 +147,13 @@ export interface AppEvents {
    * of date. */
   "roll-revised": {
     generation: number;
-    frames: { index: number; threshold: number; look_again: boolean }[];
+    frames: { index: number; threshold: number; min_area: number; look_again: boolean }[];
   };
   "roll-progress": {
     index: number;
     count: number | null;
     bboxes: Bbox[] | null;
+    min_area: number;
     generation: number;
   };
   "roll-frame-error": { index: number; message: string; generation: number };
@@ -197,7 +198,7 @@ export const ipc = {
 
   openImage: (path: string) => invoke<ImageInfo>("open_image", { path }),
   closeImage: (id: number) => invoke<void>("close_image", { id }),
-  detect: (id: number) => invoke<{ id: number; components_at_half: number }>("detect", { id }),
+  detect: (id: number) => invoke<{ id: number; min_area: number }>("detect", { id }),
   /** Of a scan opened by itself. Lets go of what was found as another type. */
   setImageFilm: (id: number, film: Film) => invoke<void>("set_image_film", { id, film }),
   /** The marks that are left with these strokes. */

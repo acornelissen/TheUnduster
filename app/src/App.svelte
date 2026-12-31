@@ -187,6 +187,9 @@
   let viewer: Viewer | undefined = $state();
   let overlay = $state({ enabled: true, threshold: 0.5, minArea: 0 });
 
+  /** What the last detection of the single scan set `overlay.minArea` to. */
+  let scanMinArea = 0;
+
   /** The marks that count on the frame on screen, as the sliders are now. */
   function markFilter(): MarkFilter {
     return { threshold: overlay.threshold, minArea: overlay.minArea };
@@ -493,6 +496,12 @@
     return onEvent("roll-progress", (e) => {
       const frame = frameOf(e);
       if (!frame) return;
+      // The first detection of a frame decides where this starts. One that is
+      // set already stays: a slider move may not be saved yet.
+      if (frame.min_area === 0) {
+        frame.min_area = e.min_area;
+        if (e.index === currentIndex) overlay.minArea = e.min_area;
+      }
       frame.defect_count = e.count;
       frame.error = undefined;
       // Rings for a freshly scanned frame appear immediately; without this
@@ -510,9 +519,10 @@
   $effect(() => {
     return onEvent("roll-revised", (e) => {
       if (!roll || e.generation !== rollGeneration) return;
-      for (const { index, threshold, look_again } of e.frames) {
+      for (const { index, threshold, min_area, look_again } of e.frames) {
         Object.assign(roll.frames[index], {
           threshold,
+          min_area,
           look_again,
           defect_count: null,
           bboxes: null,
@@ -520,7 +530,10 @@
         });
         const heal = healInputs[`roll:${index}`];
         if (heal) heal.outdated = true;
-        if (index === currentIndex) overlay.threshold = threshold;
+        if (index === currentIndex) {
+          overlay.threshold = threshold;
+          overlay.minArea = min_area;
+        }
         if (index === displayedIndex) {
           detected = false;
           liveDefectCount = null;
@@ -1045,6 +1058,8 @@
     detected = false;
     liveDefectCount = null;
     scanFilm = null;
+    overlay.threshold = 0.5;
+    overlay.minArea = scanMinArea = 0;
     // A freshly opened single image is a brand-new registry entry, so this
     // will normally miss (no cached probs to find) -- kept for symmetry with
     // `activateCurrentFrame` and to stay correct if the registry ever learns
@@ -1687,11 +1702,12 @@
     detecting = true;
     detectProgress = null;
     try {
-      // The report's `components_at_half` is a fixed-0.5 count used only for
-      // the backend's own bookkeeping; the immediately following
-      // `refreshDetections` call fetches the live count at the current
-      // slider threshold via `onDetectionsChange`, so it is not read here.
-      await ipc.detect(info.id);
+      const { id } = info;
+      const { min_area } = await ipc.detect(id);
+      if (info?.id !== id) return; // another scan was opened meanwhile
+      // A smallest mark the operator set stays.
+      if (overlay.minArea === scanMinArea) overlay.minArea = min_area;
+      scanMinArea = min_area;
       detected = true;
       // The Viewer's `{#key info.id}` only remounts on an image swap, never
       // on a detect (loading no longer gates on "detecting"), so this handle

@@ -1,4 +1,6 @@
-use fd_heal::{components, drop_small_marks, find_marks, find_marks_left, Mark, Outline};
+use fd_heal::{
+    components, drop_small_marks, find_marks, find_marks_left, mark_areas, Mark, Outline,
+};
 
 const W: u32 = 12;
 const H: u32 = 6;
@@ -33,6 +35,12 @@ fn marks_come_largest_and_surest_first_with_their_size_and_peak() {
             mark([0, 0, 1, 1], 1, 150),
         ]
     );
+}
+
+#[test]
+fn mark_areas_has_the_size_of_every_mark() {
+    assert_eq!(mark_areas(&probs(), W, H, 128), [1, 1, 4, 5]);
+    assert_eq!(mark_areas(&probs(), W, H, 145), [1, 1, 5]);
 }
 
 #[test]

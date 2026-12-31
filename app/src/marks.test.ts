@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { fireEvent, screen, waitFor } from "@testing-library/svelte";
+import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import App from "./App.svelte";
 import type { Mark, Outline } from "./lib/ipc";
 import { drawnRings } from "./lib/__mocks__/renderer";
 import { drag, drawn, framePanel, openRoll, press, settled } from "./test/app";
@@ -57,6 +58,66 @@ describe("the smallest mark", () => {
     await press(",");
     await settled();
     expect(slider().getAttribute("aria-valuetext")).toBe("8 px");
+  });
+});
+
+describe("the smallest mark a frame starts with", () => {
+  const slider = () => screen.getByRole<HTMLInputElement>("slider", { name: /smaller than/ });
+  const found = (index: number, min_area: number) =>
+    backend.emit("roll-progress", { index, count: 3, bboxes: [], min_area, generation: GENERATION });
+
+  it("comes with the first search, and the panel says so", async () => {
+    await openDetectedRoll();
+    expect(status()).not.toContain("are left out");
+    await found(0, 32);
+    await found(1, 16);
+    await settled();
+    expect(slider().getAttribute("aria-valuetext")).toBe("32 px");
+    expect(status()).toContain("Specks smaller than 32 px are left out.");
+    await waitFor(() =>
+      expect(backend.callsTo("components").at(-1)).toMatchObject({ id: 100, minArea: 32 }),
+    );
+    // The app's choice is not the operator's: nothing to save.
+    expect(backend.callsTo("set_frame_threshold")).toEqual([]);
+    await press(".");
+    await settled();
+    expect(slider().getAttribute("aria-valuetext")).toBe("16 px");
+  });
+
+  it("does not replace one that was just set", async () => {
+    await openDetectedRoll();
+    await fireEvent.input(slider(), { target: { value: "3" } });
+    await found(0, 32);
+    await settled();
+    expect(slider().getAttribute("aria-valuetext")).toBe("8 px");
+  });
+
+  it("goes with the marks of another detector", async () => {
+    await openDetectedRoll();
+    await found(0, 32);
+    await backend.emit("roll-revised", {
+      generation: GENERATION,
+      frames: [{ index: 0, threshold: 0.5, min_area: 0, look_again: false }],
+    });
+    await found(0, 8);
+    await backend.emit("job-done", { kind: "detect", index: 0, generation: GENERATION });
+    await settled();
+    expect(slider().getAttribute("aria-valuetext")).toBe("8 px");
+  });
+
+  it("comes with the search of a single scan", async () => {
+    backend.on("components", () => Promise.reject("no detection"));
+    backend.on("detect", ({ id }) => {
+      backend.on("components", () => ({ total: MARKS.length, marks: MARKS }));
+      return { id, min_area: 16 };
+    });
+    backend.on("plugin:dialog|open", () => "/scans/one.tif");
+    render(App);
+    await fireEvent.click(screen.getAllByRole("button", { name: "Open scan" })[0]);
+    await fireEvent.click(await screen.findByRole("button", { name: "Look for dust" }));
+    await settled();
+    expect(slider().getAttribute("aria-valuetext")).toBe("16 px");
+    expect(backend.callsTo("components").at(-1)).toMatchObject({ minArea: 16 });
   });
 });
 

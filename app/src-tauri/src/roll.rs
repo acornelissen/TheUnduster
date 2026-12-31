@@ -27,6 +27,11 @@ pub struct Frame {
     /// Detected marks of fewer pixels are neither shown nor healed.
     #[serde(default)]
     pub min_area: u32,
+    /// What the app set `min_area` to after the first detection. A frame that
+    /// still has it was never adjusted. None before, and in a sidecar from
+    /// before frames got one.
+    #[serde(default)]
+    starting_min_area: Option<u32>,
     #[serde(default)]
     pub approved: bool,
     #[serde(default)]
@@ -134,6 +139,7 @@ impl Frame {
             file_name,
             threshold: default_threshold(),
             min_area: 0,
+            starting_min_area: None,
             approved: false,
             exported: false,
             defect_count: None,
@@ -621,6 +627,7 @@ pub struct FrameInfo {
 pub struct FrameRevision {
     pub index: usize,
     pub threshold: f32,
+    pub min_area: u32,
     pub look_again: bool,
     /// The registry entry to clear of the old detection.
     #[serde(skip)]
@@ -638,21 +645,49 @@ impl Frame {
             .map_or_else(default_threshold, |d| d.threshold)
     }
 
+    /// The smallest mark this frame starts with.
+    fn initial_min_area(&self) -> u32 {
+        self.starting_min_area.unwrap_or(0)
+    }
+
+    /// Counted by a version that started every frame with marks of any size,
+    /// and nobody has done anything with it since.
+    fn is_untouched_old_count(&self) -> bool {
+        self.defect_count.is_some()
+            && self.starting_min_area.is_none()
+            && self.min_area == 0
+            && self.threshold == self.initial_threshold()
+            && !self.approved
+            && !self.exported
+            && self.seen_heal.is_none()
+            && self.strokes.is_empty()
+            && self.redo_strokes.is_empty()
+    }
+
     /// Makes room for what `detector` finds. The count and the marks were
-    /// another detection's, and so was a sensitivity nobody touched. What the
-    /// operator did stays: strokes, a sensitivity they set, and the approval,
-    /// which was given for another picture and says so from now on. False if
-    /// the frame goes by this detection already.
+    /// another detection's, and so were a sensitivity and a smallest mark
+    /// nobody touched. What the operator did stays: strokes, what they set, and
+    /// the approval, which was given for another picture and says so from now
+    /// on. False if the frame goes by this detection already.
     fn adopt(&mut self, key: &[u8; 32], detector: &DetectorId) -> bool {
         let detection = Detection {
             key: crate::export_commands::hex(key),
             threshold: detector.threshold(),
         };
         if self.detection.as_ref() == Some(&detection) {
-            return false;
+            let recount = self.is_untouched_old_count();
+            if recount {
+                self.defect_count = None;
+                self.bboxes = None;
+            }
+            return recount;
         }
         if self.threshold == self.initial_threshold() {
             self.threshold = detection.threshold;
+        }
+        if self.min_area == self.initial_min_area() {
+            self.min_area = 0;
+            self.starting_min_area = None;
         }
         self.defect_count = None;
         self.bboxes = None;
@@ -1076,6 +1111,30 @@ impl RollState {
         Ok(frame.ok_or_else(|| format!("no frame {index}"))?.filter())
     }
 
+    /// Gives frame `index` the smallest mark it starts with, unless it was
+    /// counted before or the operator has set one. Returns the filter to count
+    /// with.
+    pub fn start_min_area(
+        &self,
+        generation: u64,
+        index: usize,
+        min_area: u32,
+    ) -> Result<MarkFilter, String> {
+        let mut guard = self.roll.lock().map_err(|e| e.to_string())?;
+        if self.generation() != generation {
+            return Err("roll changed during detection; result discarded".to_string());
+        }
+        let roll = guard.as_mut().ok_or("no roll open")?;
+        let frame = roll.frames.get_mut(index);
+        let frame = frame.ok_or_else(|| format!("no frame {index}"))?;
+        if frame.defect_count.is_none() && frame.starting_min_area.is_none() && frame.min_area == 0
+        {
+            frame.min_area = min_area;
+            frame.starting_min_area = Some(min_area);
+        }
+        Ok(frame.filter())
+    }
+
     /// Sets a frame's threshold and smallest mark together with the recomputed
     /// component count and boxes, in one sidecar write. The sole setter for a
     /// frame's threshold: the operator's sliders only have fresh counts/bboxes
@@ -1242,6 +1301,7 @@ impl RollState {
                 revised.push(FrameRevision {
                     index,
                     threshold: frame.threshold,
+                    min_area: frame.min_area,
                     look_again: frame.look_again,
                     image_id: frame.image_id,
                     key,
@@ -1582,10 +1642,9 @@ impl RollState {
         let mut guard = self.roll.lock().map_err(|e| e.to_string())?;
         let roll = guard.as_mut().ok_or("no roll open")?;
         for frame in &mut roll.frames {
-            let initial = frame.initial_threshold();
-            if (frame.threshold, frame.min_area) != (initial, 0) {
-                frame.threshold = initial;
-                frame.min_area = 0;
+            let initial = (frame.initial_threshold(), frame.initial_min_area());
+            if (frame.threshold, frame.min_area) != initial {
+                (frame.threshold, frame.min_area) = initial;
                 frame.defect_count = None;
                 frame.bboxes = None;
             }
@@ -1654,6 +1713,102 @@ impl RollState {
 #[cfg(test)]
 mod state_tests {
     use super::*;
+
+    fn first_detection(state: &RollState, min_area: u32, count: usize) {
+        let generation = state.generation();
+        state.start_min_area(generation, 0, min_area).unwrap();
+        state
+            .record_scan_result(generation, 0, Some(count), Some(vec![]), None)
+            .unwrap();
+    }
+
+    fn one_frame_roll() -> (tempfile::TempDir, RollState) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.png"), b"x").unwrap();
+        let state = RollState::default();
+        state.open(dir.path()).unwrap();
+        state
+            .set_film(state.generation(), None, Film::Negative)
+            .unwrap();
+        state.adopt_detector(&DetectorId::numbered(1, 0.5)).unwrap();
+        (dir, state)
+    }
+
+    fn min_area(state: &RollState) -> u32 {
+        state.mark_filter(state.generation(), 0).unwrap().min_area
+    }
+
+    fn set_min_area(state: &RollState, min_area: u32) {
+        let filter = MarkFilter {
+            threshold: default_threshold(),
+            min_area,
+        };
+        let set = state.set_filter_and_components(state.generation(), 0, filter, Some(1), None);
+        assert!(set.unwrap());
+    }
+
+    #[test]
+    fn the_first_detection_sets_the_smallest_mark_and_later_ones_leave_it() {
+        let (dir, state) = one_frame_roll();
+        first_detection(&state, 32, 80);
+        assert_eq!(min_area(&state), 32);
+        first_detection(&state, 8, 300);
+        assert_eq!(min_area(&state), 32);
+
+        // Any size is a choice like every other, also after a restart.
+        set_min_area(&state, 0);
+        state.open(dir.path()).unwrap();
+        first_detection(&state, 32, 80);
+        assert_eq!(min_area(&state), 0);
+
+        state.reset_decisions().unwrap();
+        assert_eq!(min_area(&state), 32);
+    }
+
+    #[test]
+    fn a_new_detector_starts_over_with_a_smallest_mark_nobody_touched() {
+        let (_dir, state) = one_frame_roll();
+        first_detection(&state, 32, 80);
+        let (_, revised, _) = state.adopt_detector(&DetectorId::numbered(2, 0.5)).unwrap();
+        assert_eq!(revised[0].min_area, 0);
+        first_detection(&state, 16, 80);
+        assert_eq!(min_area(&state), 16);
+
+        set_min_area(&state, 64);
+        let (_, revised, _) = state.adopt_detector(&DetectorId::numbered(3, 0.5)).unwrap();
+        assert_eq!(revised[0].min_area, 64);
+        first_detection(&state, 16, 80);
+        assert_eq!(min_area(&state), 64);
+    }
+
+    /// Frames counted before there was a starting size have hundreds of marks.
+    #[test]
+    fn an_old_count_is_made_again_unless_the_frame_was_worked_on() {
+        let detector = DetectorId::numbered(1, 0.5);
+        let counted = || {
+            let (dir, state) = one_frame_roll();
+            let generation = state.generation();
+            state
+                .record_scan_result(generation, 0, Some(900), Some(vec![]), None)
+                .unwrap();
+            (dir, state)
+        };
+        let revised = |state: &RollState| state.adopt_detector(&detector).unwrap().1.len();
+
+        let (_dir, state) = counted();
+        assert_eq!(revised(&state), 1);
+        first_detection(&state, 32, 80);
+        assert_eq!(min_area(&state), 32);
+        assert_eq!(revised(&state), 0);
+
+        let (_dir, state) = counted();
+        state.set_approved(state.generation(), 0, true).unwrap();
+        assert_eq!(revised(&state), 0);
+
+        let (_dir, state) = counted();
+        set_min_area(&state, 8);
+        assert_eq!(revised(&state), 0);
+    }
 
     /// A sidecar as the versions before film-dust wrote it: counted by one of
     /// the repo's own detectors, named by its file hash.

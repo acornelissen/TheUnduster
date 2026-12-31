@@ -13,8 +13,8 @@ use crate::heal_pipeline::{
     detect_probs, ensure_healed, CachePaths, Healed, Origin, SourceFrame, Step,
 };
 use crate::image_commands::{DetectProgress, HealProgress};
-use crate::images::{self, build_prob_pyramid_u8, Images};
-use crate::scan::RollProgress;
+use crate::images::{build_prob_pyramid_u8, Images};
+use crate::scan::{count_marks, RollProgress};
 use crate::{emit_tiles_revised, export, jobs, models, roll, stamp_or_skip};
 
 /// One background job's identity; the payload for the `job-queued`,
@@ -230,7 +230,7 @@ async fn run_job<R: tauri::Runtime>(
             let resident_id = resident.as_ref().and_then(|frame| frame.resident);
             let cache_path = cache_paths.probs;
             let app_for_progress = app.clone();
-            let (probs, key, stamp, pyramid, marks) =
+            let (probs, key, stamp, pyramid, (marks, min_area)) =
                 tauri::async_runtime::spawn_blocking(move || {
                     let frame = match resident {
                         Some(frame) => frame,
@@ -249,16 +249,14 @@ async fn run_job<R: tauri::Runtime>(
                             cancel_check(&app_for_progress)
                         },
                     )?;
-                    // Read after the detection; see scan_once.
-                    let filter = app_for_progress
-                        .state::<roll::RollState>()
-                        .mark_filter(generation, index)?;
-                    let marks = images::components_from_probs(
+                    let marks = count_marks(
+                        &app_for_progress.state::<roll::RollState>(),
+                        generation,
+                        index,
                         &probs,
                         frame.image.width,
                         frame.image.height,
-                        filter,
-                    );
+                    )?;
                     let pyramid = level_dims.map(|dims| build_prob_pyramid_u8(&probs, &dims));
                     Ok::<_, String>((probs, key, frame.stamp, pyramid, marks))
                 })
@@ -339,6 +337,7 @@ async fn run_job<R: tauri::Runtime>(
                     index,
                     count: Some(count),
                     bboxes: Some(bboxes),
+                    min_area,
                     generation,
                 },
             );

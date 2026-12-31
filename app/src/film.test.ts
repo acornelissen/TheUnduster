@@ -29,7 +29,7 @@ const click = (name: string | RegExp) => fireEvent.click(screen.getByRole("butto
 /** The scan counts `count` marks on every frame and ends. */
 async function scanFinds(count: number) {
   for (const index of [0, 1, 2]) {
-    await backend.emit("roll-progress", { index, count, bboxes: [], generation: GENERATION });
+    await backend.emit("roll-progress", { index, count, bboxes: [], min_area: 0, generation: GENERATION });
   }
   await backend.emit("roll-done", { generation: GENERATION, detector_problem: null });
 }
@@ -145,7 +145,7 @@ describe("a roll on which almost nothing was found", () => {
     const message = "not an image";
     await backend.emit("roll-frame-error", { index: 1, message, generation: GENERATION });
     for (const index of [0, 2]) {
-      await backend.emit("roll-progress", { index, count: 3, bboxes: [], generation: GENERATION });
+      await backend.emit("roll-progress", { index, count: 3, bboxes: [], min_area: 0, generation: GENERATION });
     }
     await backend.emit("roll-done", { generation: GENERATION, detector_problem: null });
     expect(hint()).not.toBeNull();
@@ -176,9 +176,9 @@ it("loads the marks of the frame on screen once the scan has them", async () => 
   await click("Look for dust");
   await settled();
   const detects = () => backend.callsTo("enqueue_job").filter((job) => job.kind === "detect");
-  await backend.emit("roll-progress", { index: 1, count: 4, bboxes: [], generation: GENERATION });
+  await backend.emit("roll-progress", { index: 1, count: 4, bboxes: [], min_area: 0, generation: GENERATION });
   expect(detects()).toEqual([]);
-  await backend.emit("roll-progress", { index: 0, count: 4, bboxes: [], generation: GENERATION });
+  await backend.emit("roll-progress", { index: 0, count: 4, bboxes: [], min_area: 0, generation: GENERATION });
   expect(detects()).toEqual([{ kind: "detect", index: 0, front: true }]);
 });
 

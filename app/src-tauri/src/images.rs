@@ -314,6 +314,35 @@ fn mark_list(
     }
 }
 
+/// A frame starts with at most this many marks, if leaving out small ones can
+/// do it.
+const MANY_MARKS: usize = 200;
+
+/// The largest speck left out at the start covers at most one in this many
+/// pixels of the scan. That is about a thousandth of the picture's width
+/// across, or 0.3 mm on a print of 30 cm.
+const SPECK_SHARE: u64 = 800_000;
+
+/// The smallest mark a frame starts with: 0, for any size, or a power of two
+/// like the stops of the slider. On a busy frame most marks are grain and specks
+/// that nobody sees in the whole picture; on a clean one every mark counts.
+pub fn starting_min_area(probs: &[u8], width: u32, height: u32, threshold: f32) -> u32 {
+    let threshold = quantize_prob(threshold);
+    let areas = fd_heal::mark_areas(probs, width, height, threshold);
+    let largest = (width as u64 * height as u64)
+        .div_ceil(SPECK_SHARE)
+        .next_power_of_two();
+    let mut min_area = 0;
+    while areas.iter().filter(|&&area| area >= min_area).count() > MANY_MARKS {
+        let next = (min_area * 2).max(2);
+        if next as u64 > largest {
+            break;
+        }
+        min_area = next;
+    }
+    min_area
+}
+
 /// The pixels of the marks `components_from_probs` counts: what heals.
 pub fn marked_pixels(probs: &[u8], width: u32, height: u32, filter: MarkFilter) -> Vec<bool> {
     let mut mask = threshold_mask_from_probs(probs, filter.threshold);
@@ -1202,6 +1231,48 @@ mod tests {
         let comps = images.components(info.id, at(0.5)).unwrap();
         assert_eq!((comps.total, comps.marks.len()), (2500, MAX_COMPONENTS));
         assert_eq!(comps.marks[0].area, 2);
+    }
+
+    /// Probabilities with `count` marks of `area` pixels in a row each.
+    fn marks_of(width: u32, height: u32, marks: &[(usize, usize)]) -> Vec<u8> {
+        let mut probs = vec![0u8; width as usize * height as usize];
+        let areas = marks
+            .iter()
+            .flat_map(|&(count, area)| std::iter::repeat_n(area, count));
+        // Each in a cell of its own, 50 by 2 pixels.
+        for (i, area) in areas.enumerate() {
+            let per_row = width as usize / 50;
+            let start = (i / per_row * 2) * width as usize + i % per_row * 50;
+            probs[start..start + area].fill(200);
+        }
+        probs
+    }
+
+    #[test]
+    fn a_clean_frame_starts_with_marks_of_any_size() {
+        let probs = marks_of(3000, 2000, &[(150, 1), (50, 30)]);
+        assert_eq!(starting_min_area(&probs, 3000, 2000, 0.5), 0);
+        assert_eq!(starting_min_area(&[0; 100], 10, 10, 0.5), 0);
+    }
+
+    #[test]
+    fn a_busy_frame_starts_without_the_smallest_marks() {
+        // 199 are left at 4 px, which is as far as it has to go.
+        let probs = marks_of(3000, 2000, &[(500, 1), (500, 3), (100, 4), (99, 30)]);
+        assert_eq!(starting_min_area(&probs, 3000, 2000, 0.5), 4);
+        // Not over the threshold, so not in the way.
+        assert_eq!(starting_min_area(&probs, 3000, 2000, 0.9), 0);
+    }
+
+    #[test]
+    fn dust_one_can_see_in_the_whole_picture_is_never_left_out_at_the_start() {
+        // However many there are: 8 px at 6 megapixels, more on a larger scan.
+        let probs = marks_of(3000, 2000, &[(1000, 7), (1000, 8)]);
+        assert_eq!(starting_min_area(&probs, 3000, 2000, 0.5), 8);
+        let probs = marks_of(6000, 4000, &[(1000, 31), (1000, 32)]);
+        assert_eq!(starting_min_area(&probs, 6000, 4000, 0.5), 32);
+        let probs = marks_of(600, 400, &[(1000, 1)]);
+        assert_eq!(starting_min_area(&probs, 600, 400, 0.5), 0);
     }
 
     #[test]

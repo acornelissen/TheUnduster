@@ -20,7 +20,29 @@ pub(crate) struct RollProgress {
     /// markers for the active frame immediately; without them the frontend
     /// only learns bboxes when a roll is (re)opened from its sidecar.
     pub(crate) bboxes: Option<Vec<[u32; 4]>>,
+    /// The first detection of a frame decides this, see `count_marks`.
+    pub(crate) min_area: u32,
     pub(crate) generation: u64,
+}
+
+/// Counts the marks of a frame that was just detected, by its own filter. The
+/// first time that filter gets its smallest mark here, now that there is
+/// something to base it on.
+pub(crate) fn count_marks(
+    roll: &roll::RollState,
+    generation: u64,
+    index: usize,
+    probs: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<(images::MarkList, u32), String> {
+    // Read after the detection, which takes seconds in which the operator can
+    // move the slider.
+    let threshold = roll.mark_filter(generation, index)?.threshold;
+    let start = images::starting_min_area(probs, width, height, threshold);
+    let filter = roll.start_min_area(generation, index, start)?;
+    let marks = images::components_from_probs(probs, width, height, filter);
+    Ok((marks, filter.min_area))
 }
 
 #[derive(serde::Serialize, Clone)]
@@ -372,17 +394,14 @@ async fn scan_once<R: tauri::Runtime>(app: &tauri::AppHandle<R>, plan: &roll::Sc
                 }
                 ControlFlow::Continue(())
             })?;
-            // Read after the detection, which takes seconds in which the
-            // operator can move the slider.
-            let filter = app_for_task
-                .state::<roll::RollState>()
-                .mark_filter(generation, index)?;
-            let marks = images::components_from_probs(
+            let marks = count_marks(
+                &app_for_task.state::<roll::RollState>(),
+                generation,
+                index,
                 &probs,
                 frame.image.width,
                 frame.image.height,
-                filter,
-            );
+            )?;
             let counted_from = frame.stamp.map(|stamp| roll::CountSource::new(&key, stamp));
             show_detection(&app_for_task, index, probs, key, frame.stamp)?;
             Ok::<_, String>((marks, counted_from))
@@ -397,7 +416,7 @@ async fn scan_once<R: tauri::Runtime>(app: &tauri::AppHandle<R>, plan: &roll::Sc
         }
 
         match outcome {
-            Ok((marks, counted_from)) => {
+            Ok(((marks, min_area), counted_from)) => {
                 let (count, bboxes) = (marks.total, marks.bboxes());
                 let _ = roll_state.record_scan_result(
                     generation,
@@ -412,6 +431,7 @@ async fn scan_once<R: tauri::Runtime>(app: &tauri::AppHandle<R>, plan: &roll::Sc
                         index,
                         count: Some(count),
                         bboxes: Some(bboxes),
+                        min_area,
                         generation,
                     },
                 );

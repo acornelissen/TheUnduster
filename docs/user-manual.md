@@ -64,6 +64,8 @@ A roll is searched for dust in the background, frame by frame, once its film typ
 
 Red circles appear around anything it found, a long scratch gets an outline along its length, and the dust itself is tinted red. The panel on the right says how many marks there are.
 
+If there are more than 200 marks, the smallest are left out: mostly grain, and specks you would not see in the whole picture. The panel then says up to which size. A clean frame keeps every mark, and "Ignore specks smaller than" under "More options" changes the size either way.
+
 **How much to clean** decides how much gets marked. Drag it towards "Less" if too much of the picture is marked, towards "More" if dust is left out. The circles and the count follow at once. While the app is working them out again, the circles dim briefly.
 
 **Click a mark to keep it as it is.** It loses its circle and won't be cleaned. Undo brings it back.
@@ -88,7 +90,7 @@ A count of "2,000+" means there are more marks than the app can show. The 2,000 
 
 These are under "More options" in the panel:
 
-- **Ignore specks smaller than** leaves out marks below a size, counted in pixels of the scan. Grain is often marked as hundreds of tiny specks; raise it until only real dust has a circle. What has no circle isn't cleaned either, even if it has a red tint.
+- **Ignore specks smaller than** leaves out marks below a size, counted in pixels of the scan. The app picks a starting size for each frame that has a lot of marks. Raise it if grain still gets circles, or go down to "any size" to clean the finest specks too. A size you set yourself stays. What has no circle isn't cleaned either, even if it has a red tint.
 - **Previous mark** and **Next mark** (`shift-z` and `z`) go from one mark to the next, the largest and surest first, so you can stop once only specks are left. The mark you're on turns amber, and the panel says how big it is and how sure the detector is. "Keep this mark", `delete` or `backspace` leaves it as it is.
 - **Keep marks in an area** (`r`): drag over an area, then click "Keep these marks" or press `delete`. The circles turn amber first, so you can see which ones. Holding shift while you drag does the same without the button, and `enter` selects everything in view.
 

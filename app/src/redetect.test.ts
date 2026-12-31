@@ -25,7 +25,7 @@ const label = (index: number) => screen.getAllByRole("option")[index].getAttribu
 const revise = () =>
   backend.emit("roll-revised", {
     generation: GENERATION,
-    frames: [0, 1].map((index) => ({ index, threshold: 0.3, look_again: true })),
+    frames: [0, 1].map((index) => ({ index, threshold: 0.3, min_area: 0, look_again: true })),
   });
 
 it("starts over with the marks of another detector", async () => {
@@ -36,7 +36,7 @@ it("starts over with the marks of another detector", async () => {
   await revise();
   expect(status()).not.toContain("9 marks");
   expect(label(1)).toBe("raw1.tif, Check again");
-  await backend.emit("roll-progress", { index: 0, count: 4, bboxes: [], generation: GENERATION });
+  await backend.emit("roll-progress", { index: 0, count: 4, bboxes: [], min_area: 0, generation: GENERATION });
   expect(status()).toContain("4 marks to clean");
   expect(screen.getByRole<HTMLInputElement>("slider", { name: "How much to clean" }).value).toBe("0.7");
 });
@@ -72,8 +72,8 @@ it("says that a heal from the old marks is out of date", async () => {
   expect(status()).not.toContain("have changed since this was cleaned");
   await backend.emit("roll-revised", {
     generation: GENERATION,
-    frames: [{ index: 0, threshold: 0.5, look_again: true }],
+    frames: [{ index: 0, threshold: 0.5, min_area: 0, look_again: true }],
   });
-  await backend.emit("roll-progress", { index: 0, count: 4, bboxes: [], generation: GENERATION });
+  await backend.emit("roll-progress", { index: 0, count: 4, bboxes: [], min_area: 0, generation: GENERATION });
   expect(status()).toContain("have changed since this was cleaned");
 });

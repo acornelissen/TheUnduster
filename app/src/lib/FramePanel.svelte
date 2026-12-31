@@ -154,6 +154,11 @@
           oninput={onFilter}
         />
         <div class="ends" aria-hidden="true"><span>Less</span><span>More</span></div>
+        {#if minArea > 1}
+          <p class="fine">
+            Specks smaller than {minAreaLabel(minArea)} are left out. You can change that under More options.
+          </p>
+        {/if}
       </div>
     {/if}
 
