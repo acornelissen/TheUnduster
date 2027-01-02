@@ -21,6 +21,12 @@ Under the hood it's a Tauri 2 + Svelte 5 frontend over a Rust engine. The dust d
 > [`training/`](training/README.md) below. Contributions of labelled scans and
 > training help are especially welcome.
 
+## Made with AI
+
+This is about how the app was built, separate from the models it runs. AI coding agents (Claude Code and OpenAI Codex) wrote most of the code, tests and docs. I decided how it should work. I own what's here. I don't let AI write a pile of slop and then forget about it: if something's wrong, it's mine to fix.
+
+The dust detector and LaMa are other people's work, credited below.
+
 ## Credits
 
 TheUnduster stands on the work of others. Thank you to:
