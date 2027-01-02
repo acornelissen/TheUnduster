@@ -23,7 +23,7 @@ Under the hood it's a Tauri 2 + Svelte 5 frontend over a Rust engine. The dust d
 
 ## Made with AI
 
-This is about how the app was built, separate from the models it runs. AI coding agents (Claude Code and OpenAI Codex) wrote most of the code, tests and docs. I decided how it should work. I own what's here. I don't let AI write a pile of slop and then forget about it: if something's wrong, it's mine to fix.
+This is about how the app was built, separate from the models it runs. AI coding agents (Claude Code and OpenAI Codex) wrote most of the code, tests and docs. I decided how it should work. Even though AI helped me create this, I tend to get quite attached to all my projects. This means I keep coming back, improving it, and if it's not good enough, I retire it.
 
 The dust detector and LaMa are other people's work, credited below.
 
